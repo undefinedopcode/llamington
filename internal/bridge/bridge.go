@@ -1,0 +1,180 @@
+package bridge
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/aprilzxd/ollama-acp/internal/acp"
+	"github.com/aprilzxd/ollama-acp/internal/session"
+	"github.com/aprilzxd/ollama-acp/internal/transport"
+	"github.com/mark3labs/mcphost/sdk"
+)
+
+// Bridge connects ACP client capabilities to MCPHost.
+type Bridge struct {
+	handler     *transport.Handler
+	permManager *PermissionManager
+	model       string
+}
+
+// NewBridge creates a new bridge.
+func NewBridge(handler *transport.Handler, model string) *Bridge {
+	return &Bridge{
+		handler:     handler,
+		permManager: NewPermissionManager(handler),
+		model:       model,
+	}
+}
+
+// supportedTransports lists the MCP transport types we support.
+var supportedTransports = map[string]bool{
+	"stdio":      true,
+	"sse":        true,
+	"streamable": true,
+	"inprocess":  true,
+	"local":      true, // alias for stdio
+}
+
+// SetupSession creates an MCPHost instance for a session.
+func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session) error {
+	// Create client MCP server for this session
+	clientServer := NewClientMCPServer(
+		b.handler,
+		sess.ID,
+		sess.ClientCaps,
+		b.permManager,
+	)
+
+	// Create a temporary config file with supported MCP servers
+	configFile, err := b.createSessionConfig(sess)
+	if err != nil {
+		return fmt.Errorf("create session config: %w", err)
+	}
+
+	opts := &sdk.Options{
+		Model:      b.model,
+		ConfigFile: configFile,
+		Streaming:  true,
+	}
+
+	host, err := sdk.New(ctx, opts)
+	if err != nil {
+		// Clean up config file on error
+		os.Remove(configFile)
+		return fmt.Errorf("create MCPHost: %w", err)
+	}
+
+	sess.SetHost(host)
+
+	// Store client server reference for tool calls
+	// Note: We need to intercept tool calls from MCPHost and route
+	// client capability tools through our ClientMCPServer.
+	// This will be handled in the prompt flow.
+	_ = clientServer
+
+	return nil
+}
+
+// createSessionConfig creates a temporary MCPHost config file for the session,
+// filtering out MCP servers with unsupported transport types.
+func (b *Bridge) createSessionConfig(sess *session.Session) (string, error) {
+	// Build config with only supported servers
+	servers := make(map[string]any)
+	for _, srv := range sess.MCPServers {
+		// Determine transport type
+		transport := srv.Type
+		if transport == "" && len(srv.Command) > 0 {
+			transport = "stdio"
+		} else if transport == "" && srv.URL != "" {
+			transport = "sse"
+		}
+
+		// Skip unsupported transports
+		if !supportedTransports[transport] {
+			continue
+		}
+
+		name := srv.Name
+		if name == "" {
+			name = "server"
+		}
+
+		// Convert to MCPHost config format
+		serverConfig := map[string]any{}
+		if len(srv.Command) > 0 {
+			cmd := srv.FullCommand()
+			if len(cmd) > 0 {
+				serverConfig["command"] = cmd[0]
+				if len(cmd) > 1 {
+					serverConfig["args"] = cmd[1:]
+				}
+			}
+		}
+		if srv.URL != "" {
+			serverConfig["url"] = srv.URL
+		}
+		if len(srv.Env) > 0 {
+			serverConfig["env"] = srv.Env
+		}
+
+		servers[name] = serverConfig
+	}
+
+	config := map[string]any{
+		"mcpServers": servers,
+	}
+
+	// Write to temp file
+	configDir := filepath.Join(os.TempDir(), "ollama-acp")
+	if err := os.MkdirAll(configDir, 0700); err != nil {
+		return "", fmt.Errorf("create config dir: %w", err)
+	}
+
+	configFile := filepath.Join(configDir, fmt.Sprintf("session-%s.json", sess.ID))
+	data, err := json.MarshalIndent(config, "", "  ")
+	if err != nil {
+		return "", fmt.Errorf("marshal config: %w", err)
+	}
+
+	if err := os.WriteFile(configFile, data, 0600); err != nil {
+		return "", fmt.Errorf("write config: %w", err)
+	}
+
+	return configFile, nil
+}
+
+// CleanupSession removes session resources from the bridge.
+func (b *Bridge) CleanupSession(sessionID string) {
+	b.permManager.ClearSession(sessionID)
+}
+
+// SendUpdate sends a session update notification to the client.
+func (b *Bridge) SendUpdate(ctx context.Context, sessionID string, update acp.SessionUpdate) error {
+	notification := &acp.SessionUpdateNotification{
+		SessionID: sessionID,
+		Update:    update,
+	}
+	return b.handler.Notify(ctx, acp.MethodSessionUpdate, notification)
+}
+
+// SendToolCallUpdate sends a tool call update to the client.
+func (b *Bridge) SendToolCallUpdate(ctx context.Context, sessionID string, toolUpdate acp.ToolCallUpdate) error {
+	return b.SendUpdate(ctx, sessionID, acp.SessionUpdate{
+		SessionUpdate: acp.UpdateTypeToolCall,
+		ToolCall:      &toolUpdate,
+	})
+}
+
+// SendMessageChunk sends a streaming message chunk to the client.
+func (b *Bridge) SendMessageChunk(ctx context.Context, sessionID string, chunk string) error {
+	return b.SendUpdate(ctx, sessionID, acp.SessionUpdate{
+		SessionUpdate: acp.UpdateTypeAgentMessageChunk,
+		Content: &acp.ContentBlock{
+			Type: "text",
+			Text: chunk,
+		},
+	})
+}

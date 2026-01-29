@@ -1,0 +1,14 @@
+# Binary
+/ollama-acp
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+
+# Test output
+coverage.out

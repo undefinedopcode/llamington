@@ -1,0 +1,26 @@
+// Package acp provides Agent Client Protocol types and constants.
+package acp
+
+// Agent-side methods (client calls these on the agent).
+const (
+	MethodInitialize    = "initialize"
+	MethodAuthenticate  = "authenticate"
+	MethodSessionNew    = "session/new"
+	MethodSessionLoad   = "session/load"
+	MethodSessionPrompt = "session/prompt"
+	MethodSessionCancel = "session/cancel" // notification
+	MethodSessionSetMode = "session/set_mode"
+)
+
+// Client-side methods (agent calls these on the client).
+const (
+	MethodSessionUpdate           = "session/update" // notification
+	MethodSessionRequestPermission = "session/request_permission"
+	MethodFSReadTextFile          = "fs/read_text_file"
+	MethodFSWriteTextFile         = "fs/write_text_file"
+	MethodTerminalCreate          = "terminal/create"
+	MethodTerminalOutput          = "terminal/output"
+	MethodTerminalWaitForExit     = "terminal/wait_for_exit"
+	MethodTerminalKill            = "terminal/kill"
+	MethodTerminalRelease         = "terminal/release"
+)

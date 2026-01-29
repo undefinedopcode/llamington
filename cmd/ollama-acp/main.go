@@ -1,0 +1,257 @@
+// ollama-acp exposes Ollama via the Agent Client Protocol (ACP).
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/aprilzxd/ollama-acp/internal/acp"
+	"github.com/aprilzxd/ollama-acp/internal/bridge"
+	"github.com/aprilzxd/ollama-acp/internal/config"
+	"github.com/aprilzxd/ollama-acp/internal/session"
+	"github.com/aprilzxd/ollama-acp/internal/transcript"
+	"github.com/aprilzxd/ollama-acp/internal/transport"
+)
+
+const (
+	agentName    = "ollama-acp"
+	agentVersion = "0.1.0"
+)
+
+func main() {
+	// Parse flags
+	configPath := flag.String("config", config.DefaultConfigPath(), "Configuration file path")
+	model := flag.String("model", "", "Model override (e.g., ollama:llama3.2)")
+	flag.Parse()
+
+	// Load configuration
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		slog.Error("failed to load config", "error", err)
+		os.Exit(1)
+	}
+
+	// Apply model override
+	if *model != "" {
+		cfg.Model = *model
+	}
+
+	// Create transcript logger
+	logger, err := transcript.NewLogger(cfg.TranscriptDir)
+	if err != nil {
+		slog.Error("failed to create transcript logger", "error", err)
+		os.Exit(1)
+	}
+	defer logger.Close()
+
+	// Create transport
+	trans := transport.NewStdioTransport(os.Stdin, os.Stdout)
+
+	// Create handler
+	handler := transport.NewHandler(trans, logger)
+
+	// Create session manager
+	sessionMgr := session.NewManager()
+	defer sessionMgr.CloseAll()
+
+	// Create bridge
+	brg := bridge.NewBridge(handler, cfg.Model)
+
+	// Create server and register handlers
+	srv := &Server{
+		handler:    handler,
+		sessionMgr: sessionMgr,
+		bridge:     brg,
+		logger:     logger,
+	}
+	srv.registerHandlers()
+
+	// Setup context with cancellation
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Handle shutdown signals
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		<-sigCh
+		slog.Info("shutting down")
+		cancel()
+	}()
+
+	// Run the handler loop
+	if err := handler.Run(ctx); err != nil && ctx.Err() == nil {
+		slog.Error("handler error", "error", err)
+		os.Exit(1)
+	}
+}
+
+// Server handles ACP protocol methods.
+type Server struct {
+	handler    *transport.Handler
+	sessionMgr *session.Manager
+	bridge     *bridge.Bridge
+	logger     *transcript.Logger
+}
+
+// registerHandlers registers all ACP method handlers.
+func (s *Server) registerHandlers() {
+	s.handler.Register(acp.MethodInitialize, s.handleInitialize)
+	s.handler.Register(acp.MethodSessionNew, s.handleSessionNew)
+	s.handler.Register(acp.MethodSessionPrompt, s.handleSessionPrompt)
+	s.handler.Register(acp.MethodSessionCancel, s.handleSessionCancel)
+}
+
+// handleInitialize handles the initialize method.
+func (s *Server) handleInitialize(ctx context.Context, params json.RawMessage) (any, error) {
+	var req acp.InitializeRequest
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, fmt.Errorf("unmarshal initialize request: %w", err)
+	}
+
+	// Store client capabilities
+	s.sessionMgr.SetClientCapabilities(req.ClientCapabilities)
+
+	// Build response
+	resp := &acp.InitializeResponse{
+		ProtocolVersion: acp.ProtocolVersion,
+		AgentCapabilities: &acp.AgentCapabilities{
+			MCPCapabilities: &acp.MCPCapabilities{
+				MCPServers: true,
+			},
+			PromptCapabilities: &acp.PromptCapabilities{
+				Text: true,
+			},
+		},
+		AgentInfo: &acp.Implementation{
+			Name:    agentName,
+			Version: agentVersion,
+		},
+		AuthMethods: []acp.AuthMethod{}, // No auth required
+	}
+
+	return resp, nil
+}
+
+// handleSessionNew handles the session/new method.
+func (s *Server) handleSessionNew(ctx context.Context, params json.RawMessage) (any, error) {
+	var req acp.NewSessionRequest
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, fmt.Errorf("unmarshal session/new request: %w", err)
+	}
+
+	// Create session
+	sess, err := s.sessionMgr.NewSession(&req)
+	if err != nil {
+		return nil, fmt.Errorf("create session: %w", err)
+	}
+
+	// Start transcript logging for this session
+	if err := s.logger.StartSession(sess.ID); err != nil {
+		slog.Warn("failed to start transcript", "error", err)
+	}
+
+	// Setup MCPHost for this session
+	if err := s.bridge.SetupSession(ctx, sess); err != nil {
+		s.sessionMgr.CloseSession(sess.ID)
+		return nil, fmt.Errorf("setup session: %w", err)
+	}
+
+	resp := &acp.NewSessionResponse{
+		SessionID: sess.ID,
+	}
+
+	return resp, nil
+}
+
+// handleSessionPrompt handles the session/prompt method.
+func (s *Server) handleSessionPrompt(ctx context.Context, params json.RawMessage) (any, error) {
+	var req acp.PromptRequest
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, fmt.Errorf("unmarshal session/prompt request: %w", err)
+	}
+
+	// Get session
+	sess, err := s.sessionMgr.GetSession(req.SessionID)
+	if err != nil {
+		return nil, fmt.Errorf("get session: %w", err)
+	}
+
+	// Extract text from content blocks
+	var text string
+	for _, block := range req.Prompt {
+		if block.Type == "text" {
+			if text != "" {
+				text += "\n"
+			}
+			text += block.Text
+		}
+	}
+
+	// Create callbacks for streaming updates
+	callbacks := session.PromptCallbacks{
+		OnToolCall: func(name, args string) {
+			s.bridge.SendToolCallUpdate(ctx, sess.ID, acp.ToolCallUpdate{
+				ToolCallID: name,
+				Title:      name,
+				Status:     acp.ToolStatusInProgress,
+				RawInput:   args,
+			})
+		},
+		OnToolResult: func(name, args, result string, isError bool) {
+			status := acp.ToolStatusCompleted
+			if isError {
+				status = acp.ToolStatusFailed
+			}
+			s.bridge.SendToolCallUpdate(ctx, sess.ID, acp.ToolCallUpdate{
+				ToolCallID: name,
+				Title:      name,
+				Status:     status,
+				RawInput:   args,
+				RawOutput:  result,
+			})
+		},
+		OnChunk: func(chunk string) {
+			s.bridge.SendMessageChunk(ctx, sess.ID, chunk)
+		},
+	}
+
+	// Process prompt
+	_, stopReason, err := sess.Prompt(ctx, text, callbacks)
+	if err != nil {
+		slog.Error("prompt error", "error", err)
+		// Still return a response with the stop reason
+	}
+
+	resp := &acp.PromptResponse{
+		StopReason: stopReason,
+	}
+
+	return resp, nil
+}
+
+// handleSessionCancel handles the session/cancel notification.
+func (s *Server) handleSessionCancel(ctx context.Context, params json.RawMessage) (any, error) {
+	var req struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, fmt.Errorf("unmarshal session/cancel request: %w", err)
+	}
+
+	// Get session and cancel
+	sess, err := s.sessionMgr.GetSession(req.SessionID)
+	if err != nil {
+		slog.Warn("cancel: session not found", "sessionId", req.SessionID)
+		return nil, nil // Notification, no response needed
+	}
+
+	sess.Cancel()
+	return nil, nil // Notification, no response needed
+}

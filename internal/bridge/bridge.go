@@ -29,6 +29,15 @@ func NewBridge(handler *transport.Handler, model string) *Bridge {
 	}
 }
 
+// defaultSystemPrompt provides basic guidance for tool-using models.
+const defaultSystemPrompt = `You are a helpful assistant with access to tools.
+
+When you need to execute shell commands, use the bash tool. Format tool calls with valid JSON arguments.
+
+When asked about your capabilities or available tools, describe them from your knowledge - do not run shell commands to answer such questions.
+
+Be concise and helpful.`
+
 // supportedTransports lists the MCP transport types we support.
 var supportedTransports = map[string]bool{
 	"stdio":      true,
@@ -55,9 +64,10 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session) error 
 	}
 
 	opts := &sdk.Options{
-		Model:      b.model,
-		ConfigFile: configFile,
-		Streaming:  true,
+		Model:        b.model,
+		ConfigFile:   configFile,
+		Streaming:    true,
+		SystemPrompt: defaultSystemPrompt,
 	}
 
 	host, err := sdk.New(ctx, opts)
@@ -78,11 +88,35 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session) error 
 	return nil
 }
 
+// getToolsBinaryPath returns the path to the ollama-acp-tools companion binary.
+// It looks for it in the same directory as the main binary.
+func getToolsBinaryPath() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return "ollama-acp-tools" // fallback to PATH
+	}
+	dir := filepath.Dir(exe)
+	toolsPath := filepath.Join(dir, "ollama-acp-tools")
+	if _, err := os.Stat(toolsPath); err == nil {
+		return toolsPath
+	}
+	return "ollama-acp-tools" // fallback to PATH
+}
+
 // createSessionConfig creates a temporary MCPHost config file for the session,
 // filtering out MCP servers with unsupported transport types.
 func (b *Bridge) createSessionConfig(sess *session.Session) (string, error) {
 	// Build config with only supported servers
 	servers := make(map[string]any)
+
+	// Add our companion tools server if client has terminal capability
+	if sess.ClientCaps != nil && sess.ClientCaps.Terminal {
+		toolsPath := getToolsBinaryPath()
+		servers["acp-tools"] = map[string]any{
+			"transport": "stdio",
+			"command":   toolsPath,
+		}
+	}
 	for _, srv := range sess.MCPServers {
 		// Determine transport type
 		transport := srv.Type
@@ -104,6 +138,9 @@ func (b *Bridge) createSessionConfig(sess *session.Session) (string, error) {
 
 		// Convert to MCPHost config format
 		serverConfig := map[string]any{}
+		if transport != "" {
+			serverConfig["transport"] = transport
+		}
 		if len(srv.Command) > 0 {
 			cmd := srv.FullCommand()
 			if len(cmd) > 0 {

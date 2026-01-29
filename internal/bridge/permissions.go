@@ -39,6 +39,7 @@ var (
 	// Tools that require permission (write/execute operations)
 	requirePermissionTools = map[string]bool{
 		"fs_write_text_file": true,
+		"bash":               true,
 		"terminal_create":    true,
 		"terminal_kill":      true,
 		"terminal_release":   true,

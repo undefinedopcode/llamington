@@ -105,6 +105,8 @@ func (s *ClientMCPServer) callTool(ctx context.Context, name string, args map[st
 		return s.handleFSReadTextFile(ctx, args)
 	case ToolFSWriteTextFile:
 		return s.handleFSWriteTextFile(ctx, args)
+	case ToolBash:
+		return s.handleBash(ctx, args)
 	case ToolTerminalCreate:
 		return s.handleTerminalCreate(ctx, args)
 	case ToolTerminalOutput:
@@ -126,7 +128,7 @@ func getToolKind(name string) acp.ToolKind {
 		return acp.ToolKindRead
 	case ToolFSWriteTextFile:
 		return acp.ToolKindEdit
-	case ToolTerminalCreate, ToolTerminalKill, ToolTerminalRelease:
+	case ToolBash, ToolTerminalCreate, ToolTerminalKill, ToolTerminalRelease:
 		return acp.ToolKindExecute
 	default:
 		return acp.ToolKindOther
@@ -192,6 +194,79 @@ func (s *ClientMCPServer) handleFSWriteTextFile(ctx context.Context, args map[st
 	}
 
 	return textResult("File written successfully"), nil
+}
+
+// --- Bash Handler (orchestrates terminal lifecycle) ---
+
+func (s *ClientMCPServer) handleBash(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+	command, _ := args["command"].(string)
+	if command == "" {
+		return errorResult("command is required"), nil
+	}
+
+	// Step 1: Create terminal with bash -c "command"
+	createReq := &acp.TerminalCreateRequest{
+		SessionID: s.sessionID,
+		Command:   "bash",
+		Args:      []string{"-c", command},
+	}
+	if cwd, ok := args["cwd"].(string); ok {
+		createReq.CWD = cwd
+	}
+
+	createResp, err := s.handler.Call(ctx, acp.MethodTerminalCreate, createReq)
+	if err != nil {
+		return nil, err
+	}
+	if createResp.Error != nil {
+		return errorResult(createResp.Error.Message), nil
+	}
+
+	var createResult acp.TerminalCreateResponse
+	if err := createResp.UnmarshalResult(&createResult); err != nil {
+		return nil, err
+	}
+	terminalID := createResult.TerminalID
+
+	// Ensure terminal is released even on error
+	defer func() {
+		releaseReq := &acp.TerminalReleaseRequest{
+			SessionID:  s.sessionID,
+			TerminalID: terminalID,
+		}
+		s.handler.Call(ctx, acp.MethodTerminalRelease, releaseReq)
+	}()
+
+	// Step 2: Wait for command to complete
+	waitReq := &acp.TerminalWaitForExitRequest{
+		SessionID:  s.sessionID,
+		TerminalID: terminalID,
+	}
+	if timeout, ok := args["timeout_ms"].(float64); ok {
+		timeoutInt := int(timeout)
+		waitReq.TimeoutMS = &timeoutInt
+	}
+
+	waitResp, err := s.handler.Call(ctx, acp.MethodTerminalWaitForExit, waitReq)
+	if err != nil {
+		return nil, err
+	}
+	if waitResp.Error != nil {
+		return errorResult(waitResp.Error.Message), nil
+	}
+
+	var waitResult acp.TerminalWaitForExitResponse
+	if err := waitResp.UnmarshalResult(&waitResult); err != nil {
+		return nil, err
+	}
+
+	// Return output with exit code
+	output := waitResult.Output
+	if waitResult.ExitCode != 0 {
+		output += fmt.Sprintf("\n[Exit code: %d]", waitResult.ExitCode)
+	}
+
+	return textResult(output), nil
 }
 
 // --- Terminal Handlers ---

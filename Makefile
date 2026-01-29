@@ -1,8 +1,9 @@
 .PHONY: build test clean tidy
 
-# Build the binary
+# Build all binaries
 build:
 	go build -o ollama-acp ./cmd/ollama-acp
+	go build -o ollama-acp-tools ./cmd/ollama-acp-tools
 
 # Run tests
 test:
@@ -10,7 +11,7 @@ test:
 
 # Clean build artifacts
 clean:
-	rm -f ollama-acp
+	rm -f ollama-acp ollama-acp-tools
 
 # Tidy dependencies
 tidy:
@@ -19,6 +20,7 @@ tidy:
 # Install to GOPATH/bin
 install:
 	go install ./cmd/ollama-acp
+	go install ./cmd/ollama-acp-tools
 
 # Format code
 fmt:

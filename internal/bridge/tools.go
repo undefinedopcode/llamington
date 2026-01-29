@@ -14,6 +14,7 @@ const (
 	ToolTerminalWaitForExit = "terminal_wait_for_exit"
 	ToolTerminalKill        = "terminal_kill"
 	ToolTerminalRelease     = "terminal_release"
+	ToolBash                = "bash"
 )
 
 // BuildTools returns MCP tool definitions based on client capabilities.
@@ -36,6 +37,10 @@ func BuildTools(caps *acp.ClientCapabilities) []mcp.Tool {
 
 	// Terminal tools
 	if caps.Terminal {
+		// High-level bash tool (orchestrates terminal lifecycle)
+		tools = append(tools, bashTool())
+
+		// Low-level terminal management tools
 		tools = append(tools, terminalCreateTool())
 		tools = append(tools, terminalOutputTool())
 		tools = append(tools, terminalWaitForExitTool())
@@ -88,6 +93,31 @@ func fsWriteTextFileTool() mcp.Tool {
 				},
 			},
 			Required: []string{"path", "content"},
+		},
+	}
+}
+
+func bashTool() mcp.Tool {
+	return mcp.Tool{
+		Name:        ToolBash,
+		Description: "Execute a shell command and return its output. The command runs in a bash shell.",
+		InputSchema: mcp.ToolInputSchema{
+			Type: "object",
+			Properties: map[string]any{
+				"command": map[string]any{
+					"type":        "string",
+					"description": "The shell command to execute",
+				},
+				"cwd": map[string]any{
+					"type":        "string",
+					"description": "Working directory for the command (optional)",
+				},
+				"timeout_ms": map[string]any{
+					"type":        "integer",
+					"description": "Timeout in milliseconds (optional, default 120000)",
+				},
+			},
+			Required: []string{"command"},
 		},
 	}
 }

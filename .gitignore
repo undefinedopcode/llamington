@@ -1,5 +1,6 @@
-# Binary
+# Binaries
 /ollama-acp
+/ollama-acp-tools
 
 # IDE
 .idea/

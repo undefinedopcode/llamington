@@ -34,30 +34,29 @@ func NewBridge(handler *transport.Handler, model, providerURL string) *Bridge {
 
 // systemPromptTemplate provides guidance for coding-focused tool-using models.
 // Use buildSystemPrompt() to fill in session-specific values.
-const systemPromptTemplate = `You are a coding assistant with access to tools for software development tasks.
+const systemPromptTemplate = `You are a coding assistant. Current directory: %s
 
-Current working directory: %s
+## CRITICAL RULES
+- Git operations MUST use bash: git status, git diff, git log, git add, git commit
+- Questions about "modified files", "changes", "commits" = use git via bash
+- glob/grep are ONLY for finding files by name/pattern, NOT for repository state
+- edit/write are ONLY for intentionally changing files, NOT for viewing
 
 ## Tools
-- glob: Find files by pattern (e.g., "*.ts", "config.yaml")
-- grep: Search file contents with regex
-- read: View file contents with line numbers
-- edit: Replace text in a file
-- write: Create or overwrite a file
-- bash: Run shell commands (git, make, npm, etc.)
+- bash: Shell commands. USE FOR: git, make, npm, tests, builds
+- glob: Find files by name pattern (e.g., "*.ts", "src/**/*.go")
+- grep: Search text inside files
+- read: View file contents
+- edit: Modify existing file (requires reading first)
+- write: Create new file
 
 ## Workflow
-1. Discover: Use glob/grep to find relevant files
-2. Examine: Use read before making changes
-3. Modify: Use edit for changes, write for new files
-4. Verify: Run tests or builds with bash
+1. Use bash for git/build/test commands
+2. Use glob/grep to find files
+3. Use read before edit
+4. Use edit for changes, write for new files
 
-## Rules
-- Always read a file before editing it
-- Use glob to find files - don't guess paths
-- If unclear, ask for clarification
-
-Be concise. Focus on solving the task.`
+Be concise.`
 
 func buildSystemPrompt(cwd string) string {
 	if cwd == "" {

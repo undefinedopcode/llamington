@@ -32,6 +32,7 @@ type ToolCallState struct {
 	Status    string
 	RawInput  string
 	RawOutput string
+	Expanded  bool
 }
 
 // PermissionDialog state for the permission prompt.
@@ -159,6 +160,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if !msg.Alt && !m.pendingPrompt {
 				return m.sendPrompt()
 			}
+		case tea.KeyTab:
+			// Toggle expansion of last tool call
+			m.toggleLastToolExpansion()
+			m.viewport.SetContent(m.renderChat())
 		}
 
 	case tea.WindowSizeMsg:
@@ -268,6 +273,17 @@ func (m Model) sendPrompt() (tea.Model, tea.Cmd) {
 	}
 }
 
+// toggleLastToolExpansion toggles the expanded state of the most recent tool call.
+func (m *Model) toggleLastToolExpansion() {
+	// Find the last tool message
+	for i := len(m.messages) - 1; i >= 0; i-- {
+		if m.messages[i].Role == "tool" && m.messages[i].ToolCall != nil {
+			m.messages[i].ToolCall.Expanded = !m.messages[i].ToolCall.Expanded
+			return
+		}
+	}
+}
+
 func (m Model) updatePermissionDialog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.Type {
 	case tea.KeyUp:
@@ -303,11 +319,18 @@ func (m Model) updatePermissionDialog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *Model) handleSessionUpdate(update acp.SessionUpdate) {
 	switch update.SessionUpdate {
 	case acp.UpdateTypeToolCall, acp.UpdateTypeToolCallUpdate:
+		// Preserve existing expanded state if updating
+		var expanded bool
+		if existing, ok := m.toolCalls[update.ToolCallID]; ok {
+			expanded = existing.Expanded
+		}
+
 		tc := &ToolCallState{
-			ID:     update.ToolCallID,
-			Title:  update.Title,
-			Kind:   string(update.Kind),
-			Status: string(update.Status),
+			ID:       update.ToolCallID,
+			Title:    update.Title,
+			Kind:     string(update.Kind),
+			Status:   string(update.Status),
+			Expanded: expanded,
 		}
 		if update.RawInput != nil {
 			tc.RawInput = string(update.RawInput)
@@ -315,6 +338,12 @@ func (m *Model) handleSessionUpdate(update acp.SessionUpdate) {
 		if update.RawOutput != nil {
 			tc.RawOutput = string(update.RawOutput)
 		}
+
+		// Auto-expand failed tools
+		if update.Status == acp.ToolStatusFailed {
+			tc.Expanded = true
+		}
+
 		m.toolCalls[update.ToolCallID] = tc
 
 		// Add tool message if completed or failed
@@ -421,10 +450,10 @@ func (m Model) renderToolCall(tc *ToolCallState) string {
 
 	switch tc.Status {
 	case "pending":
-		icon = "[?]"
+		icon = "..."
 		style = m.styles.ToolPending
 	case "in_progress":
-		icon = "[*]"
+		icon = ">>>"
 		style = m.styles.ToolRunning
 	case "completed":
 		icon = "[+]"
@@ -437,7 +466,238 @@ func (m Model) renderToolCall(tc *ToolCallState) string {
 		style = m.styles.ToolPending
 	}
 
-	return style.Render(fmt.Sprintf("%s %s", icon, tc.Title))
+	shortName := shortenToolName(tc.Title)
+	summary := getToolSummary(tc)
+
+	// Header line
+	header := fmt.Sprintf("%s %s", icon, shortName)
+	if summary != "" {
+		header += " " + style.Faint(true).Render(summary)
+	}
+
+	var b strings.Builder
+	b.WriteString(style.Render(header))
+
+	// Expanded content
+	if tc.Expanded && (tc.Status == "completed" || tc.Status == "failed") {
+		b.WriteString("\n")
+		b.WriteString(m.renderToolDetails(tc))
+	}
+
+	return b.String()
+}
+
+// shortenToolName converts full tool names to short display names.
+func shortenToolName(title string) string {
+	// Common patterns: "acp-tools__bash" -> "Bash"
+	name := strings.ToLower(title)
+
+	switch {
+	case strings.Contains(name, "bash"):
+		return "Bash"
+	case strings.Contains(name, "edit"):
+		return "Edit"
+	case strings.Contains(name, "write"):
+		return "Write"
+	case strings.Contains(name, "read"):
+		return "Read"
+	case strings.Contains(name, "glob"):
+		return "Glob"
+	case strings.Contains(name, "grep"):
+		return "Grep"
+	case strings.Contains(name, "fs_read"):
+		return "Read"
+	case strings.Contains(name, "fs_write"):
+		return "Write"
+	default:
+		// Try to extract last part after __ or /
+		if idx := strings.LastIndex(title, "__"); idx >= 0 {
+			return strings.Title(title[idx+2:])
+		}
+		if idx := strings.LastIndex(title, "/"); idx >= 0 {
+			return strings.Title(title[idx+1:])
+		}
+		return title
+	}
+}
+
+// getToolSummary returns a brief description based on tool type and input.
+func getToolSummary(tc *ToolCallState) string {
+	name := strings.ToLower(tc.Title)
+	input := tc.RawInput
+
+	switch {
+	case strings.Contains(name, "bash"):
+		// Extract command from input JSON
+		if cmd := extractJSONField(input, "command"); cmd != "" {
+			if len(cmd) > 60 {
+				cmd = cmd[:57] + "..."
+			}
+			return cmd
+		}
+	case strings.Contains(name, "edit"):
+		if path := extractJSONField(input, "file_path"); path != "" {
+			return shortPath(path)
+		}
+	case strings.Contains(name, "write"):
+		if path := extractJSONField(input, "file_path"); path != "" {
+			return shortPath(path)
+		}
+	case strings.Contains(name, "read"):
+		if path := extractJSONField(input, "file_path"); path != "" {
+			return shortPath(path)
+		}
+		if path := extractJSONField(input, "path"); path != "" {
+			return shortPath(path)
+		}
+	case strings.Contains(name, "glob"):
+		if pattern := extractJSONField(input, "pattern"); pattern != "" {
+			return pattern
+		}
+	case strings.Contains(name, "grep"):
+		if pattern := extractJSONField(input, "pattern"); pattern != "" {
+			if len(pattern) > 40 {
+				pattern = pattern[:37] + "..."
+			}
+			return pattern
+		}
+	}
+	return ""
+}
+
+// extractJSONField extracts a string field from JSON input.
+func extractJSONField(jsonStr, field string) string {
+	// Simple extraction without full JSON parsing
+	search := fmt.Sprintf(`"%s":"`, field)
+	idx := strings.Index(jsonStr, search)
+	if idx < 0 {
+		search = fmt.Sprintf(`"%s": "`, field)
+		idx = strings.Index(jsonStr, search)
+	}
+	if idx < 0 {
+		return ""
+	}
+
+	start := idx + len(search)
+	end := strings.Index(jsonStr[start:], `"`)
+	if end < 0 {
+		return ""
+	}
+
+	value := jsonStr[start : start+end]
+	// Unescape basic escapes
+	value = strings.ReplaceAll(value, `\"`, `"`)
+	value = strings.ReplaceAll(value, `\\`, `\`)
+	value = strings.ReplaceAll(value, `\n`, "\n")
+	return value
+}
+
+// shortPath returns a shortened file path.
+func shortPath(path string) string {
+	// Show just filename or last 2 components
+	parts := strings.Split(path, "/")
+	if len(parts) <= 2 {
+		return path
+	}
+	return ".../" + strings.Join(parts[len(parts)-2:], "/")
+}
+
+// renderToolDetails renders expanded tool output.
+func (m Model) renderToolDetails(tc *ToolCallState) string {
+	name := strings.ToLower(tc.Title)
+	indent := "    "
+
+	var b strings.Builder
+	detailStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#888888"))
+
+	switch {
+	case strings.Contains(name, "bash"):
+		// Show command output
+		if tc.RawOutput != "" {
+			output := extractJSONField(tc.RawOutput, "output")
+			if output == "" {
+				output = tc.RawOutput
+			}
+			lines := strings.Split(output, "\n")
+			maxLines := 10
+			if len(lines) > maxLines {
+				lines = append(lines[:maxLines], fmt.Sprintf("... (%d more lines)", len(lines)-maxLines))
+			}
+			for _, line := range lines {
+				b.WriteString(indent)
+				b.WriteString(detailStyle.Render(line))
+				b.WriteString("\n")
+			}
+		}
+
+	case strings.Contains(name, "edit"):
+		// Show diff-like output
+		oldStr := extractJSONField(tc.RawInput, "old_string")
+		newStr := extractJSONField(tc.RawInput, "new_string")
+		if oldStr != "" || newStr != "" {
+			b.WriteString(indent)
+			b.WriteString(m.styles.ToolFailed.Render("- " + truncateLines(oldStr, 3)))
+			b.WriteString("\n")
+			b.WriteString(indent)
+			b.WriteString(m.styles.ToolCompleted.Render("+ " + truncateLines(newStr, 3)))
+			b.WriteString("\n")
+		}
+
+	case strings.Contains(name, "read"):
+		// Show file preview
+		if tc.RawOutput != "" {
+			content := extractJSONField(tc.RawOutput, "content")
+			if content == "" {
+				content = tc.RawOutput
+			}
+			lines := strings.Split(content, "\n")
+			maxLines := 5
+			if len(lines) > maxLines {
+				lines = append(lines[:maxLines], fmt.Sprintf("... (%d more lines)", len(lines)-maxLines))
+			}
+			for _, line := range lines {
+				b.WriteString(indent)
+				b.WriteString(detailStyle.Render(line))
+				b.WriteString("\n")
+			}
+		}
+
+	case strings.Contains(name, "glob"), strings.Contains(name, "grep"):
+		// Show matched files
+		if tc.RawOutput != "" {
+			lines := strings.Split(tc.RawOutput, "\n")
+			maxLines := 8
+			if len(lines) > maxLines {
+				lines = append(lines[:maxLines], fmt.Sprintf("... (%d more)", len(lines)-maxLines))
+			}
+			for _, line := range lines {
+				if line != "" {
+					b.WriteString(indent)
+					b.WriteString(detailStyle.Render(shortPath(line)))
+					b.WriteString("\n")
+				}
+			}
+		}
+
+	default:
+		// Generic output
+		if tc.RawOutput != "" && len(tc.RawOutput) < 500 {
+			b.WriteString(indent)
+			b.WriteString(detailStyle.Render(truncateLines(tc.RawOutput, 5)))
+			b.WriteString("\n")
+		}
+	}
+
+	return b.String()
+}
+
+// truncateLines limits text to n lines.
+func truncateLines(s string, n int) string {
+	lines := strings.Split(s, "\n")
+	if len(lines) <= n {
+		return s
+	}
+	return strings.Join(lines[:n], "\n") + fmt.Sprintf("\n... (%d more lines)", len(lines)-n)
 }
 
 func (m Model) renderStatus() string {

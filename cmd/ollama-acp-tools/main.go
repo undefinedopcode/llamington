@@ -34,6 +34,7 @@ func main() {
 	s.AddTool(globTool(), handleGlob)
 	s.AddTool(grepTool(), handleGrep)
 	s.AddTool(readTool(), handleRead)
+	s.AddTool(editTool(), handleEdit)
 
 	// Run stdio server
 	if err := server.ServeStdio(s); err != nil {
@@ -571,6 +572,109 @@ func handleRead(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 	}
 
 	return textResult(strings.TrimSuffix(output.String(), "\n")), nil
+}
+
+func editTool() mcp.Tool {
+	return mcp.Tool{
+		Name:        "edit",
+		Description: "Perform exact string replacement in a file. The old_string must be unique unless replace_all is true. Always read the file first with the read tool.",
+		InputSchema: mcp.ToolInputSchema{
+			Type: "object",
+			Properties: map[string]any{
+				"file_path": map[string]any{
+					"type":        "string",
+					"description": "Absolute path to the file to edit",
+				},
+				"old_string": map[string]any{
+					"type":        "string",
+					"description": "Exact text to replace (must exist in file)",
+				},
+				"new_string": map[string]any{
+					"type":        "string",
+					"description": "Replacement text (must differ from old_string)",
+				},
+				"replace_all": map[string]any{
+					"type":        "boolean",
+					"description": "Replace all occurrences (default: false)",
+				},
+			},
+			Required: []string{"file_path", "old_string", "new_string"},
+		},
+	}
+}
+
+func handleEdit(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args, ok := req.Params.Arguments.(map[string]any)
+	if !ok {
+		return errorResult("invalid arguments"), nil
+	}
+
+	filePath, _ := args["file_path"].(string)
+	if filePath == "" {
+		return errorResult("file_path is required"), nil
+	}
+
+	oldString, _ := args["old_string"].(string)
+	if oldString == "" {
+		return errorResult("old_string is required"), nil
+	}
+
+	newString, _ := args["new_string"].(string)
+	// new_string can be empty (for deletions), but must differ from old_string
+	if oldString == newString {
+		return errorResult("new_string must differ from old_string"), nil
+	}
+
+	replaceAll, _ := args["replace_all"].(bool)
+
+	// Handle relative paths using session CWD
+	if !filepath.IsAbs(filePath) {
+		if sessionCWD := os.Getenv("ACP_SESSION_CWD"); sessionCWD != "" {
+			filePath = filepath.Join(sessionCWD, filePath)
+		}
+	}
+
+	// Read file contents
+	content, err := os.ReadFile(filePath)
+	if err != nil {
+		return errorResult(fmt.Sprintf("failed to read file: %v", err)), nil
+	}
+
+	contentStr := string(content)
+
+	// Count occurrences
+	count := strings.Count(contentStr, oldString)
+
+	if count == 0 {
+		return errorResult("old_string not found in file"), nil
+	}
+
+	if count > 1 && !replaceAll {
+		return errorResult(fmt.Sprintf("old_string appears %d times in file; use replace_all=true or provide more context to make it unique", count)), nil
+	}
+
+	// Perform replacement
+	var newContent string
+	if replaceAll {
+		newContent = strings.ReplaceAll(contentStr, oldString, newString)
+	} else {
+		newContent = strings.Replace(contentStr, oldString, newString, 1)
+	}
+
+	// Write back to file (preserve original permissions)
+	info, err := os.Stat(filePath)
+	if err != nil {
+		return errorResult(fmt.Sprintf("failed to stat file: %v", err)), nil
+	}
+
+	if err := os.WriteFile(filePath, []byte(newContent), info.Mode()); err != nil {
+		return errorResult(fmt.Sprintf("failed to write file: %v", err)), nil
+	}
+
+	if replaceAll && count > 1 {
+		return textResult(fmt.Sprintf("Replaced %d occurrences", count)), nil
+	}
+	return textResult("Edit applied successfully"), nil
 }
 
 func textResult(text string) *mcp.CallToolResult {

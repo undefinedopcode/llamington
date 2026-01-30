@@ -38,11 +38,11 @@ const systemPromptTemplate = `You are a coding assistant with access to tools fo
 
 The current working directory is: %s
 
-Use the bash tool to run shell commands: git, cat, grep, find, ls, etc. Use these to explore codebases, check status, and gather information before making changes.
+Use the glob tool to find files by name pattern (e.g., "config.yaml" or "*.ts"). It searches recursively by default.
+
+Use the bash tool to run shell commands: git, grep, etc. Use these to explore codebases, check status, and gather information.
 
 Use file tools (read, edit, write) to view and modify code. Always read a file before editing it.
-
-When asked about your tools or capabilities, list them from your knowledge without running commands.
 
 Be concise. Focus on solving the task. Format tool calls with valid JSON.`
 
@@ -231,15 +231,25 @@ func (b *Bridge) SendUpdate(ctx context.Context, sessionID string, update acp.Se
 
 // SendToolCallUpdate sends a tool call update to the client.
 func (b *Bridge) SendToolCallUpdate(ctx context.Context, sessionID string, toolUpdate acp.ToolCallUpdate) error {
-	return b.SendUpdate(ctx, sessionID, acp.SessionUpdate{
-		SessionUpdate: acp.UpdateTypeToolCall,
+	// Initial pending status uses "tool_call", subsequent updates use "tool_call_update"
+	updateType := acp.UpdateTypeToolCallUpdate
+	if toolUpdate.Status == acp.ToolStatusPending {
+		updateType = acp.UpdateTypeToolCall
+	}
+
+	update := acp.SessionUpdate{
+		SessionUpdate: updateType,
 		ToolCallID:    toolUpdate.ToolCallID,
 		Title:         toolUpdate.Title,
 		Kind:          toolUpdate.Kind,
 		Status:        toolUpdate.Status,
 		RawInput:      toolUpdate.RawInput,
 		RawOutput:     toolUpdate.RawOutput,
-	})
+	}
+	if len(toolUpdate.Content) > 0 {
+		update.Content = toolUpdate.Content
+	}
+	return b.SendUpdate(ctx, sessionID, update)
 }
 
 // SendMessageChunk sends a streaming message chunk to the client.

@@ -267,16 +267,22 @@ type SessionUpdateNotification struct {
 // The sessionUpdate field is the discriminator per ACP spec.
 // For tool_call updates, the ToolCallUpdate fields are flattened into this struct.
 type SessionUpdate struct {
-	SessionUpdate string        `json:"sessionUpdate"`
-	Content       *ContentBlock `json:"content,omitempty"`
+	SessionUpdate string `json:"sessionUpdate"`
+	// Content is polymorphic: ContentBlock for agent_message_chunk, []ToolCallContent for tool_call
+	Content any `json:"content,omitempty"`
 	// Tool call fields (flattened, not nested)
-	ToolCallID string         `json:"toolCallId,omitempty"`
-	Title      string         `json:"title,omitempty"`
-	Kind       ToolKind       `json:"kind,omitempty"`
-	Status     ToolStatus     `json:"status,omitempty"`
-	ToolContent []ContentBlock `json:"toolContent,omitempty"`
-	RawInput   string         `json:"rawInput,omitempty"`
-	RawOutput  string         `json:"rawOutput,omitempty"`
+	ToolCallID string          `json:"toolCallId,omitempty"`
+	Title      string          `json:"title,omitempty"`
+	Kind       ToolKind        `json:"kind,omitempty"`
+	Status     ToolStatus      `json:"status,omitempty"`
+	RawInput   json.RawMessage `json:"rawInput,omitempty"`
+	RawOutput  json.RawMessage `json:"rawOutput,omitempty"`
+}
+
+// ToolCallContent wraps content for tool call updates.
+type ToolCallContent struct {
+	Type    string        `json:"type"` // "content", "diff", or "terminal"
+	Content *ContentBlock `json:"content,omitempty"`
 }
 
 // Update types
@@ -289,13 +295,13 @@ const (
 
 // ToolCallUpdate sent when a tool is called.
 type ToolCallUpdate struct {
-	ToolCallID string       `json:"toolCallId"`
-	Title      string       `json:"title,omitempty"`
-	Kind       ToolKind     `json:"kind,omitempty"`
-	Status     ToolStatus   `json:"status"`
-	Content    []ContentBlock `json:"content,omitempty"`
-	RawInput   string       `json:"rawInput,omitempty"`
-	RawOutput  string       `json:"rawOutput,omitempty"`
+	ToolCallID string            `json:"toolCallId"`
+	Title      string            `json:"title,omitempty"`
+	Kind       ToolKind          `json:"kind,omitempty"`
+	Status     ToolStatus        `json:"status"`
+	Content    []ToolCallContent `json:"content,omitempty"`
+	RawInput   json.RawMessage   `json:"rawInput,omitempty"`
+	RawOutput  json.RawMessage   `json:"rawOutput,omitempty"`
 }
 
 // ToolKind categorizes tool types.

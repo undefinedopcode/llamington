@@ -224,7 +224,7 @@ func (s *Server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 				Title:      toolName,
 				Kind:       bridge.GetToolKindFromName(toolName),
 				Status:     acp.ToolStatusPending,
-				RawInput:   toolArgs,
+				RawInput:   json.RawMessage(toolArgs),
 			})
 			return s.bridge.ApproveToolCall(ctx, sess.ID, id, toolName, toolArgs)
 		},
@@ -235,7 +235,7 @@ func (s *Server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 				Title:      name,
 				Kind:       bridge.GetToolKindFromName(name),
 				Status:     acp.ToolStatusInProgress,
-				RawInput:   args,
+				RawInput:   json.RawMessage(args),
 			})
 		},
 		OnToolResult: func(name, args, result string, isError bool) {
@@ -245,13 +245,75 @@ func (s *Server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 			}
 			id := getToolCallID(name, args)
 			delete(toolCallIDs, name+args)
+
+			// Parse MCP result to extract content for display
+			var content []acp.ToolCallContent
+			var rawOutput json.RawMessage
+			var mcpResult struct {
+				Content []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"content"`
+			}
+			if err := json.Unmarshal([]byte(result), &mcpResult); err == nil && len(mcpResult.Content) > 0 {
+				text := mcpResult.Content[0].Text
+
+				// Handle bash tool specially - it returns structured JSON
+				if name == "acp-tools__bash" {
+					var bashResult struct {
+						ExitCode int    `json:"exitCode"`
+						Stdout   string `json:"stdout"`
+						Stderr   string `json:"stderr"`
+					}
+					if err := json.Unmarshal([]byte(text), &bashResult); err == nil {
+						// Use structured rawOutput for bash
+						rawOutput, _ = json.Marshal(bashResult)
+						// Display combined output in content
+						displayText := bashResult.Stdout
+						if bashResult.Stderr != "" {
+							if displayText != "" {
+								displayText += "\n"
+							}
+							displayText += bashResult.Stderr
+						}
+						if displayText != "" {
+							content = append(content, acp.ToolCallContent{
+								Type: "content",
+								Content: &acp.ContentBlock{
+									Type: "text",
+									Text: displayText,
+								},
+							})
+						}
+					}
+				} else {
+					// Default handling for other tools
+					content = append(content, acp.ToolCallContent{
+						Type: "content",
+						Content: &acp.ContentBlock{
+							Type: "text",
+							Text: text,
+						},
+					})
+					rawOutput, _ = json.Marshal(map[string]any{
+						"content": map[string]string{
+							"text": text,
+						},
+					})
+				}
+			}
+			if rawOutput == nil {
+				rawOutput = json.RawMessage(result)
+			}
+
 			s.bridge.SendToolCallUpdate(ctx, sess.ID, acp.ToolCallUpdate{
 				ToolCallID: id,
 				Title:      name,
 				Kind:       bridge.GetToolKindFromName(name),
 				Status:     status,
-				RawInput:   args,
-				RawOutput:  result,
+				RawInput:   json.RawMessage(args),
+				RawOutput:  rawOutput,
+				Content:    content,
 			})
 		},
 		OnChunk: func(chunk string) {

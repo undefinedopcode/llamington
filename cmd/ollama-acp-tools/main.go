@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -99,29 +100,29 @@ func handleBash(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 	// Run command
 	err := cmd.Run()
 
-	// Build output
-	output := stdout.String()
-	if stderr.Len() > 0 {
-		if output != "" {
-			output += "\n"
-		}
-		output += stderr.String()
-	}
-
-	// Check for errors
+	// Check for timeout
 	if ctx.Err() == context.DeadlineExceeded {
-		return errorResult(fmt.Sprintf("command timed out after %v\n%s", timeout, output)), nil
+		return errorResult(fmt.Sprintf("command timed out after %v", timeout)), nil
 	}
 
+	// Determine exit code
+	exitCode := 0
 	if err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {
-			output += fmt.Sprintf("\n[Exit code: %d]", exitErr.ExitCode())
+			exitCode = exitErr.ExitCode()
 		} else {
 			return errorResult(fmt.Sprintf("failed to execute: %v", err)), nil
 		}
 	}
 
-	return textResult(output), nil
+	// Return structured result as JSON
+	result := map[string]any{
+		"exitCode": exitCode,
+		"stdout":   stdout.String(),
+		"stderr":   stderr.String(),
+	}
+	resultJSON, _ := json.Marshal(result)
+	return textResult(string(resultJSON)), nil
 }
 
 func globTool() mcp.Tool {

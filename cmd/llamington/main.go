@@ -85,8 +85,8 @@ func main() {
 		}
 	}()
 
-	// Run bubbletea
-	p := tea.NewProgram(model, tea.WithAltScreen())
+	// Run bubbletea with mouse support
+	p := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)

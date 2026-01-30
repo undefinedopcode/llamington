@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/reflow/wordwrap"
 
 	"github.com/aprilzxd/ollama-acp/internal/acp"
 	"github.com/aprilzxd/ollama-acp/pkg/jsonrpc"
@@ -33,6 +34,9 @@ type ToolCallState struct {
 	RawInput  string
 	RawOutput string
 	Expanded  bool
+	// For mouse click detection
+	RenderY      int // Y position in chat content
+	RenderHeight int // Height of rendered box
 }
 
 // PermissionDialog state for the permission prompt.
@@ -166,6 +170,24 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.viewport.SetContent(m.renderChat())
 		}
 
+	case tea.MouseMsg:
+		// Only handle mouse release (click complete) to avoid double-toggle
+		if msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionRelease {
+			// Check if click is in viewport area (not status bar or input)
+			viewportHeight := m.height - 6 // Same as viewport creation
+			if msg.Y < viewportHeight {
+				if m.handleToolClick(msg.Y) {
+					m.viewport.SetContent(m.renderChat())
+				}
+			}
+		}
+		// Handle scroll wheel
+		if msg.Button == tea.MouseButtonWheelUp {
+			m.viewport.LineUp(3)
+		} else if msg.Button == tea.MouseButtonWheelDown {
+			m.viewport.LineDown(3)
+		}
+
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
@@ -282,6 +304,37 @@ func (m *Model) toggleLastToolExpansion() {
 			return
 		}
 	}
+}
+
+// handleToolClick checks if a click hit a tool call and toggles it.
+func (m *Model) handleToolClick(screenY int) bool {
+	// The viewport starts at Y=0, so screenY directly maps to viewport line
+	// Add scroll offset to get content line
+	contentY := screenY + m.viewport.YOffset
+
+	// Search in reverse order (most recent first) and use generous bounds
+	for i := len(m.messages) - 1; i >= 0; i-- {
+		if m.messages[i].Role == "tool" && m.messages[i].ToolCall != nil {
+			tc := m.messages[i].ToolCall
+			// Use generous bounds - the box styling may add extra space
+			startY := tc.RenderY
+			endY := tc.RenderY + tc.RenderHeight + 2
+			if contentY >= startY && contentY <= endY {
+				tc.Expanded = !tc.Expanded
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// getToolBoxWidth returns the width for tool boxes.
+func (m Model) getToolBoxWidth() int {
+	w := m.width - 2
+	if w < 20 {
+		w = 20
+	}
+	return w
 }
 
 func (m Model) updatePermissionDialog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -415,29 +468,50 @@ func (m Model) View() string {
 
 func (m Model) renderChat() string {
 	var b strings.Builder
+	currentLine := 0
 
-	for _, msg := range m.messages {
+	// Reserve some space for borders/padding
+	wrapWidth := m.width - 4
+	if wrapWidth < 20 {
+		wrapWidth = 20
+	}
+
+	for i := range m.messages {
+		msg := &m.messages[i]
 		switch msg.Role {
 		case "user":
 			b.WriteString(m.styles.UserLabel.Render("You: "))
-			b.WriteString(m.styles.UserMessage.Render(msg.Content))
+			wrapped := wordwrap.String(msg.Content, wrapWidth-5)
+			b.WriteString(m.styles.UserMessage.Render(wrapped))
+			currentLine += strings.Count(wrapped, "\n") + 1
 		case "assistant":
 			b.WriteString(m.styles.AssistantLabel.Render("Assistant: "))
-			b.WriteString(m.styles.AssistantMsg.Render(msg.Content))
+			wrapped := wordwrap.String(msg.Content, wrapWidth-11)
+			b.WriteString(m.styles.AssistantMsg.Render(wrapped))
+			currentLine += strings.Count(wrapped, "\n") + 1
 		case "system":
-			b.WriteString(m.styles.SystemMessage.Render(msg.Content))
+			wrapped := wordwrap.String(msg.Content, wrapWidth)
+			b.WriteString(m.styles.SystemMessage.Render(wrapped))
+			currentLine += strings.Count(wrapped, "\n") + 1
 		case "tool":
 			if msg.ToolCall != nil {
-				b.WriteString(m.renderToolCall(msg.ToolCall))
+				msg.ToolCall.RenderY = currentLine
+				rendered := m.renderToolCall(msg.ToolCall)
+				b.WriteString(rendered)
+				height := strings.Count(rendered, "\n") + 2 // +2 for box borders
+				msg.ToolCall.RenderHeight = height
+				currentLine += height
 			}
 		}
 		b.WriteString("\n\n")
+		currentLine += 2
 	}
 
 	// Show streaming content
 	if m.streamBuffer.Len() > 0 {
 		b.WriteString(m.styles.AssistantLabel.Render("Assistant: "))
-		b.WriteString(m.styles.AssistantMsg.Render(m.streamBuffer.String()))
+		wrapped := wordwrap.String(m.streamBuffer.String(), wrapWidth-11)
+		b.WriteString(m.styles.AssistantMsg.Render(wrapped))
 		b.WriteString("\n")
 	}
 
@@ -475,16 +549,31 @@ func (m Model) renderToolCall(tc *ToolCallState) string {
 		header += " " + style.Faint(true).Render(summary)
 	}
 
-	var b strings.Builder
-	b.WriteString(style.Render(header))
+	// Add expand hint for completed/failed
+	if tc.Status == "completed" || tc.Status == "failed" {
+		if tc.Expanded {
+			header += style.Faint(true).Render(" [-]")
+		} else {
+			header += style.Faint(true).Render(" [+]")
+		}
+	}
+
+	var content strings.Builder
+	content.WriteString(style.Render(header))
 
 	// Expanded content
 	if tc.Expanded && (tc.Status == "completed" || tc.Status == "failed") {
-		b.WriteString("\n")
-		b.WriteString(m.renderToolDetails(tc))
+		content.WriteString("\n")
+		content.WriteString(m.renderToolDetails(tc))
 	}
 
-	return b.String()
+	// Wrap in box with full width
+	boxStyle := m.styles.ToolBox.Width(m.getToolBoxWidth())
+	if tc.Status == "failed" {
+		boxStyle = m.styles.ToolBoxFailed.Width(m.getToolBoxWidth())
+	}
+
+	return boxStyle.Render(content.String())
 }
 
 // shortenToolName converts full tool names to short display names.
@@ -605,7 +694,13 @@ func shortPath(path string) string {
 // renderToolDetails renders expanded tool output.
 func (m Model) renderToolDetails(tc *ToolCallState) string {
 	name := strings.ToLower(tc.Title)
-	indent := "    "
+	indent := "  "
+
+	// Width for wrapped content (account for box border and indent)
+	wrapWidth := m.width - 10
+	if wrapWidth < 20 {
+		wrapWidth = 20
+	}
 
 	var b strings.Builder
 	detailStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#888888"))
@@ -624,6 +719,9 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 				lines = append(lines[:maxLines], fmt.Sprintf("... (%d more lines)", len(lines)-maxLines))
 			}
 			for _, line := range lines {
+				if len(line) > wrapWidth {
+					line = line[:wrapWidth-3] + "..."
+				}
 				b.WriteString(indent)
 				b.WriteString(detailStyle.Render(line))
 				b.WriteString("\n")
@@ -635,12 +733,24 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 		oldStr := extractJSONField(tc.RawInput, "old_string")
 		newStr := extractJSONField(tc.RawInput, "new_string")
 		if oldStr != "" || newStr != "" {
-			b.WriteString(indent)
-			b.WriteString(m.styles.ToolFailed.Render("- " + truncateLines(oldStr, 3)))
-			b.WriteString("\n")
-			b.WriteString(indent)
-			b.WriteString(m.styles.ToolCompleted.Render("+ " + truncateLines(newStr, 3)))
-			b.WriteString("\n")
+			oldWrapped := truncateLines(oldStr, 3)
+			newWrapped := truncateLines(newStr, 3)
+			for _, line := range strings.Split(oldWrapped, "\n") {
+				if len(line) > wrapWidth-2 {
+					line = line[:wrapWidth-5] + "..."
+				}
+				b.WriteString(indent)
+				b.WriteString(m.styles.ToolFailed.Render("- " + line))
+				b.WriteString("\n")
+			}
+			for _, line := range strings.Split(newWrapped, "\n") {
+				if len(line) > wrapWidth-2 {
+					line = line[:wrapWidth-5] + "..."
+				}
+				b.WriteString(indent)
+				b.WriteString(m.styles.ToolCompleted.Render("+ " + line))
+				b.WriteString("\n")
+			}
 		}
 
 	case strings.Contains(name, "read"):
@@ -656,6 +766,9 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 				lines = append(lines[:maxLines], fmt.Sprintf("... (%d more lines)", len(lines)-maxLines))
 			}
 			for _, line := range lines {
+				if len(line) > wrapWidth {
+					line = line[:wrapWidth-3] + "..."
+				}
 				b.WriteString(indent)
 				b.WriteString(detailStyle.Render(line))
 				b.WriteString("\n")

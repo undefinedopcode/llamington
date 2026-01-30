@@ -16,6 +16,8 @@ type Styles struct {
 	ToolRunning   lipgloss.Style
 	ToolCompleted lipgloss.Style
 	ToolFailed    lipgloss.Style
+	ToolBox       lipgloss.Style
+	ToolBoxFailed lipgloss.Style
 
 	// Permission dialog
 	DialogBox   lipgloss.Style
@@ -54,6 +56,14 @@ func DefaultStyles() Styles {
 			Foreground(lipgloss.Color("#32CD32")),
 		ToolFailed: lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#FF6B6B")),
+		ToolBox: lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color("#555555")).
+			Padding(0, 1),
+		ToolBoxFailed: lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color("#FF6B6B")).
+			Padding(0, 1),
 
 		DialogBox: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).

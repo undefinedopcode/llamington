@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/bmatcuk/doublestar/v4"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
+	gitignore "github.com/sabhiram/go-gitignore"
 )
 
 const defaultTimeout = 120 * time.Second
@@ -29,6 +32,7 @@ func main() {
 	// Register tools
 	s.AddTool(bashTool(), handleBash)
 	s.AddTool(globTool(), handleGlob)
+	s.AddTool(grepTool(), handleGrep)
 
 	// Run stdio server
 	if err := server.ServeStdio(s); err != nil {
@@ -235,6 +239,217 @@ func handleGlob(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 	}
 
 	return textResult(strings.TrimSuffix(result.String(), "\n")), nil
+}
+
+func grepTool() mcp.Tool {
+	return mcp.Tool{
+		Name:        "grep",
+		Description: "Search file contents with regex. Respects .gitignore.",
+		InputSchema: mcp.ToolInputSchema{
+			Type: "object",
+			Properties: map[string]any{
+				"pattern": map[string]any{
+					"type":        "string",
+					"description": "Regex pattern to search for",
+				},
+				"path": map[string]any{
+					"type":        "string",
+					"description": "Directory to search (defaults to project root)",
+				},
+				"output_mode": map[string]any{
+					"type":        "string",
+					"enum":        []string{"content", "files_with_matches", "count"},
+					"description": "Output format: content (lines with numbers), files_with_matches (paths only), count (match counts)",
+				},
+				"glob": map[string]any{
+					"type":        "string",
+					"description": "Filter files by glob pattern (e.g., *.go, **/*.ts)",
+				},
+			},
+			Required: []string{"pattern"},
+		},
+	}
+}
+
+// grepResult holds the search results for a single file.
+type grepResult struct {
+	path    string
+	matches []grepMatch
+}
+
+// grepMatch holds a single match within a file.
+type grepMatch struct {
+	lineNum int
+	line    string
+}
+
+func handleGrep(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args, ok := req.Params.Arguments.(map[string]any)
+	if !ok {
+		return errorResult("invalid arguments"), nil
+	}
+
+	pattern, _ := args["pattern"].(string)
+	if pattern == "" {
+		return errorResult("pattern is required"), nil
+	}
+
+	// Compile regex
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return errorResult(fmt.Sprintf("invalid regex pattern: %v", err)), nil
+	}
+
+	// Get output mode (default: content)
+	outputMode := "content"
+	if mode, ok := args["output_mode"].(string); ok && mode != "" {
+		outputMode = mode
+	}
+
+	// Get glob filter (optional)
+	globPattern, _ := args["glob"].(string)
+
+	// Determine base path
+	basePath := "."
+	if sessionCWD := os.Getenv("ACP_SESSION_CWD"); sessionCWD != "" {
+		basePath = sessionCWD
+	}
+	if path, ok := args["path"].(string); ok && path != "" {
+		basePath = path
+	}
+
+	// Ensure base path exists
+	info, err := os.Stat(basePath)
+	if err != nil {
+		return errorResult(fmt.Sprintf("path does not exist: %s", basePath)), nil
+	}
+	if !info.IsDir() {
+		return errorResult(fmt.Sprintf("path is not a directory: %s", basePath)), nil
+	}
+
+	// Make base path absolute
+	absBase, err := filepath.Abs(basePath)
+	if err != nil {
+		return errorResult(fmt.Sprintf("failed to resolve path: %v", err)), nil
+	}
+
+	// Load .gitignore if it exists
+	var gi *gitignore.GitIgnore
+	gitignorePath := filepath.Join(absBase, ".gitignore")
+	if _, err := os.Stat(gitignorePath); err == nil {
+		gi, _ = gitignore.CompileIgnoreFile(gitignorePath)
+	}
+
+	// Walk directory and search files
+	var results []grepResult
+
+	err = filepath.WalkDir(absBase, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil // Skip files we can't access
+		}
+
+		// Get relative path for gitignore matching
+		relPath, _ := filepath.Rel(absBase, path)
+
+		// Skip .git directory
+		if d.IsDir() && d.Name() == ".git" {
+			return filepath.SkipDir
+		}
+
+		// Skip directories
+		if d.IsDir() {
+			return nil
+		}
+
+		// Check gitignore
+		if gi != nil && gi.MatchesPath(relPath) {
+			return nil
+		}
+
+		// Apply glob filter if specified
+		if globPattern != "" {
+			matched, err := doublestar.PathMatch(globPattern, relPath)
+			if err != nil || !matched {
+				// Also try matching just the filename for simple patterns
+				matched, _ = doublestar.PathMatch(globPattern, d.Name())
+				if !matched {
+					return nil
+				}
+			}
+		}
+
+		// Search file contents
+		matches, err := searchFile(path, re)
+		if err != nil || len(matches) == 0 {
+			return nil
+		}
+
+		results = append(results, grepResult{
+			path:    path,
+			matches: matches,
+		})
+
+		return nil
+	})
+
+	if err != nil {
+		return errorResult(fmt.Sprintf("error walking directory: %v", err)), nil
+	}
+
+	// Format output based on mode
+	if len(results) == 0 {
+		return textResult("No matches found"), nil
+	}
+
+	var output strings.Builder
+
+	switch outputMode {
+	case "files_with_matches":
+		for _, r := range results {
+			output.WriteString(r.path)
+			output.WriteString("\n")
+		}
+
+	case "count":
+		for _, r := range results {
+			output.WriteString(fmt.Sprintf("%s:%d\n", r.path, len(r.matches)))
+		}
+
+	default: // "content"
+		for _, r := range results {
+			for _, m := range r.matches {
+				output.WriteString(fmt.Sprintf("%s:%d:%s\n", r.path, m.lineNum, m.line))
+			}
+		}
+	}
+
+	return textResult(strings.TrimSuffix(output.String(), "\n")), nil
+}
+
+// searchFile searches a file for matches of the given regex.
+func searchFile(path string, re *regexp.Regexp) ([]grepMatch, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+
+	var matches []grepMatch
+	scanner := bufio.NewScanner(file)
+	lineNum := 0
+
+	for scanner.Scan() {
+		lineNum++
+		line := scanner.Text()
+		if re.MatchString(line) {
+			matches = append(matches, grepMatch{
+				lineNum: lineNum,
+				line:    line,
+			})
+		}
+	}
+
+	return matches, scanner.Err()
 }
 
 func textResult(text string) *mcp.CallToolResult {

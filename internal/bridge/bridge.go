@@ -285,6 +285,9 @@ func GetToolKindFromName(name string) acp.ToolKind {
 	if name == "acp-tools__glob" {
 		return acp.ToolKindSearch
 	}
+	if name == "acp-tools__grep" {
+		return acp.ToolKindSearch
+	}
 	// Kate tools - read operations
 	if name == "kate__katecode_read" || name == "kate__katecode_documents" || name == "kate__kate_test" {
 		return acp.ToolKindRead

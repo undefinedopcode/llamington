@@ -33,6 +33,7 @@ func main() {
 	s.AddTool(bashTool(), handleBash)
 	s.AddTool(globTool(), handleGlob)
 	s.AddTool(grepTool(), handleGrep)
+	s.AddTool(readTool(), handleRead)
 
 	// Run stdio server
 	if err := server.ServeStdio(s); err != nil {
@@ -450,6 +451,126 @@ func searchFile(path string, re *regexp.Regexp) ([]grepMatch, error) {
 	}
 
 	return matches, scanner.Err()
+}
+
+const (
+	defaultReadLimit   = 2000
+	maxLineLength      = 2000
+)
+
+func readTool() mcp.Tool {
+	return mcp.Tool{
+		Name:        "read",
+		Description: "Read file contents with line numbers (cat -n format). Use offset and limit for large files.",
+		InputSchema: mcp.ToolInputSchema{
+			Type: "object",
+			Properties: map[string]any{
+				"file_path": map[string]any{
+					"type":        "string",
+					"description": "Absolute path to the file to read",
+				},
+				"offset": map[string]any{
+					"type":        "integer",
+					"description": "Line number to start reading from (1-based, default: 1)",
+				},
+				"limit": map[string]any{
+					"type":        "integer",
+					"description": "Number of lines to read (default: 2000)",
+				},
+			},
+			Required: []string{"file_path"},
+		},
+	}
+}
+
+func handleRead(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args, ok := req.Params.Arguments.(map[string]any)
+	if !ok {
+		return errorResult("invalid arguments"), nil
+	}
+
+	filePath, _ := args["file_path"].(string)
+	if filePath == "" {
+		return errorResult("file_path is required"), nil
+	}
+
+	// Handle relative paths using session CWD
+	if !filepath.IsAbs(filePath) {
+		if sessionCWD := os.Getenv("ACP_SESSION_CWD"); sessionCWD != "" {
+			filePath = filepath.Join(sessionCWD, filePath)
+		}
+	}
+
+	// Get offset (1-based, default 1)
+	offset := 1
+	if o, ok := args["offset"].(float64); ok && o > 0 {
+		offset = int(o)
+	}
+
+	// Get limit (default 2000)
+	limit := defaultReadLimit
+	if l, ok := args["limit"].(float64); ok && l > 0 {
+		limit = int(l)
+	}
+
+	// Check file exists
+	info, err := os.Stat(filePath)
+	if err != nil {
+		return errorResult(fmt.Sprintf("file does not exist: %s", filePath)), nil
+	}
+	if info.IsDir() {
+		return errorResult(fmt.Sprintf("path is a directory: %s", filePath)), nil
+	}
+
+	// Read file
+	file, err := os.Open(filePath)
+	if err != nil {
+		return errorResult(fmt.Sprintf("failed to open file: %v", err)), nil
+	}
+	defer file.Close()
+
+	var output strings.Builder
+	scanner := bufio.NewScanner(file)
+	lineNum := 0
+	linesRead := 0
+
+	for scanner.Scan() {
+		lineNum++
+
+		// Skip lines before offset
+		if lineNum < offset {
+			continue
+		}
+
+		// Stop if we've read enough lines
+		if linesRead >= limit {
+			break
+		}
+
+		line := scanner.Text()
+
+		// Truncate long lines
+		if len(line) > maxLineLength {
+			line = line[:maxLineLength] + "..."
+		}
+
+		// Format with line number (cat -n style: right-aligned number, tab, content)
+		output.WriteString(fmt.Sprintf("%6d\t%s\n", lineNum, line))
+		linesRead++
+	}
+
+	if err := scanner.Err(); err != nil {
+		return errorResult(fmt.Sprintf("error reading file: %v", err)), nil
+	}
+
+	if linesRead == 0 {
+		if offset > 1 {
+			return textResult(fmt.Sprintf("No content at offset %d (file may be shorter)", offset)), nil
+		}
+		return textResult("(empty file)"), nil
+	}
+
+	return textResult(strings.TrimSuffix(output.String(), "\n")), nil
 }
 
 func textResult(text string) *mcp.CallToolResult {

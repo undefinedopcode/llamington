@@ -40,7 +40,9 @@ The current working directory is: %s
 
 Use the glob tool to find files by name pattern (e.g., "config.yaml" or "*.ts"). It searches recursively by default.
 
-Use the bash tool to run shell commands: git, grep, etc. Use these to explore codebases, check status, and gather information.
+Use the grep tool to search file contents with regex. It respects .gitignore and returns matching lines with line numbers by default.
+
+Use the bash tool to run shell commands: git, make, npm, etc. Use these to run builds, check status, and execute commands.
 
 Use file tools (read, edit, write) to view and modify code. Always read a file before editing it.
 

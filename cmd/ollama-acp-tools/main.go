@@ -244,7 +244,7 @@ func handleGlob(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 func grepTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "grep",
-		Description: "Search file contents with regex. Respects .gitignore.",
+		Description: "Search file contents with regex. Respects .gitignore. Returns results as path:line_num:content by default. Use output_mode to change format.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
@@ -259,7 +259,7 @@ func grepTool() mcp.Tool {
 				"output_mode": map[string]any{
 					"type":        "string",
 					"enum":        []string{"content", "files_with_matches", "count"},
-					"description": "Output format: content (lines with numbers), files_with_matches (paths only), count (match counts)",
+					"description": "Output format. 'content' (default): shows path:line_num:matching_line. 'files_with_matches': shows only file paths. 'count': shows path:match_count.",
 				},
 				"glob": map[string]any{
 					"type":        "string",

@@ -214,7 +214,12 @@ func (b *Bridge) SendUpdate(ctx context.Context, sessionID string, update acp.Se
 func (b *Bridge) SendToolCallUpdate(ctx context.Context, sessionID string, toolUpdate acp.ToolCallUpdate) error {
 	return b.SendUpdate(ctx, sessionID, acp.SessionUpdate{
 		SessionUpdate: acp.UpdateTypeToolCall,
-		ToolCall:      &toolUpdate,
+		ToolCallID:    toolUpdate.ToolCallID,
+		Title:         toolUpdate.Title,
+		Kind:          toolUpdate.Kind,
+		Status:        toolUpdate.Status,
+		RawInput:      toolUpdate.RawInput,
+		RawOutput:     toolUpdate.RawOutput,
 	})
 }
 

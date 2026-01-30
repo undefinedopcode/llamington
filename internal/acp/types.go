@@ -265,11 +265,18 @@ type SessionUpdateNotification struct {
 
 // SessionUpdate is a polymorphic update type.
 // The sessionUpdate field is the discriminator per ACP spec.
+// For tool_call updates, the ToolCallUpdate fields are flattened into this struct.
 type SessionUpdate struct {
 	SessionUpdate string        `json:"sessionUpdate"`
 	Content       *ContentBlock `json:"content,omitempty"`
-	// For tool_call updates
-	ToolCall *ToolCallUpdate `json:"toolCall,omitempty"`
+	// Tool call fields (flattened, not nested)
+	ToolCallID string         `json:"toolCallId,omitempty"`
+	Title      string         `json:"title,omitempty"`
+	Kind       ToolKind       `json:"kind,omitempty"`
+	Status     ToolStatus     `json:"status,omitempty"`
+	ToolContent []ContentBlock `json:"toolContent,omitempty"`
+	RawInput   string         `json:"rawInput,omitempty"`
+	RawOutput  string         `json:"rawOutput,omitempty"`
 }
 
 // Update types

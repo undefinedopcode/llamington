@@ -1,6 +1,7 @@
 # Binaries
 /ollama-acp
 /ollama-acp-tools
+/llamington
 
 # IDE
 .idea/

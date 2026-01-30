@@ -32,14 +32,26 @@ func NewBridge(handler *transport.Handler, model, providerURL string) *Bridge {
 	}
 }
 
-// defaultSystemPrompt provides basic guidance for tool-using models.
-const defaultSystemPrompt = `You are a helpful assistant with access to tools.
+// systemPromptTemplate provides guidance for coding-focused tool-using models.
+// Use buildSystemPrompt() to fill in session-specific values.
+const systemPromptTemplate = `You are a coding assistant with access to tools for software development tasks.
 
-When you need to execute shell commands, use the bash tool. Format tool calls with valid JSON arguments.
+The current working directory is: %s
 
-When asked about your capabilities or available tools, describe them from your knowledge - do not run shell commands to answer such questions.
+Use the bash tool to run shell commands: git, cat, grep, find, ls, etc. Use these to explore codebases, check status, and gather information before making changes.
 
-Be concise and helpful.`
+Use file tools (read, edit, write) to view and modify code. Always read a file before editing it.
+
+When asked about your tools or capabilities, list them from your knowledge without running commands.
+
+Be concise. Focus on solving the task. Format tool calls with valid JSON.`
+
+func buildSystemPrompt(cwd string) string {
+	if cwd == "" {
+		cwd = "unknown"
+	}
+	return fmt.Sprintf(systemPromptTemplate, cwd)
+}
 
 // supportedTransports lists the MCP transport types we support.
 var supportedTransports = map[string]bool{
@@ -80,7 +92,7 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session) error 
 		Model:        b.model,
 		ConfigFile:   configFile,
 		Streaming:    true,
-		SystemPrompt: defaultSystemPrompt,
+		SystemPrompt: buildSystemPrompt(sess.CWD),
 	}
 
 	host, err := sdk.New(ctx, opts)

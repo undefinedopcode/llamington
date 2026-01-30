@@ -27,7 +27,8 @@ const (
 func main() {
 	// Parse flags
 	configPath := flag.String("config", config.DefaultConfigPath(), "Configuration file path")
-	model := flag.String("model", "", "Model override (e.g., ollama:llama3.2)")
+	model := flag.String("model", "", "Model override (e.g., ollama:llama3.1 or openai:model-name)")
+	providerURL := flag.String("provider-url", "", "Provider API URL (for OpenAI-compatible endpoints like LM Studio)")
 	flag.Parse()
 
 	// Load configuration
@@ -37,9 +38,12 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Apply model override
+	// Apply overrides
 	if *model != "" {
 		cfg.Model = *model
+	}
+	if *providerURL != "" {
+		cfg.ProviderURL = *providerURL
 	}
 
 	// Create transcript logger
@@ -61,7 +65,7 @@ func main() {
 	defer sessionMgr.CloseAll()
 
 	// Create bridge
-	brg := bridge.NewBridge(handler, cfg.Model)
+	brg := bridge.NewBridge(handler, cfg.Model, cfg.ProviderURL)
 
 	// Create server and register handlers
 	srv := &Server{

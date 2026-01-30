@@ -10,8 +10,11 @@ import (
 
 // Config holds application configuration.
 type Config struct {
-	// Model to use (e.g., "ollama:granite4:latest")
+	// Model to use (e.g., "ollama:llama3.1" or "openai:gpt-4")
 	Model string `yaml:"model"`
+
+	// ProviderURL is the base URL for the provider API (for OpenAI-compatible endpoints like LM Studio)
+	ProviderURL string `yaml:"providerUrl"`
 
 	// TranscriptDir is the directory for session transcripts
 	TranscriptDir string `yaml:"transcriptDir"`

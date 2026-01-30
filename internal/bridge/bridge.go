@@ -11,6 +11,7 @@ import (
 	"github.com/aprilzxd/ollama-acp/internal/session"
 	"github.com/aprilzxd/ollama-acp/internal/transport"
 	"github.com/mark3labs/mcphost/sdk"
+	"github.com/spf13/viper"
 )
 
 // Bridge connects ACP client capabilities to MCPHost.
@@ -18,14 +19,16 @@ type Bridge struct {
 	handler     *transport.Handler
 	permManager *PermissionManager
 	model       string
+	providerURL string
 }
 
 // NewBridge creates a new bridge.
-func NewBridge(handler *transport.Handler, model string) *Bridge {
+func NewBridge(handler *transport.Handler, model, providerURL string) *Bridge {
 	return &Bridge{
 		handler:     handler,
 		permManager: NewPermissionManager(handler),
 		model:       model,
+		providerURL: providerURL,
 	}
 }
 
@@ -61,6 +64,16 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session) error 
 	configFile, err := b.createSessionConfig(sess)
 	if err != nil {
 		return fmt.Errorf("create session config: %w", err)
+	}
+
+	// Set provider URL if configured (for OpenAI-compatible endpoints like LM Studio)
+	if b.providerURL != "" {
+		viper.Set("provider-url", b.providerURL)
+		// LM Studio and similar local servers don't need an API key,
+		// but MCPHost requires one for OpenAI provider - use dummy if not set
+		if viper.GetString("provider-api-key") == "" {
+			viper.Set("provider-api-key", "not-needed")
+		}
 	}
 
 	opts := &sdk.Options{

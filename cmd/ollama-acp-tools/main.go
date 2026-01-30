@@ -6,8 +6,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 
+	"github.com/bmatcuk/doublestar/v4"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 )
@@ -21,8 +25,9 @@ func main() {
 		server.WithToolCapabilities(true),
 	)
 
-	// Register bash tool
+	// Register tools
 	s.AddTool(bashTool(), handleBash)
+	s.AddTool(globTool(), handleGlob)
 
 	// Run stdio server
 	if err := server.ServeStdio(s); err != nil {
@@ -79,9 +84,11 @@ func handleBash(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 
 	cmd := exec.CommandContext(ctx, "bash", "-c", command)
 
-	// Set working directory if specified
+	// Set working directory (prefer explicit cwd, then session CWD)
 	if cwd, ok := args["cwd"].(string); ok && cwd != "" {
 		cmd.Dir = cwd
+	} else if sessionCWD := os.Getenv("ACP_SESSION_CWD"); sessionCWD != "" {
+		cmd.Dir = sessionCWD
 	}
 
 	// Capture output
@@ -115,6 +122,118 @@ func handleBash(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 	}
 
 	return textResult(output), nil
+}
+
+func globTool() mcp.Tool {
+	return mcp.Tool{
+		Name:        "glob",
+		Description: "Fast file pattern matching. Use ** for recursive search (e.g., **/foo.txt finds foo.txt anywhere). Returns file paths sorted by modification time (newest first).",
+		InputSchema: mcp.ToolInputSchema{
+			Type: "object",
+			Properties: map[string]any{
+				"pattern": map[string]any{
+					"type":        "string",
+					"description": "Glob pattern. Use **/ prefix for recursive search (e.g., **/*.js, **/config.yaml, src/**/*.ts)",
+				},
+				"path": map[string]any{
+					"type":        "string",
+					"description": "Directory to search in (defaults to current working directory)",
+				},
+			},
+			Required: []string{"pattern"},
+		},
+	}
+}
+
+// fileWithTime holds a file path and its modification time for sorting.
+type fileWithTime struct {
+	path    string
+	modTime time.Time
+}
+
+func handleGlob(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args, ok := req.Params.Arguments.(map[string]any)
+	if !ok {
+		return errorResult("invalid arguments"), nil
+	}
+
+	pattern, _ := args["pattern"].(string)
+	if pattern == "" {
+		return errorResult("pattern is required"), nil
+	}
+
+	// Auto-prepend **/ for simple filenames without path symbols
+	if !strings.ContainsAny(pattern, "/*?[") {
+		pattern = "**/" + pattern
+	}
+
+	// Determine base path (prefer explicit path, then session CWD, then current dir)
+	basePath := "."
+	if sessionCWD := os.Getenv("ACP_SESSION_CWD"); sessionCWD != "" {
+		basePath = sessionCWD
+	}
+	if path, ok := args["path"].(string); ok && path != "" {
+		basePath = path
+	}
+
+	// Ensure base path exists
+	info, err := os.Stat(basePath)
+	if err != nil {
+		return errorResult(fmt.Sprintf("path does not exist: %s", basePath)), nil
+	}
+	if !info.IsDir() {
+		return errorResult(fmt.Sprintf("path is not a directory: %s", basePath)), nil
+	}
+
+	// Make base path absolute for cleaner output
+	absBase, err := filepath.Abs(basePath)
+	if err != nil {
+		return errorResult(fmt.Sprintf("failed to resolve path: %v", err)), nil
+	}
+
+	// Combine base path and pattern
+	fullPattern := filepath.Join(absBase, pattern)
+
+	// Use doublestar for ** support
+	matches, err := doublestar.FilepathGlob(fullPattern)
+	if err != nil {
+		return errorResult(fmt.Sprintf("invalid glob pattern: %v", err)), nil
+	}
+
+	// Get file info for sorting by modification time
+	var files []fileWithTime
+	for _, match := range matches {
+		info, err := os.Stat(match)
+		if err != nil {
+			continue // Skip files we can't stat
+		}
+		// Skip directories - only return files
+		if info.IsDir() {
+			continue
+		}
+		files = append(files, fileWithTime{
+			path:    match,
+			modTime: info.ModTime(),
+		})
+	}
+
+	// Sort by modification time (newest first)
+	sort.Slice(files, func(i, j int) bool {
+		return files[i].modTime.After(files[j].modTime)
+	})
+
+	// Build output
+	if len(files) == 0 {
+		return textResult("No files matched"), nil
+	}
+
+	var result strings.Builder
+	for _, f := range files {
+		result.WriteString(f.path)
+		result.WriteString("\n")
+	}
+
+	return textResult(strings.TrimSuffix(result.String(), "\n")), nil
 }
 
 func textResult(text string) *mcp.CallToolResult {

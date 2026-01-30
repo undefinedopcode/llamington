@@ -137,10 +137,17 @@ func (b *Bridge) createSessionConfig(sess *session.Session) (string, error) {
 	// Add our companion tools server if client has terminal capability
 	if sess.ClientCaps != nil && sess.ClientCaps.Terminal {
 		toolsPath := getToolsBinaryPath()
-		servers["acp-tools"] = map[string]any{
+		serverConfig := map[string]any{
 			"transport": "stdio",
 			"command":   toolsPath,
 		}
+		// Pass session CWD so tools know the working directory
+		if sess.CWD != "" {
+			serverConfig["env"] = map[string]string{
+				"ACP_SESSION_CWD": sess.CWD,
+			}
+		}
+		servers["acp-tools"] = serverConfig
 	}
 	for _, srv := range sess.MCPServers {
 		// Determine transport type
@@ -264,6 +271,9 @@ func GetToolKindFromName(name string) acp.ToolKind {
 	// Tools from acp-tools server
 	if name == "acp-tools__bash" {
 		return acp.ToolKindExecute
+	}
+	if name == "acp-tools__glob" {
+		return acp.ToolKindSearch
 	}
 	// Kate tools - read operations
 	if name == "kate__katecode_read" || name == "kate__katecode_documents" || name == "kate__kate_test" {

@@ -95,9 +95,10 @@ func (s *Session) Close() error {
 
 // PromptCallbacks defines callbacks for prompt processing.
 type PromptCallbacks struct {
-	OnToolCall   func(name, args string)
-	OnToolResult func(name, args, result string, isError bool)
-	OnChunk      func(chunk string)
+	OnToolCall     func(name, args string)
+	OnToolResult   func(name, args, result string, isError bool)
+	OnChunk        func(chunk string)
+	OnToolApproval func(toolName, toolArgs string) (bool, error)
 }
 
 // Prompt processes a user prompt through MCPHost.
@@ -129,6 +130,7 @@ func (s *Session) Prompt(ctx context.Context, text string, callbacks PromptCallb
 		callbacks.OnToolCall,
 		callbacks.OnToolResult,
 		callbacks.OnChunk,
+		callbacks.OnToolApproval,
 	)
 
 	if err != nil {

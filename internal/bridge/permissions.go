@@ -27,38 +27,17 @@ func NewPermissionManager(handler *transport.Handler) *PermissionManager {
 	}
 }
 
-// Category-based permission rules.
-var (
-	// Auto-allowed tools (read-only operations)
-	autoAllowedTools = map[string]bool{
-		"fs_read_text_file":       true,
-		"terminal_output":         true,
-		"terminal_wait_for_exit":  true,
-	}
-
-	// Tools that require permission (write/execute operations)
-	requirePermissionTools = map[string]bool{
-		"fs_write_text_file": true,
-		"bash":               true,
-		"terminal_create":    true,
-		"terminal_kill":      true,
-		"terminal_release":   true,
-	}
-)
-
 // CheckPermission checks if a tool is allowed, requesting permission if needed.
 func (pm *PermissionManager) CheckPermission(ctx context.Context, sessionID string, toolCall acp.ToolCallInfo) (bool, error) {
 	toolName := toolCall.Name
 
-	// Auto-allow read-only tools
-	if autoAllowedTools[toolName] {
+	// Auto-allow read-only tools based on kind
+	if toolCall.Kind == acp.ToolKindRead {
 		return true, nil
 	}
 
-	// Check if not a permission-required tool (unknown tools are auto-allowed for now)
-	if !requirePermissionTools[toolName] {
-		return true, nil
-	}
+	// Tools that require permission: edit, execute, and other
+	// (We could auto-allow "other" but being conservative)
 
 	// Check cache
 	pm.cacheMu.RLock()

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/aprilzxd/ollama-acp/internal/acp"
@@ -198,11 +199,17 @@ func (s *Server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 		}
 	}
 
+	// Tool call ID generation and tracking
+	var toolCallCounter atomic.Int64
+	toolCallIDs := make(map[string]string) // name+args -> ID for matching calls to results
+
 	// Create callbacks for streaming updates
 	callbacks := session.PromptCallbacks{
 		OnToolCall: func(name, args string) {
+			id := fmt.Sprintf("%s-%d", name, toolCallCounter.Add(1))
+			toolCallIDs[name+args] = id
 			s.bridge.SendToolCallUpdate(ctx, sess.ID, acp.ToolCallUpdate{
-				ToolCallID: name,
+				ToolCallID: id,
 				Title:      name,
 				Status:     acp.ToolStatusInProgress,
 				RawInput:   args,
@@ -213,8 +220,13 @@ func (s *Server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 			if isError {
 				status = acp.ToolStatusFailed
 			}
+			id := toolCallIDs[name+args]
+			if id == "" {
+				id = fmt.Sprintf("%s-%d", name, toolCallCounter.Add(1))
+			}
+			delete(toolCallIDs, name+args)
 			s.bridge.SendToolCallUpdate(ctx, sess.ID, acp.ToolCallUpdate{
-				ToolCallID: name,
+				ToolCallID: id,
 				Title:      name,
 				Status:     status,
 				RawInput:   args,
@@ -223,6 +235,9 @@ func (s *Server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 		},
 		OnChunk: func(chunk string) {
 			s.bridge.SendMessageChunk(ctx, sess.ID, chunk)
+		},
+		OnToolApproval: func(toolName, toolArgs string) (bool, error) {
+			return s.bridge.ApproveToolCall(ctx, sess.ID, toolName, toolArgs)
 		},
 	}
 

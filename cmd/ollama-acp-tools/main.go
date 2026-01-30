@@ -35,6 +35,7 @@ func main() {
 	s.AddTool(grepTool(), handleGrep)
 	s.AddTool(readTool(), handleRead)
 	s.AddTool(editTool(), handleEdit)
+	s.AddTool(writeTool(), handleWrite)
 
 	// Run stdio server
 	if err := server.ServeStdio(s); err != nil {
@@ -675,6 +676,75 @@ func handleEdit(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		return textResult(fmt.Sprintf("Replaced %d occurrences", count)), nil
 	}
 	return textResult("Edit applied successfully"), nil
+}
+
+func writeTool() mcp.Tool {
+	return mcp.Tool{
+		Name:        "write",
+		Description: "Write content to a file, creating it if needed or overwriting if it exists. For existing files, prefer using the edit tool instead. Always read existing files first before overwriting.",
+		InputSchema: mcp.ToolInputSchema{
+			Type: "object",
+			Properties: map[string]any{
+				"file_path": map[string]any{
+					"type":        "string",
+					"description": "Absolute path to the file to write",
+				},
+				"content": map[string]any{
+					"type":        "string",
+					"description": "Complete file content to write",
+				},
+			},
+			Required: []string{"file_path", "content"},
+		},
+	}
+}
+
+func handleWrite(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args, ok := req.Params.Arguments.(map[string]any)
+	if !ok {
+		return errorResult("invalid arguments"), nil
+	}
+
+	filePath, _ := args["file_path"].(string)
+	if filePath == "" {
+		return errorResult("file_path is required"), nil
+	}
+
+	content, ok := args["content"].(string)
+	if !ok {
+		return errorResult("content is required"), nil
+	}
+
+	// Handle relative paths using session CWD
+	if !filepath.IsAbs(filePath) {
+		if sessionCWD := os.Getenv("ACP_SESSION_CWD"); sessionCWD != "" {
+			filePath = filepath.Join(sessionCWD, filePath)
+		}
+	}
+
+	// Check if file exists to determine if creating or overwriting
+	isNew := false
+	var mode os.FileMode = 0644
+	if info, err := os.Stat(filePath); err == nil {
+		mode = info.Mode()
+	} else if os.IsNotExist(err) {
+		isNew = true
+		// Ensure parent directory exists
+		dir := filepath.Dir(filePath)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return errorResult(fmt.Sprintf("failed to create directory: %v", err)), nil
+		}
+	}
+
+	// Write file
+	if err := os.WriteFile(filePath, []byte(content), mode); err != nil {
+		return errorResult(fmt.Sprintf("failed to write file: %v", err)), nil
+	}
+
+	if isNew {
+		return textResult(fmt.Sprintf("Created %s", filePath)), nil
+	}
+	return textResult(fmt.Sprintf("Wrote %s", filePath)), nil
 }
 
 func textResult(text string) *mcp.CallToolResult {

@@ -231,19 +231,19 @@ func (b *Bridge) SendMessageChunk(ctx context.Context, sessionID string, chunk s
 
 // ApproveToolCall checks if a tool call should be allowed, requesting permission if needed.
 // This is called by MCPHost before executing any tool.
-func (b *Bridge) ApproveToolCall(ctx context.Context, sessionID, toolName, toolArgs string) (bool, error) {
+func (b *Bridge) ApproveToolCall(ctx context.Context, sessionID, toolCallID, toolName, toolArgs string) (bool, error) {
 	toolCall := acp.ToolCallInfo{
-		ToolCallID: toolName,
+		ToolCallID: toolCallID,
 		Name:       toolName,
 		Title:      toolName,
-		Kind:       getToolKindFromName(toolName),
+		Kind:       GetToolKindFromName(toolName),
 		RawInput:   toolArgs,
 	}
 	return b.permManager.CheckPermission(ctx, sessionID, toolCall)
 }
 
-// getToolKindFromName determines the tool kind based on tool name patterns.
-func getToolKindFromName(name string) acp.ToolKind {
+// GetToolKindFromName determines the tool kind based on tool name patterns.
+func GetToolKindFromName(name string) acp.ToolKind {
 	// Tools from acp-tools server
 	if name == "acp-tools__bash" {
 		return acp.ToolKindExecute

@@ -203,14 +203,30 @@ func (s *Server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 	var toolCallCounter atomic.Int64
 	toolCallIDs := make(map[string]string) // name+args -> ID for matching calls to results
 
+	// Helper to get or create tool call ID
+	getToolCallID := func(name, args string) string {
+		key := name + args
+		if id, ok := toolCallIDs[key]; ok {
+			return id
+		}
+		id := fmt.Sprintf("%s-%d", name, toolCallCounter.Add(1))
+		toolCallIDs[key] = id
+		return id
+	}
+
 	// Create callbacks for streaming updates
 	callbacks := session.PromptCallbacks{
+		OnToolApproval: func(toolName, toolArgs string) (bool, error) {
+			// Generate ID here first (approval happens before OnToolCall)
+			id := getToolCallID(toolName, toolArgs)
+			return s.bridge.ApproveToolCall(ctx, sess.ID, id, toolName, toolArgs)
+		},
 		OnToolCall: func(name, args string) {
-			id := fmt.Sprintf("%s-%d", name, toolCallCounter.Add(1))
-			toolCallIDs[name+args] = id
+			id := getToolCallID(name, args)
 			s.bridge.SendToolCallUpdate(ctx, sess.ID, acp.ToolCallUpdate{
 				ToolCallID: id,
 				Title:      name,
+				Kind:       bridge.GetToolKindFromName(name),
 				Status:     acp.ToolStatusInProgress,
 				RawInput:   args,
 			})
@@ -220,14 +236,12 @@ func (s *Server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 			if isError {
 				status = acp.ToolStatusFailed
 			}
-			id := toolCallIDs[name+args]
-			if id == "" {
-				id = fmt.Sprintf("%s-%d", name, toolCallCounter.Add(1))
-			}
+			id := getToolCallID(name, args)
 			delete(toolCallIDs, name+args)
 			s.bridge.SendToolCallUpdate(ctx, sess.ID, acp.ToolCallUpdate{
 				ToolCallID: id,
 				Title:      name,
+				Kind:       bridge.GetToolKindFromName(name),
 				Status:     status,
 				RawInput:   args,
 				RawOutput:  result,
@@ -235,9 +249,6 @@ func (s *Server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 		},
 		OnChunk: func(chunk string) {
 			s.bridge.SendMessageChunk(ctx, sess.ID, chunk)
-		},
-		OnToolApproval: func(toolName, toolArgs string) (bool, error) {
-			return s.bridge.ApproveToolCall(ctx, sess.ID, toolName, toolArgs)
 		},
 	}
 

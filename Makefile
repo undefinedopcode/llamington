@@ -4,6 +4,7 @@
 build:
 	go build -o ollama-acp ./cmd/ollama-acp
 	go build -o ollama-acp-tools ./cmd/ollama-acp-tools
+	go build -o llamington ./cmd/llamington
 
 # Run tests
 test:
@@ -11,7 +12,7 @@ test:
 
 # Clean build artifacts
 clean:
-	rm -f ollama-acp ollama-acp-tools
+	rm -f ollama-acp ollama-acp-tools llamington
 
 # Tidy dependencies
 tidy:
@@ -21,6 +22,7 @@ tidy:
 install:
 	go install ./cmd/ollama-acp
 	go install ./cmd/ollama-acp-tools
+	go install ./cmd/llamington
 
 # Format code
 fmt:

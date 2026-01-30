@@ -1,0 +1,350 @@
+package llamington
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os/exec"
+	"sync"
+	"sync/atomic"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/aprilzxd/ollama-acp/internal/acp"
+	"github.com/aprilzxd/ollama-acp/pkg/jsonrpc"
+)
+
+// Client manages communication with ollama-acp subprocess.
+type Client struct {
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	stdout io.ReadCloser
+	reader *bufio.Reader
+
+	writeMu sync.Mutex
+	nextID  atomic.Int64
+
+	// Pending requests waiting for responses
+	pending   map[string]chan *jsonrpc.Response
+	pendingMu sync.Mutex
+
+	// Method handlers for incoming requests
+	handlers   map[string]MethodHandler
+	handlersMu sync.RWMutex
+
+	// Channel to send messages to bubbletea
+	teaChan chan tea.Msg
+}
+
+// MethodHandler processes an incoming JSON-RPC request.
+type MethodHandler func(ctx context.Context, params json.RawMessage) (any, error)
+
+// NewClient creates a new ACP client by spawning ollama-acp.
+func NewClient(acpPath string, teaChan chan tea.Msg) (*Client, error) {
+	cmd := exec.Command(acpPath)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, fmt.Errorf("stdin pipe: %w", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, fmt.Errorf("stdout pipe: %w", err)
+	}
+
+	c := &Client{
+		cmd:      cmd,
+		stdin:    stdin,
+		stdout:   stdout,
+		reader:   bufio.NewReader(stdout),
+		pending:  make(map[string]chan *jsonrpc.Response),
+		handlers: make(map[string]MethodHandler),
+		teaChan:  teaChan,
+	}
+
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start ollama-acp: %w", err)
+	}
+
+	return c, nil
+}
+
+// Register registers a handler for an incoming method.
+func (c *Client) Register(method string, handler MethodHandler) {
+	c.handlersMu.Lock()
+	defer c.handlersMu.Unlock()
+	c.handlers[method] = handler
+}
+
+// Run starts the message processing loop. Call in a goroutine.
+func (c *Client) Run(ctx context.Context) error {
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+
+		msg, err := c.read()
+		if err != nil {
+			c.teaChan <- DisconnectedMsg{Err: err}
+			return err
+		}
+
+		if msg.IsResponse() {
+			c.handleResponse(msg.AsResponse())
+		} else if msg.IsRequest() {
+			go c.handleRequest(ctx, msg.AsRequest())
+		}
+	}
+}
+
+// Call makes a synchronous request to ollama-acp.
+func (c *Client) Call(ctx context.Context, method string, params any) (*jsonrpc.Response, error) {
+	id := jsonrpc.NewNumberID(c.nextID.Add(1))
+
+	paramsData, err := json.Marshal(params)
+	if err != nil {
+		return nil, fmt.Errorf("marshal params: %w", err)
+	}
+
+	req := &jsonrpc.Request{
+		JSONRPC: jsonrpc.Version,
+		ID:      &id,
+		Method:  method,
+		Params:  paramsData,
+	}
+
+	respCh := make(chan *jsonrpc.Response, 1)
+	c.pendingMu.Lock()
+	c.pending[id.String()] = respCh
+	c.pendingMu.Unlock()
+
+	defer func() {
+		c.pendingMu.Lock()
+		delete(c.pending, id.String())
+		c.pendingMu.Unlock()
+	}()
+
+	if err := c.write(req); err != nil {
+		return nil, fmt.Errorf("write request: %w", err)
+	}
+
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case resp := <-respCh:
+		return resp, nil
+	}
+}
+
+// Notify sends a notification (no response expected).
+func (c *Client) Notify(ctx context.Context, method string, params any) error {
+	paramsData, err := json.Marshal(params)
+	if err != nil {
+		return fmt.Errorf("marshal params: %w", err)
+	}
+
+	req := &jsonrpc.Request{
+		JSONRPC: jsonrpc.Version,
+		Method:  method,
+		Params:  paramsData,
+	}
+
+	return c.write(req)
+}
+
+// Close terminates the subprocess.
+func (c *Client) Close() error {
+	c.stdin.Close()
+	return c.cmd.Wait()
+}
+
+// Initialize sends the initialize request.
+func (c *Client) Initialize(ctx context.Context) error {
+	req := &acp.InitializeRequest{
+		ProtocolVersion: acp.FlexibleVersion(acp.ProtocolVersion),
+		ClientCapabilities: &acp.ClientCapabilities{
+			FS: &acp.FileSystemCapability{
+				ReadTextFile:  true,
+				WriteTextFile: true,
+			},
+			Terminal: true,
+		},
+		ClientInfo: &acp.Implementation{
+			Name:    "llamington",
+			Version: "0.1.0",
+		},
+	}
+
+	resp, err := c.Call(ctx, "initialize", req)
+	if err != nil {
+		return err
+	}
+	if resp.Error != nil {
+		return resp.Error
+	}
+	return nil
+}
+
+// NewSession creates a new session.
+func (c *Client) NewSession(ctx context.Context, cwd string, mcpServers []acp.MCPServer) (string, error) {
+	req := &acp.NewSessionRequest{
+		CWD:        cwd,
+		MCPServers: mcpServers,
+	}
+
+	resp, err := c.Call(ctx, "session/new", req)
+	if err != nil {
+		return "", err
+	}
+	if resp.Error != nil {
+		return "", resp.Error
+	}
+
+	var sessResp acp.NewSessionResponse
+	if err := resp.UnmarshalResult(&sessResp); err != nil {
+		return "", err
+	}
+	return sessResp.SessionID, nil
+}
+
+// Prompt sends a prompt to the session.
+func (c *Client) Prompt(ctx context.Context, sessionID, text string) error {
+	req := &acp.PromptRequest{
+		SessionID: sessionID,
+		Prompt: []acp.ContentBlock{
+			{Type: "text", Text: text},
+		},
+	}
+
+	resp, err := c.Call(ctx, "session/prompt", req)
+	if err != nil {
+		return err
+	}
+	if resp.Error != nil {
+		return resp.Error
+	}
+
+	var promptResp acp.PromptResponse
+	if err := resp.UnmarshalResult(&promptResp); err != nil {
+		return err
+	}
+
+	c.teaChan <- PromptDoneMsg{StopReason: string(promptResp.StopReason)}
+	return nil
+}
+
+// Cancel cancels the current prompt.
+func (c *Client) Cancel(ctx context.Context, sessionID string) error {
+	return c.Notify(ctx, "session/cancel", map[string]string{"sessionId": sessionID})
+}
+
+// RespondToRequest sends a response for an incoming request.
+func (c *Client) RespondToRequest(id *jsonrpc.RequestID, result any) error {
+	resp, err := jsonrpc.NewResult(*id, result)
+	if err != nil {
+		return err
+	}
+	return c.write(resp)
+}
+
+// RespondWithError sends an error response.
+func (c *Client) RespondWithError(id *jsonrpc.RequestID, code int, message string) error {
+	resp := jsonrpc.NewError(id, code, message, nil)
+	return c.write(resp)
+}
+
+func (c *Client) read() (*jsonrpc.Message, error) {
+	line, err := c.reader.ReadBytes('\n')
+	if err != nil {
+		return nil, err
+	}
+
+	var msg jsonrpc.Message
+	if err := json.Unmarshal(line, &msg); err != nil {
+		return nil, err
+	}
+	return &msg, nil
+}
+
+func (c *Client) write(msg any) error {
+	data, err := json.Marshal(msg)
+	if err != nil {
+		return err
+	}
+
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+
+	if _, err := c.stdin.Write(data); err != nil {
+		return err
+	}
+	_, err = c.stdin.Write([]byte("\n"))
+	return err
+}
+
+func (c *Client) handleResponse(resp *jsonrpc.Response) {
+	if resp.ID == nil {
+		return
+	}
+
+	c.pendingMu.Lock()
+	ch, ok := c.pending[resp.ID.String()]
+	c.pendingMu.Unlock()
+
+	if ok {
+		ch <- resp
+	}
+}
+
+func (c *Client) handleRequest(ctx context.Context, req *jsonrpc.Request) {
+	// Check for session/update notifications first
+	if req.Method == "session/update" {
+		var notification acp.SessionUpdateNotification
+		if err := json.Unmarshal(req.Params, &notification); err == nil {
+			c.teaChan <- SessionUpdateMsg{Update: notification.Update}
+		}
+		return
+	}
+
+	// Route to handlers
+	c.handlersMu.RLock()
+	handler, ok := c.handlers[req.Method]
+	c.handlersMu.RUnlock()
+
+	if req.IsNotification() {
+		if ok {
+			handler(ctx, req.Params)
+		}
+		return
+	}
+
+	// Send as tea.Msg for UI to handle
+	switch req.Method {
+	case "session/request_permission":
+		var permReq acp.RequestPermissionRequest
+		if err := json.Unmarshal(req.Params, &permReq); err == nil {
+			c.teaChan <- PermissionRequestMsg{
+				RequestID: req.ID,
+				Request:   permReq,
+			}
+		}
+		return
+	}
+
+	// Try registered handler
+	if ok {
+		result, err := handler(ctx, req.Params)
+		if err != nil {
+			c.RespondWithError(req.ID, -32603, err.Error())
+		} else {
+			c.RespondToRequest(req.ID, result)
+		}
+		return
+	}
+
+	// Method not found
+	c.RespondWithError(req.ID, -32601, "method not found: "+req.Method)
+}

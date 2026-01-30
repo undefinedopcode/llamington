@@ -32,7 +32,7 @@ func (pm *PermissionManager) CheckPermission(ctx context.Context, sessionID stri
 	toolName := toolCall.Name
 
 	// Auto-allow read-only tools based on kind
-	if toolCall.Kind == acp.ToolKindRead {
+	if toolCall.Kind == acp.ToolKindRead || toolCall.Kind == acp.ToolKindSearch {
 		return true, nil
 	}
 

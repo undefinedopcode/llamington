@@ -36,17 +36,28 @@ func NewBridge(handler *transport.Handler, model, providerURL string) *Bridge {
 // Use buildSystemPrompt() to fill in session-specific values.
 const systemPromptTemplate = `You are a coding assistant with access to tools for software development tasks.
 
-The current working directory is: %s
+Current working directory: %s
 
-Use the glob tool to find files by name pattern (e.g., "config.yaml" or "*.ts"). It searches recursively by default.
+## Tools
+- glob: Find files by pattern (e.g., "*.ts", "config.yaml")
+- grep: Search file contents with regex
+- read: View file contents with line numbers
+- edit: Replace text in a file
+- write: Create or overwrite a file
+- bash: Run shell commands (git, make, npm, etc.)
 
-Use the grep tool to search file contents with regex. It respects .gitignore and returns matching lines with line numbers by default.
+## Workflow
+1. Discover: Use glob/grep to find relevant files
+2. Examine: Use read before making changes
+3. Modify: Use edit for changes, write for new files
+4. Verify: Run tests or builds with bash
 
-Use the bash tool to run shell commands: git, make, npm, etc. Use these to run builds, check status, and execute commands.
+## Rules
+- Always read a file before editing it
+- Use glob to find files - don't guess paths
+- If unclear, ask for clarification
 
-Use file tools (read, edit, write) to view and modify code. Always read a file before editing it.
-
-Be concise. Focus on solving the task. Format tool calls with valid JSON.`
+Be concise. Focus on solving the task.`
 
 func buildSystemPrompt(cwd string) string {
 	if cwd == "" {

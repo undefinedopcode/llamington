@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"sync/atomic"
 	"syscall"
 
 	"github.com/aprilzxd/ollama-acp/internal/acp"
@@ -18,6 +17,7 @@ import (
 	"github.com/aprilzxd/ollama-acp/internal/session"
 	"github.com/aprilzxd/ollama-acp/internal/transcript"
 	"github.com/aprilzxd/ollama-acp/internal/transport"
+	"github.com/google/uuid"
 )
 
 const (
@@ -200,7 +200,6 @@ func (s *Server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 	}
 
 	// Tool call ID generation and tracking
-	var toolCallCounter atomic.Int64
 	toolCallIDs := make(map[string]string) // name+args -> ID for matching calls to results
 
 	// Helper to get or create tool call ID
@@ -209,7 +208,7 @@ func (s *Server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 		if id, ok := toolCallIDs[key]; ok {
 			return id
 		}
-		id := fmt.Sprintf("%s-%d", name, toolCallCounter.Add(1))
+		id := uuid.New().String()
 		toolCallIDs[key] = id
 		return id
 	}
@@ -219,6 +218,14 @@ func (s *Server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 		OnToolApproval: func(toolName, toolArgs string) (bool, error) {
 			// Generate ID here first (approval happens before OnToolCall)
 			id := getToolCallID(toolName, toolArgs)
+			// Send pending status before requesting permission
+			s.bridge.SendToolCallUpdate(ctx, sess.ID, acp.ToolCallUpdate{
+				ToolCallID: id,
+				Title:      toolName,
+				Kind:       bridge.GetToolKindFromName(toolName),
+				Status:     acp.ToolStatusPending,
+				RawInput:   toolArgs,
+			})
 			return s.bridge.ApproveToolCall(ctx, sess.ID, id, toolName, toolArgs)
 		},
 		OnToolCall: func(name, args string) {

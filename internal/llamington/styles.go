@@ -11,13 +11,20 @@ type Styles struct {
 	AssistantMsg   lipgloss.Style
 	SystemMessage  lipgloss.Style
 
-	// Tool calls
-	ToolPending   lipgloss.Style
-	ToolRunning   lipgloss.Style
-	ToolCompleted lipgloss.Style
-	ToolFailed    lipgloss.Style
-	ToolBox       lipgloss.Style
-	ToolBoxFailed lipgloss.Style
+	// Tool calls - left border style
+	ToolBorderPending   lipgloss.Style
+	ToolBorderRunning   lipgloss.Style
+	ToolBorderCompleted lipgloss.Style
+	ToolBorderFailed    lipgloss.Style
+	ToolNamePending     lipgloss.Style
+	ToolNameRunning     lipgloss.Style
+	ToolNameCompleted   lipgloss.Style
+	ToolNameFailed      lipgloss.Style
+	ToolSummary         lipgloss.Style
+	ToolDetailText      lipgloss.Style
+	ToolDiffAdd         lipgloss.Style
+	ToolDiffRemove      lipgloss.Style
+	ToolStderr          lipgloss.Style
 
 	// Permission dialog
 	DialogBox   lipgloss.Style
@@ -48,22 +55,49 @@ func DefaultStyles() Styles {
 			Foreground(lipgloss.Color("#888888")).
 			Italic(true),
 
-		ToolPending: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#FFD700")),
-		ToolRunning: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#00BFFF")),
-		ToolCompleted: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#32CD32")),
-		ToolFailed: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#FF6B6B")),
-		ToolBox: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color("#555555")).
-			Padding(0, 1),
-		ToolBoxFailed: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
+		// Tool calls with left border
+		ToolBorderPending: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color("#666666")).
+			PaddingLeft(1),
+		ToolBorderRunning: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color("#666666")).
+			PaddingLeft(1),
+		ToolBorderCompleted: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color("#32CD32")).
+			PaddingLeft(1),
+		ToolBorderFailed: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
 			BorderForeground(lipgloss.Color("#FF6B6B")).
+			PaddingLeft(1),
+		ToolNamePending: lipgloss.NewStyle().
+			Background(lipgloss.Color("#666666")).
+			Foreground(lipgloss.Color("#FFFFFF")).
 			Padding(0, 1),
+		ToolNameRunning: lipgloss.NewStyle().
+			Background(lipgloss.Color("#666666")).
+			Foreground(lipgloss.Color("#FFFFFF")).
+			Padding(0, 1),
+		ToolNameCompleted: lipgloss.NewStyle().
+			Background(lipgloss.Color("#32CD32")).
+			Foreground(lipgloss.Color("#000000")).
+			Padding(0, 1),
+		ToolNameFailed: lipgloss.NewStyle().
+			Background(lipgloss.Color("#FF6B6B")).
+			Foreground(lipgloss.Color("#FFFFFF")).
+			Padding(0, 1),
+		ToolSummary: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#888888")),
+		ToolDetailText: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#888888")),
+		ToolDiffAdd: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#32CD32")),
+		ToolDiffRemove: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#FF6B6B")),
+		ToolStderr: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#FF6B6B")),
 
 		DialogBox: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).

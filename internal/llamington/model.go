@@ -385,15 +385,6 @@ func (m *Model) handleToolClick(screenY int) bool {
 	return false
 }
 
-// getToolBoxWidth returns the width for tool boxes.
-func (m Model) getToolBoxWidth() int {
-	w := m.width - 2
-	if w < 20 {
-		w = 20
-	}
-	return w
-}
-
 func (m Model) updatePermissionDialog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.Type {
 	case tea.KeyUp:
@@ -737,47 +728,39 @@ func (m Model) renderBanner() string {
 }
 
 func (m Model) renderToolCall(tc *ToolCallState) string {
-	var icon string
-	var style lipgloss.Style
+	var borderStyle, nameStyle lipgloss.Style
 
 	switch tc.Status {
 	case "pending":
-		icon = "..."
-		style = m.styles.ToolPending
+		borderStyle = m.styles.ToolBorderPending
+		nameStyle = m.styles.ToolNamePending
 	case "in_progress":
-		icon = ">>>"
-		style = m.styles.ToolRunning
+		borderStyle = m.styles.ToolBorderRunning
+		nameStyle = m.styles.ToolNameRunning
 	case "completed":
-		icon = "[+]"
-		style = m.styles.ToolCompleted
+		borderStyle = m.styles.ToolBorderCompleted
+		nameStyle = m.styles.ToolNameCompleted
 	case "failed":
-		icon = "[!]"
-		style = m.styles.ToolFailed
+		borderStyle = m.styles.ToolBorderFailed
+		nameStyle = m.styles.ToolNameFailed
 	default:
-		icon = "[-]"
-		style = m.styles.ToolPending
+		borderStyle = m.styles.ToolBorderPending
+		nameStyle = m.styles.ToolNamePending
 	}
 
 	shortName := shortenToolName(tc.Title)
 	summary := getToolSummary(tc)
 
-	// Header line
-	header := fmt.Sprintf("%s %s", icon, shortName)
-	if summary != "" {
-		header += " " + style.Faint(true).Render(summary)
-	}
-
-	// Add expand hint for completed/failed
-	if tc.Status == "completed" || tc.Status == "failed" {
-		if tc.Expanded {
-			header += style.Faint(true).Render(" [-]")
-		} else {
-			header += style.Faint(true).Render(" [+]")
-		}
-	}
-
 	var content strings.Builder
-	content.WriteString(style.Render(header))
+
+	// Tool name in inverted style
+	content.WriteString(nameStyle.Render(shortName))
+
+	// Summary text
+	if summary != "" {
+		content.WriteString(" ")
+		content.WriteString(m.styles.ToolSummary.Render(summary))
+	}
 
 	// Expanded content
 	if tc.Expanded && (tc.Status == "completed" || tc.Status == "failed") {
@@ -785,13 +768,7 @@ func (m Model) renderToolCall(tc *ToolCallState) string {
 		content.WriteString(m.renderToolDetails(tc))
 	}
 
-	// Wrap in box with full width
-	boxStyle := m.styles.ToolBox.Width(m.getToolBoxWidth())
-	if tc.Status == "failed" {
-		boxStyle = m.styles.ToolBoxFailed.Width(m.getToolBoxWidth())
-	}
-
-	return boxStyle.Render(content.String())
+	return borderStyle.Render(content.String())
 }
 
 // shortenToolName converts full tool names to short display names.
@@ -956,7 +933,7 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 			}
 			// Show stderr if present
 			if stderr != "" {
-				output = output + "\n" + m.styles.ToolFailed.Render("stderr: "+stderr)
+				output = output + "\n" + m.styles.ToolStderr.Render("stderr: "+stderr)
 			}
 			lines := strings.Split(output, "\n")
 			maxLines := 10
@@ -985,7 +962,7 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 					line = line[:wrapWidth-5] + "..."
 				}
 				b.WriteString(indent)
-				b.WriteString(m.styles.ToolFailed.Render("- " + line))
+				b.WriteString(m.styles.ToolDiffRemove.Render("- " + line))
 				b.WriteString("\n")
 			}
 			for _, line := range strings.Split(newWrapped, "\n") {
@@ -993,7 +970,7 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 					line = line[:wrapWidth-5] + "..."
 				}
 				b.WriteString(indent)
-				b.WriteString(m.styles.ToolCompleted.Render("+ " + line))
+				b.WriteString(m.styles.ToolDiffAdd.Render("+ " + line))
 				b.WriteString("\n")
 			}
 		}

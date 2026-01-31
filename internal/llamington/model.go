@@ -3,6 +3,7 @@ package llamington
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -561,8 +562,11 @@ func (m *Model) handleSessionUpdate(update acp.SessionUpdate) {
 			tc.RawOutput = string(update.RawOutput)
 		}
 
-		// Auto-expand failed tools
+		// Auto-expand failed tools and todowrite
 		if update.Status == acp.ToolStatusFailed {
+			tc.Expanded = true
+		}
+		if strings.Contains(strings.ToLower(update.Title), "todowrite") {
 			tc.Expanded = true
 		}
 
@@ -823,18 +827,16 @@ func shortenToolName(title string) string {
 		return "Bash"
 	case strings.Contains(name, "edit"):
 		return "Edit"
-	case strings.Contains(name, "write"):
+	case strings.Contains(name, "todowrite"):
+		return "Todo"
+	case strings.Contains(name, "write"), strings.Contains(name, "fs_write"):
 		return "Write"
-	case strings.Contains(name, "read"):
+	case strings.Contains(name, "read"), strings.Contains(name, "fs_read"):
 		return "Read"
 	case strings.Contains(name, "glob"):
 		return "Glob"
 	case strings.Contains(name, "grep"):
 		return "Grep"
-	case strings.Contains(name, "fs_read"):
-		return "Read"
-	case strings.Contains(name, "fs_write"):
-		return "Write"
 	default:
 		// Try to extract last part after __ or /
 		if idx := strings.LastIndex(title, "__"); idx >= 0 {
@@ -864,6 +866,19 @@ func getToolSummary(tc *ToolCallState) string {
 	case strings.Contains(name, "edit"):
 		if path := extractJSONField(input, "file_path"); path != "" {
 			return shortPath(path)
+		}
+	case strings.Contains(name, "todowrite"):
+		// Count todos by status from output
+		output := extractMCPText(tc.RawOutput)
+		if output == "" {
+			output = tc.RawOutput
+		}
+		pending := strings.Count(output, "[ ]")
+		inProgress := strings.Count(output, "[*]")
+		completed := strings.Count(output, "[x]")
+		total := pending + inProgress + completed
+		if total > 0 {
+			return fmt.Sprintf("%d tasks", total)
 		}
 	case strings.Contains(name, "write"):
 		if path := extractJSONField(input, "file_path"); path != "" {
@@ -927,8 +942,14 @@ func extractMCPText(jsonStr string) string {
 	return ""
 }
 
-// unescapeJSON unescapes common JSON escape sequences.
+// unescapeJSON unescapes JSON escape sequences including Unicode.
 func unescapeJSON(s string) string {
+	// Try using strconv.Unquote for proper JSON string unescaping
+	// Wrap in quotes since Unquote expects a quoted string
+	if unquoted, err := strconv.Unquote(`"` + s + `"`); err == nil {
+		return unquoted
+	}
+	// Fallback to manual replacement if Unquote fails
 	s = strings.ReplaceAll(s, `\"`, `"`)
 	s = strings.ReplaceAll(s, `\\`, `\`)
 	s = strings.ReplaceAll(s, `\n`, "\n")
@@ -1053,6 +1074,38 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 					b.WriteString(detailStyle.Render(shortPath(line)))
 					b.WriteString("\n")
 				}
+			}
+		}
+
+	case strings.Contains(name, "todowrite"):
+		// Show todo list with styled status icons
+		if tc.RawOutput != "" {
+			// Extract text from MCP format
+			content := extractMCPText(tc.RawOutput)
+			if content == "" {
+				content = tc.RawOutput
+			}
+			lines := strings.Split(content, "\n")
+			for _, line := range lines {
+				line = strings.TrimSpace(line)
+				if line == "" || strings.HasPrefix(line, "Todo list") || strings.HasPrefix(line, "Warning:") {
+					continue
+				}
+				b.WriteString(indent)
+				switch {
+				case strings.HasPrefix(line, "[ ]"):
+					// Pending - dim
+					b.WriteString(detailStyle.Render(line))
+				case strings.HasPrefix(line, "[*]"):
+					// In progress - yellow/highlight
+					b.WriteString(m.styles.ToolNameRunning.Render(line))
+				case strings.HasPrefix(line, "[x]"):
+					// Completed - green
+					b.WriteString(m.styles.ToolDiffAdd.Render(line))
+				default:
+					b.WriteString(detailStyle.Render(line))
+				}
+				b.WriteString("\n")
 			}
 		}
 

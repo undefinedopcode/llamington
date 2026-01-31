@@ -22,6 +22,16 @@ import (
 
 const defaultTimeout = 120 * time.Second
 
+// Todo represents a task in the todo list.
+type Todo struct {
+	Content    string `json:"content"`
+	ActiveForm string `json:"activeForm"`
+	Status     string `json:"status"`
+}
+
+// currentTodos stores the current todo list in memory.
+var currentTodos []Todo
+
 func main() {
 	s := server.NewMCPServer(
 		"ollama-acp-tools",
@@ -36,6 +46,7 @@ func main() {
 	s.AddTool(readTool(), handleRead)
 	s.AddTool(editTool(), handleEdit)
 	s.AddTool(writeTool(), handleWrite)
+	s.AddTool(todowriteTool(), handleTodowrite)
 
 	// Run stdio server
 	if err := server.ServeStdio(s); err != nil {
@@ -745,6 +756,153 @@ func handleWrite(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRes
 		return textResult(fmt.Sprintf("Created %s", filePath)), nil
 	}
 	return textResult(fmt.Sprintf("Wrote %s", filePath)), nil
+}
+
+func todowriteTool() mcp.Tool {
+	return mcp.Tool{
+		Name: "todowrite",
+		Description: `Create or update a structured task list.
+
+WHEN TO USE:
+- Complex tasks with 3+ steps
+- User provides multiple tasks or a numbered list
+- User explicitly asks for a todo list
+- Starting a task: set it to "in_progress" BEFORE beginning work
+- Finishing a task: set it to "completed" IMMEDIATELY after
+
+RULES:
+- Each task status MUST be "pending", "in_progress", or "completed"
+- Unless ALL tasks are "completed", exactly ONE must be "in_progress"
+- Only mark "completed" when FULLY done (tests pass, no errors)
+- Keep "in_progress" if blocked, failing, or incomplete
+- Delete irrelevant tasks (don't keep stale items)
+
+DO NOT USE for single trivial tasks.`,
+		InputSchema: mcp.ToolInputSchema{
+			Type: "object",
+			Properties: map[string]any{
+				"todos": map[string]any{
+					"type":        "array",
+					"description": "Complete list of todos (replaces existing list)",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"content": map[string]any{
+								"type":        "string",
+								"description": "Task description in imperative form (e.g., 'Run tests')",
+							},
+							"activeForm": map[string]any{
+								"type":        "string",
+								"description": "Present continuous form for display (e.g., 'Running tests')",
+							},
+							"status": map[string]any{
+								"type":        "string",
+								"enum":        []string{"pending", "in_progress", "completed"},
+								"description": "Task status",
+							},
+						},
+						"required": []string{"content", "activeForm", "status"},
+					},
+				},
+			},
+			Required: []string{"todos"},
+		},
+	}
+}
+
+const todowriteExample = `Example:
+{"todos": [
+  {"content": "Implement feature", "activeForm": "Implementing feature", "status": "completed"},
+  {"content": "Write tests", "activeForm": "Writing tests", "status": "in_progress"},
+  {"content": "Update docs", "activeForm": "Updating docs", "status": "pending"}
+]}`
+
+func todowriteError(msg string) *mcp.CallToolResult {
+	return errorResult(msg + "\n\n" + todowriteExample)
+}
+
+func handleTodowrite(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args, ok := req.Params.Arguments.(map[string]any)
+	if !ok {
+		return todowriteError("invalid arguments"), nil
+	}
+
+	todosRaw, ok := args["todos"].([]any)
+	if !ok {
+		return todowriteError("todos array is required"), nil
+	}
+
+	// Parse and validate todos
+	var newTodos []Todo
+	inProgressCount := 0
+
+	for i, item := range todosRaw {
+		todoMap, ok := item.(map[string]any)
+		if !ok {
+			return todowriteError(fmt.Sprintf("todo[%d]: invalid format", i)), nil
+		}
+
+		content, _ := todoMap["content"].(string)
+		if content == "" {
+			return todowriteError(fmt.Sprintf("todo[%d]: content is required", i)), nil
+		}
+
+		activeForm, _ := todoMap["activeForm"].(string)
+		if activeForm == "" {
+			return todowriteError(fmt.Sprintf("todo[%d]: activeForm is required", i)), nil
+		}
+
+		status, _ := todoMap["status"].(string)
+		if status == "" {
+			return todowriteError(fmt.Sprintf("todo[%d]: status is required", i)), nil
+		}
+
+		// Validate status enum
+		if status != "pending" && status != "in_progress" && status != "completed" {
+			return todowriteError(fmt.Sprintf("todo[%d]: status must be pending, in_progress, or completed", i)), nil
+		}
+
+		if status == "in_progress" {
+			inProgressCount++
+		}
+
+		newTodos = append(newTodos, Todo{
+			Content:    content,
+			ActiveForm: activeForm,
+			Status:     status,
+		})
+	}
+
+	// Store the new list
+	currentTodos = newTodos
+
+	// Build response summary
+	var output strings.Builder
+	output.WriteString("Todo list updated:\n")
+
+	if len(currentTodos) == 0 {
+		output.WriteString("  (empty)\n")
+	} else {
+		for _, todo := range currentTodos {
+			var statusIcon string
+			switch todo.Status {
+			case "pending":
+				statusIcon = "[ ]"
+			case "in_progress":
+				statusIcon = "[*]"
+			case "completed":
+				statusIcon = "[x]"
+			}
+			output.WriteString(fmt.Sprintf("  %s %s\n", statusIcon, todo.Content))
+		}
+	}
+
+	// Warn if not exactly one in_progress
+	if len(currentTodos) > 0 && inProgressCount != 1 {
+		output.WriteString(fmt.Sprintf("\nWarning: %d tasks in_progress (should be exactly 1)\n", inProgressCount))
+	}
+
+	return textResult(strings.TrimSuffix(output.String(), "\n")), nil
 }
 
 func textResult(text string) *mcp.CallToolResult {

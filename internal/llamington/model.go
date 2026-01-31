@@ -264,6 +264,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.viewport.GotoBottom()
 
 	case PermissionRequestMsg:
+		// Check if this is a bash command matching an allowed prefix
+		if m.shouldAutoApprove(msg.Request.ToolCall) {
+			resp := &acp.RequestPermissionResponse{
+				Outcome: acp.PermissionOutcome{
+					Type:     "selected",
+					OptionID: acp.PermissionAllowOnce,
+				},
+			}
+			m.client.RespondToRequest(msg.RequestID, resp)
+			return m, m.listenForMessages()
+		}
 		m.permDialog = &PermissionDialog{
 			RequestID: msg.RequestID,
 			ToolCall:  msg.Request.ToolCall,
@@ -394,6 +405,23 @@ func (m *Model) handleToolClick(screenY int) bool {
 		}
 	}
 	return false
+}
+
+// shouldAutoApprove checks if a tool call should be auto-approved based on config.
+func (m *Model) shouldAutoApprove(toolCall acp.ToolCallInfo) bool {
+	// Only check bash commands
+	name := strings.ToLower(toolCall.Name)
+	if !strings.Contains(name, "bash") {
+		return false
+	}
+
+	// Extract command from raw input
+	command := extractJSONField(toolCall.RawInput, "command")
+	if command == "" {
+		return false
+	}
+
+	return m.config.IsBashCommandAllowed(command)
 }
 
 // updateMarkdownRenderer creates or updates the markdown renderer for the current width.

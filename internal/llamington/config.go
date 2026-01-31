@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/aprilzxd/ollama-acp/internal/acp"
 )
@@ -34,6 +35,10 @@ type Config struct {
 
 	// MCPServers to connect in each session
 	MCPServers []acp.MCPServer `json:"mcpServers,omitempty"`
+
+	// AllowedBashPrefixes is a list of command prefixes that are auto-approved
+	// Example: ["git status", "git log", "git diff", "ls", "cat"]
+	AllowedBashPrefixes []string `json:"allowedBashPrefixes,omitempty"`
 
 	// selectedIndex tracks the currently active model (runtime only, not persisted)
 	selectedIndex int
@@ -79,6 +84,17 @@ func lastIndex(s string, c byte) int {
 		}
 	}
 	return -1
+}
+
+// IsBashCommandAllowed checks if a bash command matches an allowed prefix.
+func (c *Config) IsBashCommandAllowed(command string) bool {
+	command = strings.TrimSpace(command)
+	for _, prefix := range c.AllowedBashPrefixes {
+		if strings.HasPrefix(command, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // DefaultConfig returns the default configuration.

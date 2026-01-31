@@ -17,6 +17,9 @@ import (
 	"github.com/aprilzxd/ollama-acp/pkg/jsonrpc"
 )
 
+// Version is the current version of llamington.
+const Version = "0.1.0"
+
 // ChatMessage represents a message in the chat.
 type ChatMessage struct {
 	Role      string // "user", "assistant", "system", "tool"
@@ -199,8 +202,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.connected = true
 		m.sessionID = msg.SessionID
 		m.messages = append(m.messages, ChatMessage{
-			Role:      "system",
-			Content:   fmt.Sprintf("Connected. Working in %s", m.cwd),
+			Role:      "banner",
+			Content:   m.renderBanner(),
 			Timestamp: time.Now(),
 		})
 		m.viewport.SetContent(m.renderChat())
@@ -479,6 +482,9 @@ func (m Model) renderChat() string {
 	for i := range m.messages {
 		msg := &m.messages[i]
 		switch msg.Role {
+		case "banner":
+			b.WriteString(msg.Content)
+			currentLine += strings.Count(msg.Content, "\n") + 1
 		case "user":
 			b.WriteString(m.styles.UserLabel.Render("You: "))
 			wrapped := wordwrap.String(msg.Content, wrapWidth-5)
@@ -516,6 +522,73 @@ func (m Model) renderChat() string {
 	}
 
 	return b.String()
+}
+
+func (m Model) renderBanner() string {
+	// Cute lamington ASCII art - a happy chocolate-coated coconut cube
+	logoLines := []string{
+		"╭─────────╮",
+		"│░░░░░░░░░│",
+		"│ ◠  ‿  ◠ │",
+		"│░░░░░░░░░│",
+		"╰─O─────O─╯",
+	}
+
+	logoStyle := lipgloss.NewStyle().
+		Foreground(lipgloss.Color("#AB4513")) // Chocolate brown
+
+	title := lipgloss.NewStyle().
+		Bold(true).
+		Foreground(lipgloss.Color("#FFB6C1")). // Pink
+		Render("Llamington")
+
+	version := lipgloss.NewStyle().
+		Foreground(lipgloss.Color("#888888")).
+		Render("v" + Version)
+
+	labelStyle := lipgloss.NewStyle().
+		Foreground(lipgloss.Color("#888888"))
+
+	model := lipgloss.NewStyle().
+		Foreground(lipgloss.Color("#87CEEB")).
+		Render(m.config.Model)
+
+	cwd := lipgloss.NewStyle().
+		Foreground(lipgloss.Color("#98FB98")).
+		Render(m.cwd)
+
+	// Text lines to show next to the logo
+	textLines := []string{
+		"",
+		title + " " + version,
+		labelStyle.Render("Model: ") + model,
+		labelStyle.Render("Dir:   ") + cwd,
+	}
+
+	// Combine logo and text side by side
+	var content strings.Builder
+	for i, logoLine := range logoLines {
+		content.WriteString(logoStyle.Render(logoLine))
+		content.WriteString("  ")
+		if i < len(textLines) {
+			content.WriteString(textLines[i])
+		}
+		content.WriteString("\n")
+	}
+
+	// Calculate box width
+	boxWidth := m.width - 4
+	if boxWidth < 40 {
+		boxWidth = 40
+	}
+
+	boxStyle := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(lipgloss.Color("#808080")).
+		Padding(0, 1).
+		Width(boxWidth).Height(5)
+
+	return boxStyle.Render(content.String())
 }
 
 func (m Model) renderToolCall(tc *ToolCallState) string {
@@ -656,29 +729,48 @@ func getToolSummary(tc *ToolCallState) string {
 
 // extractJSONField extracts a string field from JSON input.
 func extractJSONField(jsonStr, field string) string {
-	// Simple extraction without full JSON parsing
-	search := fmt.Sprintf(`"%s":"`, field)
-	idx := strings.Index(jsonStr, search)
-	if idx < 0 {
-		search = fmt.Sprintf(`"%s": "`, field)
-		idx = strings.Index(jsonStr, search)
-	}
-	if idx < 0 {
-		return ""
+	// Try multiple patterns for field extraction
+	patterns := []string{
+		fmt.Sprintf(`"%s":"`, field),
+		fmt.Sprintf(`"%s": "`, field),
 	}
 
-	start := idx + len(search)
-	end := strings.Index(jsonStr[start:], `"`)
-	if end < 0 {
-		return ""
+	for _, search := range patterns {
+		idx := strings.Index(jsonStr, search)
+		if idx >= 0 {
+			start := idx + len(search)
+			end := strings.Index(jsonStr[start:], `"`)
+			if end >= 0 {
+				value := jsonStr[start : start+end]
+				return unescapeJSON(value)
+			}
+		}
 	}
+	return ""
+}
 
-	value := jsonStr[start : start+end]
-	// Unescape basic escapes
-	value = strings.ReplaceAll(value, `\"`, `"`)
-	value = strings.ReplaceAll(value, `\\`, `\`)
-	value = strings.ReplaceAll(value, `\n`, "\n")
-	return value
+// extractMCPText extracts text from MCP tool result format [{"type":"text","text":"..."}]
+func extractMCPText(jsonStr string) string {
+	// Look for "text":" pattern (MCP TextContent format)
+	text := extractJSONField(jsonStr, "text")
+	if text != "" {
+		return text
+	}
+	// Fallback: if it doesn't look like JSON, return as-is
+	if !strings.HasPrefix(strings.TrimSpace(jsonStr), "[") && !strings.HasPrefix(strings.TrimSpace(jsonStr), "{") {
+		return jsonStr
+	}
+	return ""
+}
+
+// unescapeJSON unescapes common JSON escape sequences.
+func unescapeJSON(s string) string {
+	s = strings.ReplaceAll(s, `\"`, `"`)
+	s = strings.ReplaceAll(s, `\\`, `\`)
+	s = strings.ReplaceAll(s, `\n`, "\n")
+	s = strings.ReplaceAll(s, `\t`, "\t")
+	s = strings.ReplaceAll(s, `\r`, "\r")
+	return s
 }
 
 // shortPath returns a shortened file path.
@@ -707,11 +799,19 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 
 	switch {
 	case strings.Contains(name, "bash"):
-		// Show command output
+		// Show command output - bash returns {"exitCode":0,"stdout":"...","stderr":"..."}
 		if tc.RawOutput != "" {
-			output := extractJSONField(tc.RawOutput, "output")
+			output := extractJSONField(tc.RawOutput, "stdout")
+			stderr := extractJSONField(tc.RawOutput, "stderr")
+			if output == "" && stderr == "" {
+				output = extractMCPText(tc.RawOutput)
+			}
 			if output == "" {
 				output = tc.RawOutput
+			}
+			// Show stderr if present
+			if stderr != "" {
+				output = output + "\n" + m.styles.ToolFailed.Render("stderr: "+stderr)
 			}
 			lines := strings.Split(output, "\n")
 			maxLines := 10
@@ -756,12 +856,12 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 	case strings.Contains(name, "read"):
 		// Show file preview
 		if tc.RawOutput != "" {
-			content := extractJSONField(tc.RawOutput, "content")
+			content := extractMCPText(tc.RawOutput)
 			if content == "" {
 				content = tc.RawOutput
 			}
 			lines := strings.Split(content, "\n")
-			maxLines := 5
+			maxLines := 8
 			if len(lines) > maxLines {
 				lines = append(lines[:maxLines], fmt.Sprintf("... (%d more lines)", len(lines)-maxLines))
 			}

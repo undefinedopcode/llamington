@@ -34,13 +34,19 @@ type Config struct {
 
 	// MCPServers to connect in each session
 	MCPServers []acp.MCPServer `json:"mcpServers,omitempty"`
+
+	// selectedIndex tracks the currently active model (runtime only, not persisted)
+	selectedIndex int
 }
 
 // ActiveModel returns the currently selected model config.
 // Falls back to legacy Model/ProviderURL fields if Models array is empty.
 func (c *Config) ActiveModel() ModelConfig {
 	if len(c.Models) > 0 {
-		return c.Models[0] // For now, return first model; later we'll add selection
+		if c.selectedIndex >= 0 && c.selectedIndex < len(c.Models) {
+			return c.Models[c.selectedIndex]
+		}
+		return c.Models[0]
 	}
 	// Fallback to legacy fields
 	name := c.Model
@@ -52,6 +58,18 @@ func (c *Config) ActiveModel() ModelConfig {
 		Model:       c.Model,
 		ProviderURL: c.ProviderURL,
 	}
+}
+
+// SetActiveModel sets the active model by index.
+func (c *Config) SetActiveModel(index int) {
+	if index >= 0 && index < len(c.Models) {
+		c.selectedIndex = index
+	}
+}
+
+// SelectedIndex returns the currently selected model index.
+func (c *Config) SelectedIndex() int {
+	return c.selectedIndex
 }
 
 func lastIndex(s string, c byte) int {
@@ -86,6 +104,19 @@ func LoadConfig(path string) (*Config, error) {
 	cfg := DefaultConfig()
 	if err := json.Unmarshal(data, cfg); err != nil {
 		return nil, err
+	}
+
+	// Migrate legacy single model to Models array if needed
+	if len(cfg.Models) == 0 && cfg.Model != "" {
+		name := cfg.Model
+		if idx := lastIndex(name, ':'); idx > 0 {
+			name = name[idx+1:] // Use last part as short name
+		}
+		cfg.Models = []ModelConfig{{
+			Name:        name,
+			Model:       cfg.Model,
+			ProviderURL: cfg.ProviderURL,
+		}}
 	}
 
 	return cfg, nil

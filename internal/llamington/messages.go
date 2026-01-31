@@ -57,3 +57,14 @@ type ErrorMsg struct {
 
 // PromptSendingMsg indicates a prompt is being sent.
 type PromptSendingMsg struct{}
+
+// ModelSwitchedMsg is sent when model switch completes successfully.
+type ModelSwitchedMsg struct {
+	SessionID string
+	ModelName string
+}
+
+// ModelSwitchErrorMsg is sent when model switch fails.
+type ModelSwitchErrorMsg struct {
+	Err error
+}

@@ -50,6 +50,12 @@ type PermissionDialog struct {
 	Selected  int
 }
 
+// ModelDialog state for the model selection dialog.
+type ModelDialog struct {
+	Models   []ModelConfig
+	Selected int
+}
+
 // Model is the main bubbletea model.
 type Model struct {
 	// Connection
@@ -82,12 +88,18 @@ type Model struct {
 	// Permission dialog (nil if not showing)
 	permDialog *PermissionDialog
 
+	// Model selection dialog (nil if not showing)
+	modelDialog *ModelDialog
+
+	// Path to ollama-acp binary for model switching
+	acpPath string
+
 	// Error state
 	lastError string
 }
 
 // NewModel creates a new TUI model.
-func NewModel(client *Client, handlers *Handlers, config *Config, teaChan chan tea.Msg, cwd string) Model {
+func NewModel(client *Client, handlers *Handlers, config *Config, teaChan chan tea.Msg, cwd, acpPath string) Model {
 	ta := textarea.New()
 	ta.Placeholder = "Type a message..."
 	ta.Focus()
@@ -105,6 +117,7 @@ func NewModel(client *Client, handlers *Handlers, config *Config, teaChan chan t
 		config:       config,
 		teaChan:      teaChan,
 		cwd:          cwd,
+		acpPath:      acpPath,
 		messages:     []ChatMessage{},
 		streamBuffer: &strings.Builder{},
 		toolCalls:    make(map[string]*ToolCallState),
@@ -152,9 +165,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
-		// Handle permission dialog first
+		// Handle dialogs first
 		if m.permDialog != nil {
 			return m.updatePermissionDialog(msg)
+		}
+		if m.modelDialog != nil {
+			return m.updateModelDialog(msg)
 		}
 
 		switch msg.Type {
@@ -163,6 +179,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.client.Cancel(context.Background(), m.sessionID)
 			}
 			return m, tea.Quit
+		case tea.KeyCtrlO:
+			// Open model dialog if not in pending prompt and have models
+			if !m.pendingPrompt && len(m.config.Models) > 0 {
+				m.modelDialog = &ModelDialog{
+					Models:   m.config.Models,
+					Selected: m.config.SelectedIndex(),
+				}
+			}
 		case tea.KeyEnter:
 			if !msg.Alt && !m.pendingPrompt {
 				return m.sendPrompt()
@@ -246,6 +270,36 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.messages = append(m.messages, ChatMessage{
 			Role:      "system",
 			Content:   "Error: " + msg.Err.Error(),
+			Timestamp: time.Now(),
+		})
+		m.viewport.SetContent(m.renderChat())
+
+	case ModelSwitchedMsg:
+		m.sessionID = msg.SessionID
+		m.connected = true
+		// Clear chat history for fresh start
+		m.messages = []ChatMessage{}
+		m.streamBuffer.Reset()
+		m.toolCalls = make(map[string]*ToolCallState)
+		// Add banner with new model
+		m.messages = append(m.messages, ChatMessage{
+			Role:      "banner",
+			Content:   m.renderBanner(),
+			Timestamp: time.Now(),
+		})
+		m.messages = append(m.messages, ChatMessage{
+			Role:      "system",
+			Content:   fmt.Sprintf("Switched to model: %s", msg.ModelName),
+			Timestamp: time.Now(),
+		})
+		m.viewport.SetContent(m.renderChat())
+		m.viewport.GotoBottom()
+
+	case ModelSwitchErrorMsg:
+		m.lastError = msg.Err.Error()
+		m.messages = append(m.messages, ChatMessage{
+			Role:      "system",
+			Content:   "Model switch failed: " + msg.Err.Error(),
 			Timestamp: time.Now(),
 		})
 		m.viewport.SetContent(m.renderChat())
@@ -372,6 +426,87 @@ func (m Model) updatePermissionDialog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, m.listenForMessages()
 }
 
+func (m Model) updateModelDialog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.KeyUp:
+		if m.modelDialog.Selected > 0 {
+			m.modelDialog.Selected--
+		}
+	case tea.KeyDown:
+		if m.modelDialog.Selected < len(m.modelDialog.Models)-1 {
+			m.modelDialog.Selected++
+		}
+	case tea.KeyEnter:
+		selectedIndex := m.modelDialog.Selected
+		m.modelDialog = nil
+		// Only switch if different from current
+		if selectedIndex != m.config.SelectedIndex() {
+			return m, m.switchModel(selectedIndex)
+		}
+	case tea.KeyEsc:
+		m.modelDialog = nil
+	}
+	return m, m.listenForMessages()
+}
+
+// switchModel creates a command to switch to a different model.
+// This closes the current client and creates a new one with the selected model.
+func (m *Model) switchModel(modelIndex int) tea.Cmd {
+	return func() tea.Msg {
+		// Close the old client
+		if m.client != nil {
+			m.client.Close()
+		}
+
+		// Get the new model config
+		newModel := m.config.Models[modelIndex]
+
+		// Create new client with the selected model
+		opts := ClientOptions{
+			Model:       newModel.Model,
+			ProviderURL: newModel.ProviderURL,
+		}
+
+		newClient, err := NewClient(m.acpPath, opts, m.teaChan)
+		if err != nil {
+			return ModelSwitchErrorMsg{Err: fmt.Errorf("failed to create client: %w", err)}
+		}
+
+		// Store references for handler registration
+		client := newClient
+		handlers := m.handlers
+
+		// Re-register handlers on the new client
+		handlers.RegisterHandlers(client)
+
+		// Start the read loop in a goroutine
+		go client.Run(context.Background())
+
+		// Initialize connection
+		ctx := context.Background()
+		if err := client.Initialize(ctx); err != nil {
+			client.Close()
+			return ModelSwitchErrorMsg{Err: fmt.Errorf("failed to initialize: %w", err)}
+		}
+
+		// Create new session
+		sessionID, err := client.NewSession(ctx, m.cwd, m.config.MCPServers)
+		if err != nil {
+			client.Close()
+			return ModelSwitchErrorMsg{Err: fmt.Errorf("failed to create session: %w", err)}
+		}
+
+		// Update model's client reference (will be picked up by the message handler)
+		m.client = client
+		m.config.SetActiveModel(modelIndex)
+
+		return ModelSwitchedMsg{
+			SessionID: sessionID,
+			ModelName: newModel.Name,
+		}
+	}
+}
+
 func (m *Model) handleSessionUpdate(update acp.SessionUpdate) {
 	switch update.SessionUpdate {
 	case acp.UpdateTypeToolCall, acp.UpdateTypeToolCallUpdate:
@@ -444,29 +579,38 @@ func (m Model) View() string {
 	// Permission dialog overlay
 	if m.permDialog != nil {
 		dialog := m.renderPermissionDialog()
-		// Center the dialog
-		lines := strings.Split(dialog, "\n")
-		startY := (m.height - len(lines)) / 2
-		startX := (m.width - lipgloss.Width(lines[0])) / 2
-		if startX < 0 {
-			startX = 0
-		}
+		return m.overlayDialog(b.String(), dialog)
+	}
 
-		output := b.String()
-		outputLines := strings.Split(output, "\n")
-
-		for i, line := range lines {
-			y := startY + i
-			if y >= 0 && y < len(outputLines) {
-				// Overlay the dialog line
-				padding := strings.Repeat(" ", startX)
-				outputLines[y] = padding + line
-			}
-		}
-		return strings.Join(outputLines, "\n")
+	// Model dialog overlay
+	if m.modelDialog != nil {
+		dialog := m.renderModelDialog()
+		return m.overlayDialog(b.String(), dialog)
 	}
 
 	return b.String()
+}
+
+// overlayDialog centers a dialog on top of the output.
+func (m Model) overlayDialog(output, dialog string) string {
+	lines := strings.Split(dialog, "\n")
+	startY := (m.height - len(lines)) / 2
+	startX := (m.width - lipgloss.Width(lines[0])) / 2
+	if startX < 0 {
+		startX = 0
+	}
+
+	outputLines := strings.Split(output, "\n")
+
+	for i, line := range lines {
+		y := startY + i
+		if y >= 0 && y < len(outputLines) {
+			// Overlay the dialog line
+			padding := strings.Repeat(" ", startX)
+			outputLines[y] = padding + line
+		}
+	}
+	return strings.Join(outputLines, "\n")
 }
 
 func (m Model) renderChat() string {
@@ -963,6 +1107,40 @@ func (m Model) renderPermissionDialog() string {
 	}
 
 	b.WriteString("\n[Up/Down] Select  [Enter] Confirm  [Esc] Cancel")
+
+	return m.styles.DialogBox.Render(b.String())
+}
+
+func (m Model) renderModelDialog() string {
+	var b strings.Builder
+
+	b.WriteString(m.styles.DialogTitle.Render(" Select Model "))
+	b.WriteString("\n\n")
+
+	currentIndex := m.config.SelectedIndex()
+	for i, model := range m.modelDialog.Models {
+		cursor := "  "
+		style := m.styles.OptionItem
+		if i == m.modelDialog.Selected {
+			cursor = "> "
+			style = m.styles.SelectedOpt
+		}
+
+		label := model.Name
+		if model.Model != "" && model.Model != model.Name {
+			label = fmt.Sprintf("%s (%s)", model.Name, model.Model)
+		}
+
+		// Mark current model
+		if i == currentIndex {
+			label += " ●"
+		}
+
+		b.WriteString(style.Render(fmt.Sprintf("%s%s", cursor, label)))
+		b.WriteString("\n")
+	}
+
+	b.WriteString("\n[Up/Down] Select  [Enter] Switch  [Esc] Cancel")
 
 	return m.styles.DialogBox.Render(b.String())
 }

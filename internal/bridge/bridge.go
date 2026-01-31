@@ -90,11 +90,10 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session) error 
 		return fmt.Errorf("create session config: %w", err)
 	}
 
-	// Set provider URL if configured (for OpenAI-compatible endpoints like LM Studio)
+	// Set provider URL if configured (works for all providers including Ollama)
 	if b.providerURL != "" {
 		viper.Set("provider-url", b.providerURL)
-		// LM Studio and similar local servers don't need an API key,
-		// but MCPHost requires one for OpenAI provider - use dummy if not set
+		// Local servers don't need an API key, but MCPHost may require one - use dummy if not set
 		if viper.GetString("provider-api-key") == "" {
 			viper.Set("provider-api-key", "not-needed")
 		}

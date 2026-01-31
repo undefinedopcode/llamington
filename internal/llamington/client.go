@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -56,23 +55,14 @@ func NewClient(acpPath string, opts ClientOptions, teaChan chan tea.Msg) (*Clien
 		args = append(args, "-model", opts.Model)
 	}
 
-	// For ollama: models, set OLLAMA_HOST env var
-	// For other providers (openai:, etc), use -provider-url flag
-	var env []string
+	// Pass provider URL via flag - mcphost supports this for all providers including Ollama
 	if opts.ProviderURL != "" {
-		if strings.HasPrefix(opts.Model, "ollama:") {
-			// Strip /v1 suffix if present (common mistake)
-			host := strings.TrimSuffix(opts.ProviderURL, "/v1")
-			env = append(os.Environ(), "OLLAMA_HOST="+host)
-		} else {
-			args = append(args, "-provider-url", opts.ProviderURL)
-		}
+		// Strip /v1 suffix if present (common mistake for Ollama URLs)
+		providerURL := strings.TrimSuffix(opts.ProviderURL, "/v1")
+		args = append(args, "-provider-url", providerURL)
 	}
 
 	cmd := exec.Command(acpPath, args...)
-	if len(env) > 0 {
-		cmd.Env = env
-	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("stdin pipe: %w", err)

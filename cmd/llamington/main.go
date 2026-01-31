@@ -78,7 +78,7 @@ func main() {
 	handlers.RegisterHandlers(client)
 
 	// Create model
-	model := llamington.NewModel(client, handlers, cfg, teaChan, workDir)
+	model := llamington.NewModel(client, handlers, cfg, teaChan, workDir, acpBinary)
 
 	// Start client read loop
 	ctx, cancel := context.WithCancel(context.Background())

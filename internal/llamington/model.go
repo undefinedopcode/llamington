@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/glamour"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/reflow/wordwrap"
 
@@ -93,6 +94,9 @@ type Model struct {
 
 	// Path to ollama-acp binary for model switching
 	acpPath string
+
+	// Markdown renderer for assistant messages
+	mdRenderer *glamour.TermRenderer
 
 	// Error state
 	lastError string
@@ -219,8 +223,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		m.viewport = viewport.New(msg.Width, msg.Height-6)
-		m.viewport.SetContent(m.renderChat())
 		m.textarea.SetWidth(msg.Width - 2)
+		m.updateMarkdownRenderer()
+		m.viewport.SetContent(m.renderChat())
 
 	case ConnectedMsg:
 		m.connected = true
@@ -308,6 +313,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		m.spinner, cmd = m.spinner.Update(msg)
 		cmds = append(cmds, cmd)
+		// Re-render to animate spinner during pending prompt
+		if m.pendingPrompt {
+			m.viewport.SetContent(m.renderChat())
+			m.viewport.GotoBottom()
+		}
 	}
 
 	// Update textarea
@@ -383,6 +393,36 @@ func (m *Model) handleToolClick(screenY int) bool {
 		}
 	}
 	return false
+}
+
+// updateMarkdownRenderer creates or updates the markdown renderer for the current width.
+func (m *Model) updateMarkdownRenderer() {
+	// Leave room for margins
+	width := m.width - 4
+	if width < 40 {
+		width = 40
+	}
+
+	renderer, _ := glamour.NewTermRenderer(
+		glamour.WithStandardStyle("dark"),
+		glamour.WithWordWrap(width),
+	)
+	m.mdRenderer = renderer
+}
+
+// renderMarkdown renders markdown content, falling back to plain text on error.
+func (m Model) renderMarkdown(content string) string {
+	if m.mdRenderer == nil {
+		return content
+	}
+
+	rendered, err := m.mdRenderer.Render(content)
+	if err != nil {
+		return content
+	}
+
+	// Trim trailing newlines that glamour adds
+	return strings.TrimRight(rendered, "\n")
 }
 
 func (m Model) updatePermissionDialog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -627,9 +667,10 @@ func (m Model) renderChat() string {
 			currentLine += strings.Count(wrapped, "\n") + 1
 		case "assistant":
 			b.WriteString(m.styles.AssistantLabel.Render("Assistant: "))
-			wrapped := wordwrap.String(msg.Content, wrapWidth-11)
-			b.WriteString(m.styles.AssistantMsg.Render(wrapped))
-			currentLine += strings.Count(wrapped, "\n") + 1
+			b.WriteString("\n")
+			rendered := m.renderMarkdown(msg.Content)
+			b.WriteString(rendered)
+			currentLine += strings.Count(rendered, "\n") + 2
 		case "system":
 			wrapped := wordwrap.String(msg.Content, wrapWidth)
 			b.WriteString(m.styles.SystemMessage.Render(wrapped))
@@ -648,11 +689,12 @@ func (m Model) renderChat() string {
 		currentLine += 2
 	}
 
-	// Show streaming content
-	if m.streamBuffer.Len() > 0 {
+	// Show spinner while streaming (content will be rendered when complete)
+	if m.pendingPrompt {
 		b.WriteString(m.styles.AssistantLabel.Render("Assistant: "))
-		wrapped := wordwrap.String(m.streamBuffer.String(), wrapWidth-11)
-		b.WriteString(m.styles.AssistantMsg.Render(wrapped))
+		b.WriteString(m.spinner.View())
+		b.WriteString(" ")
+		b.WriteString(m.styles.SystemMessage.Render("thinking..."))
 		b.WriteString("\n")
 	}
 
@@ -1042,10 +1084,6 @@ func (m Model) renderStatus() string {
 		parts = append(parts, "Connected")
 	} else {
 		parts = append(parts, "Disconnected")
-	}
-
-	if m.pendingPrompt {
-		parts = append(parts, m.spinner.View()+" Thinking...")
 	}
 
 	if m.lastError != "" {

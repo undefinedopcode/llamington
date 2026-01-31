@@ -549,9 +549,10 @@ func (m Model) renderBanner() string {
 	labelStyle := lipgloss.NewStyle().
 		Foreground(lipgloss.Color("#888888"))
 
+	activeModel := m.config.ActiveModel()
 	model := lipgloss.NewStyle().
 		Foreground(lipgloss.Color("#87CEEB")).
-		Render(m.config.Model)
+		Render(activeModel.Name)
 
 	cwd := lipgloss.NewStyle().
 		Foreground(lipgloss.Color("#98FB98")).

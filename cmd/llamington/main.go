@@ -61,7 +61,12 @@ func main() {
 	teaChan := make(chan tea.Msg, 100)
 
 	// Create ACP client
-	client, err := llamington.NewClient(acpBinary, teaChan)
+	activeModel := cfg.ActiveModel()
+	clientOpts := llamington.ClientOptions{
+		Model:       activeModel.Model,
+		ProviderURL: activeModel.ProviderURL,
+	}
+	client, err := llamington.NewClient(acpBinary, clientOpts, teaChan)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to start ollama-acp: %v\n", err)
 		os.Exit(1)

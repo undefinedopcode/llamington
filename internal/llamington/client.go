@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -41,9 +43,36 @@ type Client struct {
 // MethodHandler processes an incoming JSON-RPC request.
 type MethodHandler func(ctx context.Context, params json.RawMessage) (any, error)
 
+// ClientOptions configures the ACP client.
+type ClientOptions struct {
+	Model       string
+	ProviderURL string
+}
+
 // NewClient creates a new ACP client by spawning ollama-acp.
-func NewClient(acpPath string, teaChan chan tea.Msg) (*Client, error) {
-	cmd := exec.Command(acpPath)
+func NewClient(acpPath string, opts ClientOptions, teaChan chan tea.Msg) (*Client, error) {
+	args := []string{}
+	if opts.Model != "" {
+		args = append(args, "-model", opts.Model)
+	}
+
+	// For ollama: models, set OLLAMA_HOST env var
+	// For other providers (openai:, etc), use -provider-url flag
+	var env []string
+	if opts.ProviderURL != "" {
+		if strings.HasPrefix(opts.Model, "ollama:") {
+			// Strip /v1 suffix if present (common mistake)
+			host := strings.TrimSuffix(opts.ProviderURL, "/v1")
+			env = append(os.Environ(), "OLLAMA_HOST="+host)
+		} else {
+			args = append(args, "-provider-url", opts.ProviderURL)
+		}
+	}
+
+	cmd := exec.Command(acpPath, args...)
+	if len(env) > 0 {
+		cmd.Env = env
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("stdin pipe: %w", err)

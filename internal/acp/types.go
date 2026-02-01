@@ -295,10 +295,11 @@ type ToolCallContent struct {
 
 // Update types
 const (
-	UpdateTypeToolCall        = "tool_call"
-	UpdateTypeToolCallUpdate  = "tool_call_update"
-	UpdateTypeAgentMessage    = "agent_message"
+	UpdateTypeToolCall          = "tool_call"
+	UpdateTypeToolCallUpdate    = "tool_call_update"
+	UpdateTypeAgentMessage      = "agent_message"
 	UpdateTypeAgentMessageChunk = "agent_message_chunk"
+	UpdateTypeCommandOutput     = "command_output"
 )
 
 // ToolCallUpdate sent when a tool is called.

@@ -628,6 +628,18 @@ func (m *Model) handleSessionUpdate(update acp.SessionUpdate) {
 				m.streamBuffer.WriteString(text)
 			}
 		}
+
+	case acp.UpdateTypeCommandOutput:
+		// Command output renders as system message
+		if cb, ok := update.Content.(map[string]any); ok {
+			if text, ok := cb["text"].(string); ok {
+				m.messages = append(m.messages, ChatMessage{
+					Role:      "system",
+					Content:   text,
+					Timestamp: time.Now(),
+				})
+			}
+		}
 	}
 }
 

@@ -262,6 +262,17 @@ func (b *Bridge) SendMessageChunk(ctx context.Context, sessionID string, chunk s
 	})
 }
 
+// SendCommandOutput sends slash command output to the client.
+func (b *Bridge) SendCommandOutput(ctx context.Context, sessionID string, output string) error {
+	return b.SendUpdate(ctx, sessionID, acp.SessionUpdate{
+		SessionUpdate: acp.UpdateTypeCommandOutput,
+		Content: &acp.ContentBlock{
+			Type: "text",
+			Text: output,
+		},
+	})
+}
+
 // ApproveToolCall checks if a tool call should be allowed, requesting permission if needed.
 func (b *Bridge) ApproveToolCall(ctx context.Context, sessionID, toolCallID, toolName, toolArgs string) (bool, error) {
 	toolCall := acp.ToolCallInfo{

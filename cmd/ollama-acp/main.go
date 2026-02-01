@@ -420,8 +420,8 @@ func (s *Server) handleSlashCommand(ctx context.Context, sess *session.Session, 
 		result = fmt.Sprintf("Unknown command: /%s\nAvailable: /clear, /context", cmd)
 	}
 
-	// Send result as agent message
-	s.bridge.SendMessageChunk(ctx, sess.ID, result)
+	// Send result as command output (renders differently than assistant messages)
+	s.bridge.SendCommandOutput(ctx, sess.ID, result)
 
 	return &acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
 }

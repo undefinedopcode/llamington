@@ -104,6 +104,9 @@ type Model struct {
 
 	// Slash commands from agent
 	commands []acp.SlashCommand
+
+	// Current theme name
+	themeName string
 }
 
 // NewModel creates a new TUI model.
@@ -119,6 +122,13 @@ func NewModel(client *Client, handlers *Handlers, config *Config, teaChan chan t
 	sp.Spinner = spinner.Dot
 	sp.Style = lipgloss.NewStyle().Foreground(lipgloss.Color("#00BFFF"))
 
+	// Load theme from config or use default
+	themeName := config.Theme
+	if themeName == "" {
+		themeName = "default"
+	}
+	styles := GetTheme(themeName)
+
 	return Model{
 		client:       client,
 		handlers:     handlers,
@@ -131,7 +141,8 @@ func NewModel(client *Client, handlers *Handlers, config *Config, teaChan chan t
 		toolCalls:    make(map[string]*ToolCallState),
 		textarea:     ta,
 		spinner:      sp,
-		styles:       DefaultStyles(),
+		styles:       styles,
+		themeName:    themeName,
 	}
 }
 
@@ -242,6 +253,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.connected = true
 		m.sessionID = msg.SessionID
 		m.commands = m.client.Commands() // Store available slash commands
+		// Add client-side commands
+		m.commands = append(m.commands, acp.SlashCommand{
+			Name:        "theme",
+			Description: "Change UI theme",
+			Args:        "<name>",
+		})
 		m.messages = append(m.messages, ChatMessage{
 			Role:      "banner",
 			Content:   m.renderBanner(),
@@ -369,6 +386,12 @@ func (m Model) sendPrompt() (tea.Model, tea.Cmd) {
 	}
 
 	m.textarea.Reset()
+
+	// Handle client-side commands
+	if handled, newModel := m.handleClientCommand(text); handled {
+		return newModel, m.listenForMessages()
+	}
+
 	m.pendingPrompt = true
 	m.messages = append(m.messages, ChatMessage{
 		Role:      "user",
@@ -384,6 +407,72 @@ func (m Model) sendPrompt() (tea.Model, tea.Cmd) {
 		}
 		return nil
 	}
+}
+
+// handleClientCommand handles commands that are processed locally.
+// Returns true if the command was handled.
+func (m *Model) handleClientCommand(text string) (bool, Model) {
+	if !strings.HasPrefix(text, "/theme") {
+		return false, *m
+	}
+
+	parts := strings.Fields(text)
+	if len(parts) < 2 {
+		// Show available themes
+		themeList := "Available themes: " + strings.Join(ThemeNames, ", ") + "\nCurrent: " + m.themeName
+		m.messages = append(m.messages, ChatMessage{
+			Role:      "command",
+			Content:   themeList,
+			Timestamp: time.Now(),
+		})
+		m.viewport.SetContent(m.renderChat())
+		m.viewport.GotoBottom()
+		return true, *m
+	}
+
+	themeName := parts[1]
+	newStyles := GetTheme(themeName)
+
+	// Check if theme exists by comparing to default (they'd be identical if not found)
+	found := false
+	for _, name := range ThemeNames {
+		if name == themeName {
+			found = true
+			break
+		}
+	}
+
+	if !found {
+		m.messages = append(m.messages, ChatMessage{
+			Role:      "command",
+			Content:   fmt.Sprintf("Unknown theme: %s\nAvailable: %s", themeName, strings.Join(ThemeNames, ", ")),
+			Timestamp: time.Now(),
+		})
+		m.viewport.SetContent(m.renderChat())
+		m.viewport.GotoBottom()
+		return true, *m
+	}
+
+	m.styles = newStyles
+	m.themeName = themeName
+
+	// Persist to config
+	if err := m.config.SetTheme(themeName); err != nil {
+		m.messages = append(m.messages, ChatMessage{
+			Role:      "command",
+			Content:   fmt.Sprintf("Theme changed to: %s (failed to save: %v)", themeName, err),
+			Timestamp: time.Now(),
+		})
+	} else {
+		m.messages = append(m.messages, ChatMessage{
+			Role:      "command",
+			Content:   fmt.Sprintf("Theme changed to: %s (saved)", themeName),
+			Timestamp: time.Now(),
+		})
+	}
+	m.viewport.SetContent(m.renderChat())
+	m.viewport.GotoBottom()
+	return true, *m
 }
 
 // toggleLastToolExpansion toggles the expanded state of the most recent tool call.

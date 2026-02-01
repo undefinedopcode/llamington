@@ -40,8 +40,14 @@ type Config struct {
 	// Example: ["git status", "git log", "git diff", "ls", "cat"]
 	AllowedBashPrefixes []string `json:"allowedBashPrefixes,omitempty"`
 
+	// Theme is the UI color theme name
+	Theme string `json:"theme,omitempty"`
+
 	// selectedIndex tracks the currently active model (runtime only, not persisted)
 	selectedIndex int
+
+	// configPath stores where this config was loaded from (for saving)
+	configPath string
 }
 
 // ActiveModel returns the currently selected model config.
@@ -109,15 +115,17 @@ func DefaultConfig() *Config {
 func LoadConfig(path string) (*Config, error) {
 	path = expandPath(path)
 
+	cfg := DefaultConfig()
+	cfg.configPath = path
+
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return DefaultConfig(), nil
+			return cfg, nil
 		}
 		return nil, err
 	}
 
-	cfg := DefaultConfig()
 	if err := json.Unmarshal(data, cfg); err != nil {
 		return nil, err
 	}
@@ -136,6 +144,32 @@ func LoadConfig(path string) (*Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// Save persists the configuration to its original file.
+func (c *Config) Save() error {
+	if c.configPath == "" {
+		c.configPath = expandPath(DefaultConfigPath())
+	}
+
+	// Ensure directory exists
+	dir := filepath.Dir(c.configPath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+
+	data, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+
+	return os.WriteFile(c.configPath, data, 0644)
+}
+
+// SetTheme sets the theme and saves the config.
+func (c *Config) SetTheme(theme string) error {
+	c.Theme = theme
+	return c.Save()
 }
 
 // DefaultConfigPath returns the default configuration file path.

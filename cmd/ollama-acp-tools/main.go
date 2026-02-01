@@ -48,10 +48,11 @@ func main() {
 	s.AddTool(readTool(), handleRead)
 	s.AddTool(editTool(), handleEdit)
 	s.AddTool(writeTool(), handleWrite)
-	s.AddTool(todoStartTool(), handleTodoStart)
-	s.AddTool(todoDoneTool(), handleTodoDone)
-	s.AddTool(todoSkipTool(), handleTodoSkip)
-	s.AddTool(todoListTool(), handleTodoList)
+	// Todo tools disabled - reasoning models have their own planning
+	// s.AddTool(todoStartTool(), handleTodoStart)
+	// s.AddTool(todoDoneTool(), handleTodoDone)
+	// s.AddTool(todoSkipTool(), handleTodoSkip)
+	// s.AddTool(todoListTool(), handleTodoList)
 
 	// Run stdio server
 	if err := server.ServeStdio(s); err != nil {
@@ -594,25 +595,25 @@ func handleRead(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 func editTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "edit",
-		Description: "Replace text in file. Read first.",
+		Description: "Modify an EXISTING file by replacing text. MUST read the file first to get the exact text. old_string must match the file content exactly (including whitespace/indentation). For new files, use write instead.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
 				"file_path": map[string]any{
 					"type":        "string",
-					"description": "File path",
+					"description": "Path to the existing file to modify",
 				},
 				"old_string": map[string]any{
 					"type":        "string",
-					"description": "Text to replace",
+					"description": "Exact text to find and replace (must match file content exactly, including whitespace)",
 				},
 				"new_string": map[string]any{
 					"type":        "string",
-					"description": "Replacement text",
+					"description": "Text to replace old_string with (can be empty to delete)",
 				},
 				"replace_all": map[string]any{
 					"type":        "boolean",
-					"description": "Replace all (default: false)",
+					"description": "Replace all occurrences (default: false, fails if multiple matches)",
 				},
 			},
 			Required: []string{"file_path", "old_string", "new_string"},
@@ -697,17 +698,17 @@ func handleEdit(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 func writeTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "write",
-		Description: "Create or overwrite file.",
+		Description: "Create a NEW file or completely overwrite an existing file. Use ONLY for new files. To modify existing files, use edit instead (it preserves unchanged content).",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
 				"file_path": map[string]any{
 					"type":        "string",
-					"description": "File path",
+					"description": "Path for the new file",
 				},
 				"content": map[string]any{
 					"type":        "string",
-					"description": "File content",
+					"description": "Complete file content to write",
 				},
 			},
 			Required: []string{"file_path", "content"},

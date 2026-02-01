@@ -16,6 +16,7 @@ import (
 	"github.com/muesli/reflow/wordwrap"
 
 	"github.com/aprilzxd/ollama-acp/internal/acp"
+	"github.com/aprilzxd/ollama-acp/internal/transcript"
 	"github.com/aprilzxd/ollama-acp/pkg/jsonrpc"
 )
 
@@ -71,6 +72,20 @@ type PromptDialog struct {
 	Editor textarea.Model
 }
 
+// SessionDialog state for the session resume picker.
+type SessionDialog struct {
+	Sessions []SessionItem // Available sessions
+	Selected int           // Currently selected index
+}
+
+// SessionItem represents a session in the resume picker.
+type SessionItem struct {
+	ID        string
+	Path      string
+	StartTime time.Time
+	Preview   string
+}
+
 // Model is the main bubbletea model.
 type Model struct {
 	// Connection
@@ -111,6 +126,9 @@ type Model struct {
 
 	// System prompt editor dialog (nil if not showing)
 	promptDialog *PromptDialog
+
+	// Session resume dialog (nil if not showing)
+	sessionDialog *SessionDialog
 
 	// Path to ollama-acp binary for model switching
 	acpPath string
@@ -216,6 +234,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.promptDialog != nil {
 			return m.updatePromptDialog(msg)
 		}
+		if m.sessionDialog != nil {
+			return m.updateSessionDialog(msg)
+		}
 
 		switch msg.Type {
 		case tea.KeyCtrlC:
@@ -296,6 +317,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			acp.SlashCommand{
 				Name:        "prompt",
 				Description: "Edit system prompt",
+			},
+			acp.SlashCommand{
+				Name:        "resume",
+				Description: "Resume a previous session",
 			},
 			acp.SlashCommand{
 				Name:        "exit",
@@ -388,6 +413,59 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Content:   "System prompt updated.",
 			Timestamp: time.Now(),
 		})
+		m.viewport.SetContent(m.renderChat())
+		m.viewport.GotoBottom()
+
+	case SessionsLoadedMsg:
+		if msg.Err != nil {
+			m.messages = append(m.messages, ChatMessage{
+				Role:      "system",
+				Content:   "Error loading sessions: " + msg.Err.Error(),
+				Timestamp: time.Now(),
+			})
+			m.viewport.SetContent(m.renderChat())
+		} else if len(msg.Sessions) == 0 {
+			m.messages = append(m.messages, ChatMessage{
+				Role:      "command",
+				Content:   "No previous sessions found for this project.",
+				Timestamp: time.Now(),
+			})
+			m.viewport.SetContent(m.renderChat())
+		} else {
+			m.sessionDialog = &SessionDialog{
+				Sessions: msg.Sessions,
+				Selected: 0,
+			}
+		}
+
+	case SessionLoadedMsg:
+		if msg.Err != nil {
+			m.messages = append(m.messages, ChatMessage{
+				Role:      "system",
+				Content:   "Error loading session: " + msg.Err.Error(),
+				Timestamp: time.Now(),
+			})
+		} else {
+			// Clear current messages and load conversation
+			m.messages = []ChatMessage{{
+				Role:      "banner",
+				Content:   m.renderBanner(),
+				Timestamp: time.Now(),
+			}}
+			m.messages = append(m.messages, ChatMessage{
+				Role:      "command",
+				Content:   fmt.Sprintf("Resumed session with %d messages.", len(msg.Messages)),
+				Timestamp: time.Now(),
+			})
+			// Add conversation messages
+			for _, convMsg := range msg.Messages {
+				m.messages = append(m.messages, ChatMessage{
+					Role:      convMsg.Role,
+					Content:   convMsg.Content,
+					Timestamp: time.Now(),
+				})
+			}
+		}
 		m.viewport.SetContent(m.renderChat())
 		m.viewport.GotoBottom()
 
@@ -525,6 +603,10 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 	case "/prompt":
 		// Fetch current prompt and show editor
 		return true, *m, m.showPromptEditor()
+
+	case "/resume":
+		// Show session resume picker
+		return true, *m, m.showSessionDialog()
 
 	case "/theme":
 		if len(parts) < 2 {
@@ -832,6 +914,71 @@ func (m Model) updatePromptDialog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmd, m.listenForMessages())
 }
 
+// SessionsLoadedMsg is sent when sessions are loaded.
+type SessionsLoadedMsg struct {
+	Sessions []SessionItem
+	Err      error
+}
+
+// showSessionDialog loads sessions and shows the picker.
+func (m *Model) showSessionDialog() tea.Cmd {
+	return func() tea.Msg {
+		sessions, err := transcript.ListSessions("~/.ollama-acp/transcripts", m.cwd)
+		if err != nil {
+			return SessionsLoadedMsg{Err: err}
+		}
+
+		items := make([]SessionItem, len(sessions))
+		for i, s := range sessions {
+			items[i] = SessionItem{
+				ID:        s.ID,
+				Path:      s.Path,
+				StartTime: s.StartTime,
+				Preview:   s.Preview,
+			}
+		}
+		return SessionsLoadedMsg{Sessions: items}
+	}
+}
+
+// updateSessionDialog handles input in the session picker.
+func (m Model) updateSessionDialog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.KeyUp:
+		if m.sessionDialog.Selected > 0 {
+			m.sessionDialog.Selected--
+		}
+	case tea.KeyDown:
+		if m.sessionDialog.Selected < len(m.sessionDialog.Sessions)-1 {
+			m.sessionDialog.Selected++
+		}
+	case tea.KeyEnter:
+		if len(m.sessionDialog.Sessions) > 0 {
+			selected := m.sessionDialog.Sessions[m.sessionDialog.Selected]
+			m.sessionDialog = nil
+			return m, m.loadSession(selected.Path)
+		}
+		m.sessionDialog = nil
+	case tea.KeyEsc:
+		m.sessionDialog = nil
+	}
+	return m, m.listenForMessages()
+}
+
+// SessionLoadedMsg is sent when a session transcript is loaded.
+type SessionLoadedMsg struct {
+	Messages []transcript.ConversationMessage
+	Err      error
+}
+
+// loadSession loads conversation from a transcript file.
+func (m *Model) loadSession(path string) tea.Cmd {
+	return func() tea.Msg {
+		messages, err := transcript.LoadConversation(path)
+		return SessionLoadedMsg{Messages: messages, Err: err}
+	}
+}
+
 // saveSystemPrompt sends the new prompt to the server.
 func (m *Model) saveSystemPrompt(prompt string) tea.Cmd {
 	return func() tea.Msg {
@@ -1023,6 +1170,12 @@ func (m Model) View() string {
 		return m.overlayDialog(b.String(), dialog)
 	}
 
+	// Session resume dialog overlay
+	if m.sessionDialog != nil {
+		dialog := m.renderSessionDialog()
+		return m.overlayDialog(b.String(), dialog)
+	}
+
 	return b.String()
 }
 
@@ -1070,7 +1223,7 @@ func (m Model) renderChat() string {
 			b.WriteString(m.styles.UserMessage.Render(wrapped))
 			currentLine += strings.Count(wrapped, "\n") + 1
 		case "assistant":
-			b.WriteString(m.styles.AssistantLabel.Render("Assistant: "))
+			b.WriteString(m.styles.AssistantLabel.Render("Llamington: "))
 			b.WriteString("\n")
 			rendered := m.renderMarkdown(msg.Content)
 			b.WriteString(rendered)
@@ -1100,7 +1253,7 @@ func (m Model) renderChat() string {
 
 	// Show spinner while streaming (content will be rendered when complete)
 	if m.pendingPrompt {
-		b.WriteString(m.styles.AssistantLabel.Render("Assistant: "))
+		b.WriteString(m.styles.AssistantLabel.Render("Llamington: "))
 		b.WriteString(m.spinner.View())
 		b.WriteString(" ")
 		b.WriteString(m.styles.SystemMessage.Render("thinking..."))
@@ -1681,6 +1834,54 @@ func (m Model) renderPromptDialog() string {
 	b.WriteString("\n\n")
 
 	b.WriteString("[Ctrl+S] Save  [Esc] Cancel")
+
+	return m.styles.DialogBox.Render(b.String())
+}
+
+func (m Model) renderSessionDialog() string {
+	var b strings.Builder
+
+	b.WriteString(m.styles.DialogTitle.Render(" Resume Session "))
+	b.WriteString("\n\n")
+
+	// Show sessions (limit to fit screen)
+	maxItems := 10
+	if len(m.sessionDialog.Sessions) < maxItems {
+		maxItems = len(m.sessionDialog.Sessions)
+	}
+
+	for i := 0; i < maxItems; i++ {
+		sess := m.sessionDialog.Sessions[i]
+
+		// Format time
+		timeStr := sess.StartTime.Format("Jan 02 15:04")
+
+		// Build line
+		preview := sess.Preview
+		if preview == "" {
+			preview = "(empty session)"
+		}
+		line := fmt.Sprintf("%s  %s", timeStr, preview)
+
+		// Truncate if too long
+		maxWidth := 60
+		if len(line) > maxWidth {
+			line = line[:maxWidth-3] + "..."
+		}
+
+		if i == m.sessionDialog.Selected {
+			b.WriteString(m.styles.SelectedOpt.Render("> " + line))
+		} else {
+			b.WriteString("  " + line)
+		}
+		b.WriteString("\n")
+	}
+
+	if len(m.sessionDialog.Sessions) > maxItems {
+		b.WriteString(fmt.Sprintf("\n  ... and %d more", len(m.sessionDialog.Sessions)-maxItems))
+	}
+
+	b.WriteString("\n\n[↑/↓] Select  [Enter] Resume  [Esc] Cancel")
 
 	return m.styles.DialogBox.Render(b.String())
 }

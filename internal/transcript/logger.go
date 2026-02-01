@@ -156,3 +156,250 @@ func (l *Logger) Close() error {
 	}
 	return nil
 }
+
+// SessionInfo contains summary info about a saved session.
+type SessionInfo struct {
+	ID        string    // Session UUID
+	Path      string    // Full path to transcript file
+	StartTime time.Time // When session started
+	Preview   string    // First user message (truncated)
+}
+
+// ListSessions returns available sessions for a project, newest first.
+func ListSessions(transcriptDir, cwd string) ([]SessionInfo, error) {
+	// Expand ~ in path
+	if len(transcriptDir) >= 2 && transcriptDir[:2] == "~/" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, fmt.Errorf("get home dir: %w", err)
+		}
+		transcriptDir = filepath.Join(home, transcriptDir[2:])
+	}
+
+	projectFolder := cwdToFolder(cwd)
+	projectDir := filepath.Join(transcriptDir, projectFolder)
+
+	// List transcript files
+	entries, err := os.ReadDir(projectDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil // No sessions yet
+		}
+		return nil, fmt.Errorf("read transcript dir: %w", err)
+	}
+
+	var sessions []SessionInfo
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
+			continue
+		}
+
+		path := filepath.Join(projectDir, entry.Name())
+		info, err := parseSessionInfo(path)
+		if err != nil {
+			continue // Skip files we can't parse
+		}
+		sessions = append(sessions, info)
+	}
+
+	// Sort by start time, newest first
+	for i := 0; i < len(sessions)-1; i++ {
+		for j := i + 1; j < len(sessions); j++ {
+			if sessions[j].StartTime.After(sessions[i].StartTime) {
+				sessions[i], sessions[j] = sessions[j], sessions[i]
+			}
+		}
+	}
+
+	return sessions, nil
+}
+
+// parseSessionInfo extracts summary info from a transcript file.
+func parseSessionInfo(path string) (SessionInfo, error) {
+	info := SessionInfo{
+		ID:   strings.TrimSuffix(filepath.Base(path), ".jsonl"),
+		Path: path,
+	}
+
+	file, err := os.Open(path)
+	if err != nil {
+		return info, err
+	}
+	defer file.Close()
+
+	decoder := json.NewDecoder(file)
+
+	// Read entries to find start time and first user prompt
+	for {
+		var entry Entry
+		if err := decoder.Decode(&entry); err != nil {
+			break // EOF or error
+		}
+
+		// First entry gives us the start time
+		if info.StartTime.IsZero() {
+			info.StartTime = entry.Timestamp
+		}
+
+		// Look for first user prompt
+		if info.Preview == "" && entry.Direction == "incoming" {
+			info.Preview = extractPromptPreview(entry.Message)
+		}
+
+		// Stop once we have both
+		if !info.StartTime.IsZero() && info.Preview != "" {
+			break
+		}
+	}
+
+	return info, nil
+}
+
+// extractPromptPreview extracts the first user prompt text from a message.
+func extractPromptPreview(msg any) string {
+	// Message is a map from JSON unmarshaling
+	msgMap, ok := msg.(map[string]any)
+	if !ok {
+		return ""
+	}
+
+	// Check if it's a session/prompt method
+	method, _ := msgMap["method"].(string)
+	if method != "session/prompt" {
+		return ""
+	}
+
+	// Extract prompt text from params
+	params, ok := msgMap["params"].(map[string]any)
+	if !ok {
+		return ""
+	}
+
+	prompt, ok := params["prompt"].([]any)
+	if !ok || len(prompt) == 0 {
+		return ""
+	}
+
+	// Get first content block
+	block, ok := prompt[0].(map[string]any)
+	if !ok {
+		return ""
+	}
+
+	text, _ := block["text"].(string)
+
+	// Truncate for preview
+	if len(text) > 60 {
+		text = text[:57] + "..."
+	}
+
+	return text
+}
+
+// ConversationMessage represents a message in a conversation.
+type ConversationMessage struct {
+	Role    string // "user" or "assistant"
+	Content string
+}
+
+// LoadConversation loads the conversation history from a transcript.
+func LoadConversation(path string) ([]ConversationMessage, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+
+	decoder := json.NewDecoder(file)
+	var messages []ConversationMessage
+	var currentAssistantMsg strings.Builder
+
+	for {
+		var entry Entry
+		if err := decoder.Decode(&entry); err != nil {
+			break // EOF or error
+		}
+
+		msgMap, ok := entry.Message.(map[string]any)
+		if !ok {
+			continue
+		}
+
+		method, _ := msgMap["method"].(string)
+
+		// Handle user prompts
+		if method == "session/prompt" && entry.Direction == "incoming" {
+			// Flush any pending assistant message
+			if currentAssistantMsg.Len() > 0 {
+				messages = append(messages, ConversationMessage{
+					Role:    "assistant",
+					Content: currentAssistantMsg.String(),
+				})
+				currentAssistantMsg.Reset()
+			}
+
+			// Extract user prompt
+			if text := extractFullPrompt(msgMap); text != "" {
+				messages = append(messages, ConversationMessage{
+					Role:    "user",
+					Content: text,
+				})
+			}
+		}
+
+		// Handle assistant message chunks
+		if method == "session/update" && entry.Direction == "outgoing" {
+			params, ok := msgMap["params"].(map[string]any)
+			if !ok {
+				continue
+			}
+			update, ok := params["update"].(map[string]any)
+			if !ok {
+				continue
+			}
+			updateType, _ := update["sessionUpdate"].(string)
+			if updateType == "agent_message_chunk" {
+				content, ok := update["content"].(map[string]any)
+				if ok {
+					text, _ := content["text"].(string)
+					currentAssistantMsg.WriteString(text)
+				}
+			}
+		}
+	}
+
+	// Flush final assistant message
+	if currentAssistantMsg.Len() > 0 {
+		messages = append(messages, ConversationMessage{
+			Role:    "assistant",
+			Content: currentAssistantMsg.String(),
+		})
+	}
+
+	return messages, nil
+}
+
+// extractFullPrompt extracts the full prompt text from a session/prompt message.
+func extractFullPrompt(msgMap map[string]any) string {
+	params, ok := msgMap["params"].(map[string]any)
+	if !ok {
+		return ""
+	}
+
+	prompt, ok := params["prompt"].([]any)
+	if !ok || len(prompt) == 0 {
+		return ""
+	}
+
+	var result strings.Builder
+	for _, p := range prompt {
+		block, ok := p.(map[string]any)
+		if !ok {
+			continue
+		}
+		text, _ := block["text"].(string)
+		result.WriteString(text)
+	}
+
+	return result.String()
+}

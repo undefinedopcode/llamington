@@ -480,7 +480,7 @@ const (
 func readTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "read",
-		Description: "Read file contents. Output format: each line prefixed with line number and tab (like 'cat -n'). When using edit, copy the content AFTER the line number prefix, not the line numbers themselves.",
+		Description: "Read file contents. Returns plain text by default. Use offset/limit to read specific sections of large files.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
@@ -495,6 +495,10 @@ func readTool() mcp.Tool {
 				"limit": map[string]any{
 					"type":        "integer",
 					"description": "Maximum lines to return (default: 2000)",
+				},
+				"line_numbers": map[string]any{
+					"type":        "boolean",
+					"description": "Prefix each line with line number (default: false)",
 				},
 			},
 			Required: []string{"file_path"},
@@ -530,6 +534,12 @@ func handleRead(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 	limit := defaultReadLimit
 	if l, ok := args["limit"].(float64); ok && l > 0 {
 		limit = int(l)
+	}
+
+	// Get line_numbers option (default: false)
+	showLineNumbers := false
+	if ln, ok := args["line_numbers"].(bool); ok {
+		showLineNumbers = ln
 	}
 
 	// Check file exists
@@ -573,8 +583,13 @@ func handleRead(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 			line = line[:maxLineLength] + "..."
 		}
 
-		// Format with line number (cat -n style: right-aligned number, tab, content)
-		output.WriteString(fmt.Sprintf("%6d\t%s\n", lineNum, line))
+		// Format output (optionally with line numbers)
+		if showLineNumbers {
+			output.WriteString(fmt.Sprintf("%6d\t%s\n", lineNum, line))
+		} else {
+			output.WriteString(line)
+			output.WriteString("\n")
+		}
 		linesRead++
 	}
 
@@ -595,7 +610,7 @@ func handleRead(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 func editTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "edit",
-		Description: "Modify an EXISTING file by replacing text. MUST read first. old_string must match file content exactly (do NOT include line numbers from read output). For new files, use write instead.",
+		Description: "Modify an EXISTING file by replacing text. MUST read the file first. old_string must match file content exactly (including whitespace). For new files, use write instead.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{

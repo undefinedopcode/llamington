@@ -44,8 +44,8 @@ After EVERY tool call, check the response for: ERROR, DENIED, CANCELLED, FAILED
 - acp-tools__bash: Run shell commands (git, make, npm, go build). Returns JSON {exitCode, stdout, stderr}
 - acp-tools__glob: Find files by name pattern. Examples: "**/*.go", "src/**/*.ts"
 - acp-tools__grep: Search inside files with regex. Args: pattern (required), glob (filter files), path
-- acp-tools__read: View file contents. Output has line numbers: "    42	code here"
-- acp-tools__edit: Replace text in EXISTING file. Args: file_path, old_string (exact match, NO line numbers), new_string
+- acp-tools__read: View file contents. Args: file_path, offset, limit
+- acp-tools__edit: Replace text in EXISTING file. Args: file_path, old_string (must match file exactly), new_string
 - acp-tools__write: Create NEW file only. Args: file_path, content
 
 ## Tool Rules
@@ -53,7 +53,7 @@ After EVERY tool call, check the response for: ERROR, DENIED, CANCELLED, FAILED
 - Find files by name → acp-tools__glob
 - Search inside files → acp-tools__grep
 - View contents → acp-tools__read
-- EXISTING file → read THEN edit. old_string = content AFTER the line number (not including "    42	")
+- EXISTING file → read THEN edit (old_string must match file content exactly)
 - NEW file → acp-tools__write
 
 ## Workflow

@@ -459,11 +459,28 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			})
 			// Add conversation messages
 			for _, convMsg := range msg.Messages {
-				m.messages = append(m.messages, ChatMessage{
-					Role:      convMsg.Role,
-					Content:   convMsg.Content,
-					Timestamp: time.Now(),
-				})
+				if convMsg.Role == "tool" {
+					// Create a tool call state for display
+					toolState := &ToolCallState{
+						ID:        convMsg.ToolName,
+						Title:     convMsg.ToolName,
+						RawInput:  convMsg.ToolInput,
+						Status:    "completed",
+						RawOutput: convMsg.ToolOutput,
+						Expanded:  false,
+					}
+					m.messages = append(m.messages, ChatMessage{
+						Role:      "tool",
+						Timestamp: time.Now(),
+						ToolCall:  toolState,
+					})
+				} else {
+					m.messages = append(m.messages, ChatMessage{
+						Role:      convMsg.Role,
+						Content:   convMsg.Content,
+						Timestamp: time.Now(),
+					})
+				}
 			}
 		}
 		m.viewport.SetContent(m.renderChat())

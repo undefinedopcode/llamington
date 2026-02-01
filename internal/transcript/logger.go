@@ -298,8 +298,14 @@ func extractPromptPreview(msg any) string {
 
 // ConversationMessage represents a message in a conversation.
 type ConversationMessage struct {
-	Role    string // "user" or "assistant"
+	Role    string // "user", "assistant", or "tool"
 	Content string
+
+	// Tool call fields (only for Role == "tool")
+	ToolName   string
+	ToolInput  string
+	ToolOutput string
+	ToolStatus string // "completed" or "failed"
 }
 
 // LoadConversation loads the conversation history from a transcript.
@@ -347,7 +353,7 @@ func LoadConversation(path string) ([]ConversationMessage, error) {
 			}
 		}
 
-		// Handle assistant message chunks
+		// Handle session updates
 		if method == "session/update" && entry.Direction == "outgoing" {
 			params, ok := msgMap["params"].(map[string]any)
 			if !ok {
@@ -358,11 +364,48 @@ func LoadConversation(path string) ([]ConversationMessage, error) {
 				continue
 			}
 			updateType, _ := update["sessionUpdate"].(string)
+
+			// Handle assistant message chunks
 			if updateType == "agent_message_chunk" {
 				content, ok := update["content"].(map[string]any)
 				if ok {
 					text, _ := content["text"].(string)
 					currentAssistantMsg.WriteString(text)
+				}
+			}
+
+			// Handle tool calls (only completed ones with output)
+			if updateType == "tool_call" || updateType == "tool_call_update" {
+				toolCall, ok := update["toolCall"].(map[string]any)
+				if !ok {
+					// Try direct fields (newer format)
+					toolCall = update
+				}
+
+				status, _ := toolCall["status"].(string)
+				rawOutput, _ := toolCall["rawOutput"].(string)
+
+				// Only include completed tool calls with output
+				if status == "completed" && rawOutput != "" {
+					// Flush pending assistant message first
+					if currentAssistantMsg.Len() > 0 {
+						messages = append(messages, ConversationMessage{
+							Role:    "assistant",
+							Content: currentAssistantMsg.String(),
+						})
+						currentAssistantMsg.Reset()
+					}
+
+					title, _ := toolCall["title"].(string)
+					rawInput, _ := toolCall["rawInput"].(string)
+
+					messages = append(messages, ConversationMessage{
+						Role:       "tool",
+						ToolName:   title,
+						ToolInput:  rawInput,
+						ToolOutput: rawOutput,
+						ToolStatus: status,
+					})
 				}
 			}
 		}

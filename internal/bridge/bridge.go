@@ -44,7 +44,7 @@ After EVERY tool call, check the response for: ERROR, DENIED, CANCELLED, FAILED
 - acp-tools__bash: Shell commands (git, make, npm, tests, builds)
 - acp-tools__glob: Find files by name pattern (e.g., "*.ts", "src/**/*.go")
 - acp-tools__grep: Search text inside files
-- acp-tools__read: View file contents
+- acp-tools__read: View file contents (output has line numbers like "    42	code here")
 - acp-tools__edit: Replace text in EXISTING file (read first, old_string must match exactly)
 - acp-tools__write: Create NEW file only (never use for existing files)
 
@@ -53,7 +53,7 @@ After EVERY tool call, check the response for: ERROR, DENIED, CANCELLED, FAILED
 - Find files by name → acp-tools__glob
 - Search inside files → acp-tools__grep
 - View contents → acp-tools__read
-- EXISTING file → acp-tools__read THEN acp-tools__edit (old_string must be copied exactly from read output)
+- EXISTING file → read THEN edit. old_string = content AFTER the line number (not including "    42	")
 - NEW file → acp-tools__write
 
 ## Workflow

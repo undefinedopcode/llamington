@@ -480,21 +480,21 @@ const (
 func readTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "read",
-		Description: "Read file contents.",
+		Description: "Read file contents. Output format: each line prefixed with line number and tab (like 'cat -n'). When using edit, copy the content AFTER the line number prefix, not the line numbers themselves.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
 				"file_path": map[string]any{
 					"type":        "string",
-					"description": "File path",
+					"description": "File path to read",
 				},
 				"offset": map[string]any{
 					"type":        "integer",
-					"description": "Start line (default: 1)",
+					"description": "Start from this line number (default: 1)",
 				},
 				"limit": map[string]any{
 					"type":        "integer",
-					"description": "Max lines (default: 2000)",
+					"description": "Maximum lines to return (default: 2000)",
 				},
 			},
 			Required: []string{"file_path"},
@@ -595,7 +595,7 @@ func handleRead(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 func editTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "edit",
-		Description: "Modify an EXISTING file by replacing text. MUST read the file first to get the exact text. old_string must match the file content exactly (including whitespace/indentation). For new files, use write instead.",
+		Description: "Modify an EXISTING file by replacing text. MUST read first. old_string must match file content exactly (do NOT include line numbers from read output). For new files, use write instead.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{

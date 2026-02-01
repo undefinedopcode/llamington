@@ -939,20 +939,26 @@ type SessionsLoadedMsg struct {
 
 // showSessionDialog loads sessions and shows the picker.
 func (m *Model) showSessionDialog() tea.Cmd {
+	currentSessionID := m.sessionID // Capture for closure
+	cwd := m.cwd
 	return func() tea.Msg {
-		sessions, err := transcript.ListSessions("~/.ollama-acp/transcripts", m.cwd)
+		sessions, err := transcript.ListSessions("~/.ollama-acp/transcripts", cwd)
 		if err != nil {
 			return SessionsLoadedMsg{Err: err}
 		}
 
-		items := make([]SessionItem, len(sessions))
-		for i, s := range sessions {
-			items[i] = SessionItem{
+		// Filter out current session
+		var items []SessionItem
+		for _, s := range sessions {
+			if s.ID == currentSessionID {
+				continue // Skip current session
+			}
+			items = append(items, SessionItem{
 				ID:        s.ID,
 				Path:      s.Path,
 				StartTime: s.StartTime,
 				Preview:   s.Preview,
-			}
+			})
 		}
 		return SessionsLoadedMsg{Sessions: items}
 	}

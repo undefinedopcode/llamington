@@ -565,6 +565,7 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 
 		m.styles = newStyles
 		m.themeName = themeName
+		m.updateMarkdownRenderer() // Update glamour style for new theme
 
 		// Persist to config
 		if err := m.config.SetTheme(themeName); err != nil {
@@ -647,8 +648,14 @@ func (m *Model) updateMarkdownRenderer() {
 		width = 40
 	}
 
+	// Use light or dark glamour style based on theme
+	style := "dark"
+	if IsLightTheme(m.themeName) {
+		style = "light"
+	}
+
 	renderer, _ := glamour.NewTermRenderer(
-		glamour.WithStandardStyle("dark"),
+		glamour.WithStandardStyle(style),
 		glamour.WithWordWrap(width),
 	)
 	m.mdRenderer = renderer

@@ -42,6 +42,11 @@ type Styles struct {
 // ThemeNames returns all available theme names.
 var ThemeNames = []string{"default", "light", "dracula", "solarized", "monokai"}
 
+// IsLightTheme returns true if the theme name is a light background theme.
+func IsLightTheme(name string) bool {
+	return name == "light" || name == "solarized"
+}
+
 // GetTheme returns styles for the given theme name.
 func GetTheme(name string) Styles {
 	switch name {

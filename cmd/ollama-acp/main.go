@@ -143,7 +143,9 @@ func (s *Server) handleInitialize(ctx context.Context, params json.RawMessage) (
 				Text: true,
 			},
 			Commands: []acp.SlashCommand{
+				{Name: "help", Description: "List available commands"},
 				{Name: "clear", Description: "Clear conversation history"},
+				{Name: "compact", Description: "Compress context by summarizing old messages"},
 				{Name: "context", Description: "Show token usage and context info"},
 			},
 		},
@@ -392,6 +394,14 @@ func (s *Server) handleSlashCommand(ctx context.Context, sess *session.Session, 
 	var result string
 
 	switch cmd {
+	case "help":
+		// List available commands
+		result = "Available commands:\n"
+		result += "  /help     - List available commands\n"
+		result += "  /clear    - Clear conversation history\n"
+		result += "  /compact  - Compress context by summarizing old messages\n"
+		result += "  /context  - Show token usage and context info"
+
 	case "clear":
 		// Clear the agent's message history
 		if agent := sess.Agent(); agent != nil {
@@ -399,6 +409,24 @@ func (s *Server) handleSlashCommand(ctx context.Context, sess *session.Session, 
 			result = "Conversation history cleared."
 		} else {
 			result = "No active session to clear."
+		}
+
+	case "compact":
+		// Compress context by summarizing old messages
+		if agent := sess.Agent(); agent != nil {
+			before := agent.ContextInfo()
+			summary := agent.CompactHistory()
+			after := agent.ContextInfo()
+			if summary != "" {
+				result = fmt.Sprintf("Context compacted.\nBefore: %d messages, ~%d tokens\nAfter: %d messages, ~%d tokens\nSummary: %s",
+					before.MessageCount, before.EstimatedTokens,
+					after.MessageCount, after.EstimatedTokens,
+					summary)
+			} else {
+				result = "Nothing to compact (conversation too short)."
+			}
+		} else {
+			result = "No active session."
 		}
 
 	case "context":
@@ -417,7 +445,7 @@ func (s *Server) handleSlashCommand(ctx context.Context, sess *session.Session, 
 		}
 
 	default:
-		result = fmt.Sprintf("Unknown command: /%s\nAvailable: /clear, /context", cmd)
+		result = fmt.Sprintf("Unknown command: /%s\nType /help for available commands.", cmd)
 	}
 
 	// Send result as command output (renders differently than assistant messages)

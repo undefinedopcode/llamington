@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 )
 
 // Agent orchestrates the LLM conversation loop.
@@ -286,6 +287,75 @@ func (a *Agent) ContextInfo() ContextInfo {
 	}
 
 	return info
+}
+
+// CompactHistory summarizes old messages to reduce context size.
+// Returns the summary text, or empty string if nothing was compacted.
+func (a *Agent) CompactHistory() string {
+	// Need at least 4 messages to compact (system + some conversation)
+	if len(a.messages) < 4 {
+		return ""
+	}
+
+	// Keep system prompt if present
+	var systemMsg *Message
+	workingMessages := a.messages
+	if len(a.messages) > 0 && a.messages[0].Role == RoleSystem {
+		systemMsg = &a.messages[0]
+		workingMessages = a.messages[1:]
+	}
+
+	// Keep the last 2 messages (recent context)
+	if len(workingMessages) <= 2 {
+		return ""
+	}
+
+	keepCount := 2
+	toSummarize := workingMessages[:len(workingMessages)-keepCount]
+	toKeep := workingMessages[len(workingMessages)-keepCount:]
+
+	// Generate summary
+	var summary string
+	if a.contextManager != nil {
+		summary = a.contextManager.SummarizeMessages(toSummarize)
+	} else {
+		// Basic fallback summary
+		var parts []string
+		for _, msg := range toSummarize {
+			if msg.Content != "" && (msg.Role == RoleUser || msg.Role == RoleAssistant) {
+				content := msg.Content
+				if len(content) > 100 {
+					content = content[:100] + "..."
+				}
+				parts = append(parts, string(msg.Role)+": "+content)
+			}
+		}
+		if len(parts) > 3 {
+			parts = parts[:3]
+		}
+		summary = strings.Join(parts, "; ")
+	}
+
+	if summary == "" {
+		return ""
+	}
+
+	// Build new message list
+	var newMessages []Message
+	if systemMsg != nil {
+		newMessages = append(newMessages, *systemMsg)
+	}
+
+	// Add summary as context
+	newMessages = append(newMessages, Message{
+		Role:    RoleUser,
+		Content: "[Earlier conversation summary: " + summary + "]\n\nContinue from here.",
+	})
+
+	newMessages = append(newMessages, toKeep...)
+	a.messages = newMessages
+
+	return summary
 }
 
 // Close cleans up agent resources.

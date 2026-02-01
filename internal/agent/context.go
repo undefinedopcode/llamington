@@ -201,7 +201,7 @@ func (cm *ContextManager) TruncateMessages(messages []Message, tools []Tool) ([]
 		result.Removed = len(removedMessages)
 
 		// Generate summary of removed conversation
-		summary := cm.summarizeMessages(removedMessages)
+		summary := cm.SummarizeMessages(removedMessages)
 		result.Summary = summary
 		result.AddedSummary = true
 
@@ -221,8 +221,8 @@ func (cm *ContextManager) TruncateMessages(messages []Message, tools []Tool) ([]
 	return finalMessages, result
 }
 
-// summarizeMessages uses TLDR to summarize a list of messages.
-func (cm *ContextManager) summarizeMessages(messages []Message) string {
+// SummarizeMessages uses TLDR to summarize a list of messages.
+func (cm *ContextManager) SummarizeMessages(messages []Message) string {
 	// Convert messages to prose text
 	var textParts []string
 	for _, msg := range messages {

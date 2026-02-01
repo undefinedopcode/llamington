@@ -194,10 +194,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		switch msg.Type {
 		case tea.KeyCtrlC:
+			// Cancel current prompt, don't quit (use /exit to quit)
 			if m.pendingPrompt && m.sessionID != "" {
 				m.client.Cancel(context.Background(), m.sessionID)
+				m.pendingPrompt = false
+				m.messages = append(m.messages, ChatMessage{
+					Role:      "system",
+					Content:   "Cancelled.",
+					Timestamp: time.Now(),
+				})
+				m.viewport.SetContent(m.renderChat())
+				m.viewport.GotoBottom()
 			}
-			return m, tea.Quit
+			return m, nil
 		case tea.KeyCtrlO:
 			// Open model dialog if not in pending prompt and have models
 			if !m.pendingPrompt && len(m.config.Models) > 0 {
@@ -254,11 +263,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.sessionID = msg.SessionID
 		m.commands = m.client.Commands() // Store available slash commands
 		// Add client-side commands
-		m.commands = append(m.commands, acp.SlashCommand{
-			Name:        "theme",
-			Description: "Change UI theme",
-			Args:        "<name>",
-		})
+		m.commands = append(m.commands,
+			acp.SlashCommand{
+				Name:        "theme",
+				Description: "Change UI theme",
+				Args:        "<name>",
+			},
+			acp.SlashCommand{
+				Name:        "exit",
+				Description: "Quit llamington",
+			},
+		)
 		m.messages = append(m.messages, ChatMessage{
 			Role:      "banner",
 			Content:   m.renderBanner(),
@@ -388,8 +403,8 @@ func (m Model) sendPrompt() (tea.Model, tea.Cmd) {
 	m.textarea.Reset()
 
 	// Handle client-side commands
-	if handled, newModel := m.handleClientCommand(text); handled {
-		return newModel, m.listenForMessages()
+	if handled, newModel, cmd := m.handleClientCommand(text); handled {
+		return newModel, cmd
 	}
 
 	m.pendingPrompt = true
@@ -410,69 +425,80 @@ func (m Model) sendPrompt() (tea.Model, tea.Cmd) {
 }
 
 // handleClientCommand handles commands that are processed locally.
-// Returns true if the command was handled.
-func (m *Model) handleClientCommand(text string) (bool, Model) {
-	if !strings.HasPrefix(text, "/theme") {
-		return false, *m
-	}
-
+// Returns (handled, model, cmd) - if handled is true, use the returned model and cmd.
+func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 	parts := strings.Fields(text)
-	if len(parts) < 2 {
-		// Show available themes
-		themeList := "Available themes: " + strings.Join(ThemeNames, ", ") + "\nCurrent: " + m.themeName
-		m.messages = append(m.messages, ChatMessage{
-			Role:      "command",
-			Content:   themeList,
-			Timestamp: time.Now(),
-		})
-		m.viewport.SetContent(m.renderChat())
-		m.viewport.GotoBottom()
-		return true, *m
+	if len(parts) == 0 {
+		return false, *m, nil
 	}
 
-	themeName := parts[1]
-	newStyles := GetTheme(themeName)
+	cmd := parts[0]
 
-	// Check if theme exists by comparing to default (they'd be identical if not found)
-	found := false
-	for _, name := range ThemeNames {
-		if name == themeName {
-			found = true
-			break
+	switch cmd {
+	case "/exit", "/quit":
+		return true, *m, tea.Quit
+
+	case "/theme":
+		if len(parts) < 2 {
+			// Show available themes
+			themeList := "Available themes: " + strings.Join(ThemeNames, ", ") + "\nCurrent: " + m.themeName
+			m.messages = append(m.messages, ChatMessage{
+				Role:      "command",
+				Content:   themeList,
+				Timestamp: time.Now(),
+			})
+			m.viewport.SetContent(m.renderChat())
+			m.viewport.GotoBottom()
+			return true, *m, m.listenForMessages()
 		}
-	}
 
-	if !found {
-		m.messages = append(m.messages, ChatMessage{
-			Role:      "command",
-			Content:   fmt.Sprintf("Unknown theme: %s\nAvailable: %s", themeName, strings.Join(ThemeNames, ", ")),
-			Timestamp: time.Now(),
-		})
+		themeName := parts[1]
+		newStyles := GetTheme(themeName)
+
+		// Check if theme exists
+		found := false
+		for _, name := range ThemeNames {
+			if name == themeName {
+				found = true
+				break
+			}
+		}
+
+		if !found {
+			m.messages = append(m.messages, ChatMessage{
+				Role:      "command",
+				Content:   fmt.Sprintf("Unknown theme: %s\nAvailable: %s", themeName, strings.Join(ThemeNames, ", ")),
+				Timestamp: time.Now(),
+			})
+			m.viewport.SetContent(m.renderChat())
+			m.viewport.GotoBottom()
+			return true, *m, m.listenForMessages()
+		}
+
+		m.styles = newStyles
+		m.themeName = themeName
+
+		// Persist to config
+		if err := m.config.SetTheme(themeName); err != nil {
+			m.messages = append(m.messages, ChatMessage{
+				Role:      "command",
+				Content:   fmt.Sprintf("Theme changed to: %s (failed to save: %v)", themeName, err),
+				Timestamp: time.Now(),
+			})
+		} else {
+			m.messages = append(m.messages, ChatMessage{
+				Role:      "command",
+				Content:   fmt.Sprintf("Theme changed to: %s (saved)", themeName),
+				Timestamp: time.Now(),
+			})
+		}
 		m.viewport.SetContent(m.renderChat())
 		m.viewport.GotoBottom()
-		return true, *m
-	}
+		return true, *m, m.listenForMessages()
 
-	m.styles = newStyles
-	m.themeName = themeName
-
-	// Persist to config
-	if err := m.config.SetTheme(themeName); err != nil {
-		m.messages = append(m.messages, ChatMessage{
-			Role:      "command",
-			Content:   fmt.Sprintf("Theme changed to: %s (failed to save: %v)", themeName, err),
-			Timestamp: time.Now(),
-		})
-	} else {
-		m.messages = append(m.messages, ChatMessage{
-			Role:      "command",
-			Content:   fmt.Sprintf("Theme changed to: %s (saved)", themeName),
-			Timestamp: time.Now(),
-		})
+	default:
+		return false, *m, nil
 	}
-	m.viewport.SetContent(m.renderChat())
-	m.viewport.GotoBottom()
-	return true, *m
 }
 
 // toggleLastToolExpansion toggles the expanded state of the most recent tool call.

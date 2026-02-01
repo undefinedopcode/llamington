@@ -907,6 +907,17 @@ func (m *Model) switchModel(modelIndex int) tea.Cmd {
 func (m *Model) handleSessionUpdate(update acp.SessionUpdate) {
 	switch update.SessionUpdate {
 	case acp.UpdateTypeToolCall, acp.UpdateTypeToolCallUpdate:
+		// Flush stream buffer when a new tool call starts - this creates a natural
+		// break point for rendering accumulated assistant text (including <think> tags)
+		if update.Status == acp.ToolStatusPending && m.streamBuffer.Len() > 0 {
+			m.messages = append(m.messages, ChatMessage{
+				Role:      "assistant",
+				Content:   m.streamBuffer.String(),
+				Timestamp: time.Now(),
+			})
+			m.streamBuffer.Reset()
+		}
+
 		// Preserve existing expanded state if updating
 		var expanded bool
 		if existing, ok := m.toolCalls[update.ToolCallID]; ok {

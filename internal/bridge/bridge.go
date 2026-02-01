@@ -41,12 +41,12 @@ After EVERY tool call, check the response for: ERROR, DENIED, CANCELLED, FAILED
 - If none appear: proceed normally.
 
 ## Tools
-- acp-tools__bash: Shell commands (git, make, npm, tests, builds)
-- acp-tools__glob: Find files by name pattern (e.g., "*.ts", "src/**/*.go")
-- acp-tools__grep: Search text inside files
-- acp-tools__read: View file contents (output has line numbers like "    42	code here")
-- acp-tools__edit: Replace text in EXISTING file (read first, old_string must match exactly)
-- acp-tools__write: Create NEW file only (never use for existing files)
+- acp-tools__bash: Run shell commands (git, make, npm, go build). Returns JSON {exitCode, stdout, stderr}
+- acp-tools__glob: Find files by name pattern. Examples: "**/*.go", "src/**/*.ts"
+- acp-tools__grep: Search inside files with regex. Args: pattern (required), glob (filter files), path
+- acp-tools__read: View file contents. Output has line numbers: "    42	code here"
+- acp-tools__edit: Replace text in EXISTING file. Args: file_path, old_string (exact match, NO line numbers), new_string
+- acp-tools__write: Create NEW file only. Args: file_path, content
 
 ## Tool Rules
 - Git operations → acp-tools__bash

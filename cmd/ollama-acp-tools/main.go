@@ -64,21 +64,21 @@ func main() {
 func bashTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "bash",
-		Description: "Run shell command.",
+		Description: "Execute a shell command. Returns JSON with exitCode, stdout, and stderr. Use for: git, make, npm, go build, running tests, etc.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
 				"command": map[string]any{
 					"type":        "string",
-					"description": "Shell command",
+					"description": "The shell command to execute (e.g., 'git status', 'go build ./...')",
 				},
 				"cwd": map[string]any{
 					"type":        "string",
-					"description": "Working directory",
+					"description": "Working directory (optional, defaults to session directory)",
 				},
 				"timeout_ms": map[string]any{
 					"type":        "integer",
-					"description": "Timeout in ms (default 120000)",
+					"description": "Timeout in milliseconds (optional, default: 120000 = 2 minutes)",
 				},
 			},
 			Required: []string{"command"},
@@ -152,17 +152,17 @@ func handleBash(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 func globTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "glob",
-		Description: "Find files by pattern (** for recursive).",
+		Description: "Find files by name pattern. Returns list of matching file paths sorted by modification time (newest first). Use ** for recursive matching.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
 				"pattern": map[string]any{
 					"type":        "string",
-					"description": "Glob pattern (e.g., **/*.go)",
+					"description": "Glob pattern. Examples: '**/*.go' (all Go files), 'src/**/*.ts' (TypeScript in src), '*.json' (JSON in current dir)",
 				},
 				"path": map[string]any{
 					"type":        "string",
-					"description": "Directory to search",
+					"description": "Base directory to search in (optional, defaults to session directory)",
 				},
 			},
 			Required: []string{"pattern"},
@@ -264,26 +264,26 @@ func handleGlob(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 func grepTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "grep",
-		Description: "Search file contents with regex.",
+		Description: "Search inside files for text matching a regex pattern. Searches recursively, respects .gitignore. Default output shows matching lines with file:line:content format.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
 				"pattern": map[string]any{
 					"type":        "string",
-					"description": "Regex pattern",
+					"description": "Regex pattern to search for. Examples: 'func main', 'TODO', 'import.*fmt'",
 				},
 				"path": map[string]any{
 					"type":        "string",
-					"description": "Directory to search",
+					"description": "Directory to search in (optional, defaults to session directory)",
+				},
+				"glob": map[string]any{
+					"type":        "string",
+					"description": "Only search files matching this glob pattern (optional). Examples: '*.go', '*.ts', '*.py'",
 				},
 				"output_mode": map[string]any{
 					"type":        "string",
 					"enum":        []string{"content", "files_with_matches", "count"},
-					"description": "Output: content|files_with_matches|count",
-				},
-				"glob": map[string]any{
-					"type":        "string",
-					"description": "Filter by glob (e.g., *.go)",
+					"description": "Output format (optional, default: 'content'). 'content' = file:line:text, 'files_with_matches' = file paths only, 'count' = file:count",
 				},
 			},
 			Required: []string{"pattern"},

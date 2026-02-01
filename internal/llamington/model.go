@@ -58,6 +58,14 @@ type ModelDialog struct {
 	Selected int
 }
 
+// CommandDialog state for the command picker popup.
+type CommandDialog struct {
+	Filter   string            // Current filter text (without leading /)
+	Commands []acp.SlashCommand // All available commands
+	Filtered []acp.SlashCommand // Filtered commands based on input
+	Selected int               // Currently selected index in filtered list
+}
+
 // Model is the main bubbletea model.
 type Model struct {
 	// Connection
@@ -92,6 +100,9 @@ type Model struct {
 
 	// Model selection dialog (nil if not showing)
 	modelDialog *ModelDialog
+
+	// Command picker dialog (nil if not showing)
+	cmdDialog *CommandDialog
 
 	// Path to ollama-acp binary for model switching
 	acpPath string
@@ -191,6 +202,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.modelDialog != nil {
 			return m.updateModelDialog(msg)
 		}
+		if m.cmdDialog != nil {
+			return m.updateCommandDialog(msg)
+		}
 
 		switch msg.Type {
 		case tea.KeyCtrlC:
@@ -217,19 +231,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case tea.KeyEnter:
 			if !msg.Alt && !m.pendingPrompt {
-				// If showing command hints with single match, complete and send
-				if matches := m.getMatchingCommands(); len(matches) == 1 {
-					m.completeCommand()
-				}
 				return m.sendPrompt()
 			}
 		case tea.KeyTab:
-			// Complete command if single match, otherwise toggle tool expansion
-			if m.completeCommand() {
-				return m, m.listenForMessages()
-			}
+			// Toggle tool expansion
 			m.toggleLastToolExpansion()
 			m.viewport.SetContent(m.renderChat())
+		case tea.KeyRunes:
+			// Check if "/" is typed at the start of empty input to show command picker
+			if len(msg.Runes) == 1 && msg.Runes[0] == '/' && m.textarea.Value() == "" && !m.pendingPrompt {
+				m.showCommandDialog()
+				return m, m.listenForMessages()
+			}
 		}
 
 	case tea.MouseMsg:
@@ -438,6 +451,33 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 	case "/exit", "/quit":
 		return true, *m, tea.Quit
 
+	case "/help":
+		// Build help text from all commands
+		var helpText strings.Builder
+		helpText.WriteString("Available commands:\n")
+		for _, c := range m.commands {
+			line := fmt.Sprintf("  /%s", c.Name)
+			if c.Args != "" {
+				line += " " + c.Args
+			}
+			if c.Description != "" {
+				// Pad to align descriptions
+				for len(line) < 20 {
+					line += " "
+				}
+				line += "- " + c.Description
+			}
+			helpText.WriteString(line + "\n")
+		}
+		m.messages = append(m.messages, ChatMessage{
+			Role:      "command",
+			Content:   strings.TrimSuffix(helpText.String(), "\n"),
+			Timestamp: time.Now(),
+		})
+		m.viewport.SetContent(m.renderChat())
+		m.viewport.GotoBottom()
+		return true, *m, m.listenForMessages()
+
 	case "/theme":
 		if len(parts) < 2 {
 			// Show available themes
@@ -636,6 +676,74 @@ func (m Model) updateModelDialog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, m.listenForMessages()
 }
 
+// showCommandDialog opens the command picker popup.
+func (m *Model) showCommandDialog() {
+	m.cmdDialog = &CommandDialog{
+		Filter:   "",
+		Commands: m.commands,
+		Filtered: m.commands,
+		Selected: 0,
+	}
+}
+
+// updateCommandDialog handles input in the command picker.
+func (m Model) updateCommandDialog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.KeyUp:
+		if m.cmdDialog.Selected > 0 {
+			m.cmdDialog.Selected--
+		}
+	case tea.KeyDown:
+		if m.cmdDialog.Selected < len(m.cmdDialog.Filtered)-1 {
+			m.cmdDialog.Selected++
+		}
+	case tea.KeyEnter:
+		if len(m.cmdDialog.Filtered) > 0 {
+			selected := m.cmdDialog.Filtered[m.cmdDialog.Selected]
+			cmd := "/" + selected.Name
+			if selected.Args != "" {
+				cmd += " "
+			}
+			m.textarea.SetValue(cmd)
+			m.textarea.CursorEnd()
+		}
+		m.cmdDialog = nil
+	case tea.KeyEsc:
+		m.cmdDialog = nil
+	case tea.KeyBackspace:
+		if len(m.cmdDialog.Filter) > 0 {
+			m.cmdDialog.Filter = m.cmdDialog.Filter[:len(m.cmdDialog.Filter)-1]
+			m.filterCommands()
+		} else {
+			// Backspace on empty filter closes dialog
+			m.cmdDialog = nil
+		}
+	case tea.KeyRunes:
+		// Add typed characters to filter
+		m.cmdDialog.Filter += string(msg.Runes)
+		m.filterCommands()
+	}
+	return m, m.listenForMessages()
+}
+
+// filterCommands updates the filtered command list based on current filter.
+func (m *Model) filterCommands() {
+	if m.cmdDialog == nil {
+		return
+	}
+	filter := strings.ToLower(m.cmdDialog.Filter)
+	m.cmdDialog.Filtered = nil
+	for _, cmd := range m.cmdDialog.Commands {
+		if strings.Contains(strings.ToLower(cmd.Name), filter) {
+			m.cmdDialog.Filtered = append(m.cmdDialog.Filtered, cmd)
+		}
+	}
+	// Reset selection if out of bounds
+	if m.cmdDialog.Selected >= len(m.cmdDialog.Filtered) {
+		m.cmdDialog.Selected = 0
+	}
+}
+
 // switchModel creates a command to switch to a different model.
 // This closes the current client and creates a new one with the selected model.
 func (m *Model) switchModel(modelIndex int) tea.Cmd {
@@ -775,12 +883,6 @@ func (m Model) View() string {
 	b.WriteString(status)
 	b.WriteString("\n")
 
-	// Command hints (show when input starts with "/")
-	if hint := m.renderCommandHint(); hint != "" {
-		b.WriteString(hint)
-		b.WriteString("\n")
-	}
-
 	// Input area
 	b.WriteString(m.textarea.View())
 
@@ -793,6 +895,12 @@ func (m Model) View() string {
 	// Model dialog overlay
 	if m.modelDialog != nil {
 		dialog := m.renderModelDialog()
+		return m.overlayDialog(b.String(), dialog)
+	}
+
+	// Command picker overlay
+	if m.cmdDialog != nil {
+		dialog := m.renderCommandDialog()
 		return m.overlayDialog(b.String(), dialog)
 	}
 
@@ -819,68 +927,6 @@ func (m Model) overlayDialog(output, dialog string) string {
 		}
 	}
 	return strings.Join(outputLines, "\n")
-}
-
-// getMatchingCommands returns commands that match the current input prefix.
-func (m Model) getMatchingCommands() []acp.SlashCommand {
-	input := m.textarea.Value()
-	if !strings.HasPrefix(input, "/") || len(m.commands) == 0 {
-		return nil
-	}
-
-	prefix := strings.TrimPrefix(input, "/")
-	var matches []acp.SlashCommand
-	for _, cmd := range m.commands {
-		if strings.HasPrefix(cmd.Name, prefix) {
-			matches = append(matches, cmd)
-		}
-	}
-	return matches
-}
-
-// completeCommand completes the command in the input if exactly one match.
-// Returns true if completion happened.
-func (m *Model) completeCommand() bool {
-	matches := m.getMatchingCommands()
-	if len(matches) != 1 {
-		return false
-	}
-
-	// Don't complete if already complete
-	input := m.textarea.Value()
-	fullCmd := "/" + matches[0].Name
-	if matches[0].Args != "" {
-		fullCmd += " " // Add space if command takes arguments
-	}
-	if input == fullCmd || input == strings.TrimSuffix(fullCmd, " ") {
-		return false
-	}
-
-	m.textarea.SetValue(fullCmd)
-	// Move cursor to end
-	m.textarea.CursorEnd()
-	return true
-}
-
-// renderCommandHint shows available commands when user types "/".
-func (m Model) renderCommandHint() string {
-	matches := m.getMatchingCommands()
-	if len(matches) == 0 {
-		return ""
-	}
-
-	var hints []string
-	for _, cmd := range matches {
-		hint := "/" + cmd.Name
-		if cmd.Description != "" {
-			hint += " - " + cmd.Description
-		}
-		hints = append(hints, hint)
-	}
-
-	// Style the hints
-	hintStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#888888"))
-	return hintStyle.Render(strings.Join(hints, "  "))
 }
 
 func (m Model) renderChat() string {
@@ -1458,6 +1504,50 @@ func (m Model) renderModelDialog() string {
 	}
 
 	b.WriteString("\n[Up/Down] Select  [Enter] Switch  [Esc] Cancel")
+
+	return m.styles.DialogBox.Render(b.String())
+}
+
+func (m Model) renderCommandDialog() string {
+	var b strings.Builder
+
+	b.WriteString(m.styles.DialogTitle.Render(" Commands "))
+	b.WriteString("\n\n")
+
+	// Show filter input
+	filterDisplay := "/" + m.cmdDialog.Filter
+	if m.cmdDialog.Filter == "" {
+		filterDisplay = "/..."
+	}
+	b.WriteString(fmt.Sprintf("  %s\n\n", filterDisplay))
+
+	// Show filtered commands
+	if len(m.cmdDialog.Filtered) == 0 {
+		b.WriteString(m.styles.SystemMessage.Render("  No matching commands"))
+		b.WriteString("\n")
+	} else {
+		for i, cmd := range m.cmdDialog.Filtered {
+			cursor := "  "
+			style := m.styles.OptionItem
+			if i == m.cmdDialog.Selected {
+				cursor = "> "
+				style = m.styles.SelectedOpt
+			}
+
+			label := "/" + cmd.Name
+			if cmd.Args != "" {
+				label += " " + cmd.Args
+			}
+			if cmd.Description != "" {
+				label += " - " + cmd.Description
+			}
+
+			b.WriteString(style.Render(fmt.Sprintf("%s%s", cursor, label)))
+			b.WriteString("\n")
+		}
+	}
+
+	b.WriteString("\n[↑/↓] Select  [Enter] Insert  [Esc] Cancel")
 
 	return m.styles.DialogBox.Render(b.String())
 }

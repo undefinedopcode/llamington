@@ -383,10 +383,15 @@ func LoadConversation(path string) ([]ConversationMessage, error) {
 				}
 
 				status, _ := toolCall["status"].(string)
-				rawOutput, _ := toolCall["rawOutput"].(string)
 
-				// Only include completed tool calls with output
-				if status == "completed" && rawOutput != "" {
+				// Only include completed tool calls
+				if status == "completed" {
+					// Get rawOutput - could be string or object
+					rawOutput := anyToJSON(toolCall["rawOutput"])
+					if rawOutput == "" {
+						continue
+					}
+
 					// Flush pending assistant message first
 					if currentAssistantMsg.Len() > 0 {
 						messages = append(messages, ConversationMessage{
@@ -397,7 +402,7 @@ func LoadConversation(path string) ([]ConversationMessage, error) {
 					}
 
 					title, _ := toolCall["title"].(string)
-					rawInput, _ := toolCall["rawInput"].(string)
+					rawInput := anyToJSON(toolCall["rawInput"])
 
 					messages = append(messages, ConversationMessage{
 						Role:       "tool",
@@ -445,4 +450,22 @@ func extractFullPrompt(msgMap map[string]any) string {
 	}
 
 	return result.String()
+}
+
+// anyToJSON converts a value to JSON string.
+// If it's already a string, returns it directly.
+// If it's an object/map, JSON-encodes it.
+func anyToJSON(v any) string {
+	if v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return s
+	}
+	// Try to JSON-encode it
+	b, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	return string(b)
 }

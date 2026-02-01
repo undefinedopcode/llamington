@@ -122,6 +122,8 @@ func (s *Server) registerHandlers() {
 	s.handler.Register(acp.MethodSessionNew, s.handleSessionNew)
 	s.handler.Register(acp.MethodSessionPrompt, s.handleSessionPrompt)
 	s.handler.Register(acp.MethodSessionCancel, s.handleSessionCancel)
+	s.handler.Register(acp.MethodSessionGetPrompt, s.handleGetSystemPrompt)
+	s.handler.Register(acp.MethodSessionSetPrompt, s.handleSetSystemPrompt)
 }
 
 // handleInitialize handles the initialize method.
@@ -382,6 +384,52 @@ func (s *Server) handleSessionCancel(ctx context.Context, params json.RawMessage
 
 	sess.Cancel()
 	return nil, nil // Notification, no response needed
+}
+
+// handleGetSystemPrompt returns the current system prompt.
+func (s *Server) handleGetSystemPrompt(ctx context.Context, params json.RawMessage) (any, error) {
+	var req struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, fmt.Errorf("unmarshal request: %w", err)
+	}
+
+	sess, err := s.sessionMgr.GetSession(req.SessionID)
+	if err != nil {
+		return nil, fmt.Errorf("session not found: %w", err)
+	}
+
+	agent := sess.Agent()
+	if agent == nil {
+		return nil, fmt.Errorf("no agent for session")
+	}
+
+	return map[string]string{"prompt": agent.SystemPrompt()}, nil
+}
+
+// handleSetSystemPrompt updates the system prompt.
+func (s *Server) handleSetSystemPrompt(ctx context.Context, params json.RawMessage) (any, error) {
+	var req struct {
+		SessionID string `json:"sessionId"`
+		Prompt    string `json:"prompt"`
+	}
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, fmt.Errorf("unmarshal request: %w", err)
+	}
+
+	sess, err := s.sessionMgr.GetSession(req.SessionID)
+	if err != nil {
+		return nil, fmt.Errorf("session not found: %w", err)
+	}
+
+	agent := sess.Agent()
+	if agent == nil {
+		return nil, fmt.Errorf("no agent for session")
+	}
+
+	agent.SetSystemPrompt(req.Prompt)
+	return map[string]bool{"success": true}, nil
 }
 
 // handleSlashCommand handles slash commands like /clear, /context.

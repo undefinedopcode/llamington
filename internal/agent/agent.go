@@ -262,6 +262,21 @@ func (a *Agent) SetModel(model string) {
 	a.model = model
 }
 
+// SystemPrompt returns the current system prompt.
+func (a *Agent) SystemPrompt() string {
+	return a.systemPrompt
+}
+
+// SetSystemPrompt updates the system prompt.
+// Also updates the system message in history if present.
+func (a *Agent) SetSystemPrompt(prompt string) {
+	a.systemPrompt = prompt
+	// Update existing system message if present
+	if len(a.messages) > 0 && a.messages[0].Role == RoleSystem {
+		a.messages[0].Content = prompt
+	}
+}
+
 // ClearMessages clears the message history.
 func (a *Agent) ClearMessages() {
 	a.messages = nil

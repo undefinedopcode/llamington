@@ -60,10 +60,15 @@ type ModelDialog struct {
 
 // CommandDialog state for the command picker popup.
 type CommandDialog struct {
-	Filter   string            // Current filter text (without leading /)
+	Filter   string             // Current filter text (without leading /)
 	Commands []acp.SlashCommand // All available commands
 	Filtered []acp.SlashCommand // Filtered commands based on input
-	Selected int               // Currently selected index in filtered list
+	Selected int                // Currently selected index in filtered list
+}
+
+// PromptDialog state for the system prompt editor.
+type PromptDialog struct {
+	Editor textarea.Model
 }
 
 // Model is the main bubbletea model.
@@ -103,6 +108,9 @@ type Model struct {
 
 	// Command picker dialog (nil if not showing)
 	cmdDialog *CommandDialog
+
+	// System prompt editor dialog (nil if not showing)
+	promptDialog *PromptDialog
 
 	// Path to ollama-acp binary for model switching
 	acpPath string
@@ -205,6 +213,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.cmdDialog != nil {
 			return m.updateCommandDialog(msg)
 		}
+		if m.promptDialog != nil {
+			return m.updatePromptDialog(msg)
+		}
 
 		switch msg.Type {
 		case tea.KeyCtrlC:
@@ -283,6 +294,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				Args:        "<name>",
 			},
 			acp.SlashCommand{
+				Name:        "prompt",
+				Description: "Edit system prompt",
+			},
+			acp.SlashCommand{
 				Name:        "exit",
 				Description: "Quit llamington",
 			},
@@ -346,6 +361,35 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Timestamp: time.Now(),
 		})
 		m.viewport.SetContent(m.renderChat())
+
+	case PromptLoadedMsg:
+		if msg.Err != nil {
+			m.messages = append(m.messages, ChatMessage{
+				Role:      "system",
+				Content:   "Error loading prompt: " + msg.Err.Error(),
+				Timestamp: time.Now(),
+			})
+			m.viewport.SetContent(m.renderChat())
+		} else {
+			// Create editor with the current prompt
+			editor := textarea.New()
+			editor.SetValue(msg.Prompt)
+			editor.Focus()
+			editor.CharLimit = 0
+			editor.SetWidth(m.width - 10)
+			editor.SetHeight(m.height - 10)
+			editor.ShowLineNumbers = false
+			m.promptDialog = &PromptDialog{Editor: editor}
+		}
+
+	case PromptSavedMsg:
+		m.messages = append(m.messages, ChatMessage{
+			Role:      "command",
+			Content:   "System prompt updated.",
+			Timestamp: time.Now(),
+		})
+		m.viewport.SetContent(m.renderChat())
+		m.viewport.GotoBottom()
 
 	case ModelSwitchedMsg:
 		m.sessionID = msg.SessionID
@@ -477,6 +521,10 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 		m.viewport.SetContent(m.renderChat())
 		m.viewport.GotoBottom()
 		return true, *m, m.listenForMessages()
+
+	case "/prompt":
+		// Fetch current prompt and show editor
+		return true, *m, m.showPromptEditor()
 
 	case "/theme":
 		if len(parts) < 2 {
@@ -744,6 +792,53 @@ func (m *Model) filterCommands() {
 	}
 }
 
+// PromptLoadedMsg is sent when the system prompt is fetched.
+type PromptLoadedMsg struct {
+	Prompt string
+	Err    error
+}
+
+// showPromptEditor fetches the current prompt and opens the editor.
+func (m *Model) showPromptEditor() tea.Cmd {
+	return func() tea.Msg {
+		prompt, err := m.client.GetSystemPrompt(context.Background(), m.sessionID)
+		return PromptLoadedMsg{Prompt: prompt, Err: err}
+	}
+}
+
+// updatePromptDialog handles input in the prompt editor.
+func (m Model) updatePromptDialog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.KeyEsc:
+		m.promptDialog = nil
+		return m, m.listenForMessages()
+	case tea.KeyCtrlS:
+		// Save and close
+		newPrompt := m.promptDialog.Editor.Value()
+		m.promptDialog = nil
+		return m, m.saveSystemPrompt(newPrompt)
+	}
+
+	// Let the textarea handle other keys
+	var cmd tea.Cmd
+	m.promptDialog.Editor, cmd = m.promptDialog.Editor.Update(msg)
+	return m, tea.Batch(cmd, m.listenForMessages())
+}
+
+// saveSystemPrompt sends the new prompt to the server.
+func (m *Model) saveSystemPrompt(prompt string) tea.Cmd {
+	return func() tea.Msg {
+		err := m.client.SetSystemPrompt(context.Background(), m.sessionID, prompt)
+		if err != nil {
+			return ErrorMsg{Err: err}
+		}
+		return PromptSavedMsg{}
+	}
+}
+
+// PromptSavedMsg indicates the prompt was saved successfully.
+type PromptSavedMsg struct{}
+
 // switchModel creates a command to switch to a different model.
 // This closes the current client and creates a new one with the selected model.
 func (m *Model) switchModel(modelIndex int) tea.Cmd {
@@ -901,6 +996,12 @@ func (m Model) View() string {
 	// Command picker overlay
 	if m.cmdDialog != nil {
 		dialog := m.renderCommandDialog()
+		return m.overlayDialog(b.String(), dialog)
+	}
+
+	// Prompt editor overlay
+	if m.promptDialog != nil {
+		dialog := m.renderPromptDialog()
 		return m.overlayDialog(b.String(), dialog)
 	}
 
@@ -1548,6 +1649,20 @@ func (m Model) renderCommandDialog() string {
 	}
 
 	b.WriteString("\n[↑/↓] Select  [Enter] Insert  [Esc] Cancel")
+
+	return m.styles.DialogBox.Render(b.String())
+}
+
+func (m Model) renderPromptDialog() string {
+	var b strings.Builder
+
+	b.WriteString(m.styles.DialogTitle.Render(" System Prompt "))
+	b.WriteString("\n\n")
+
+	b.WriteString(m.promptDialog.Editor.View())
+	b.WriteString("\n\n")
+
+	b.WriteString("[Ctrl+S] Save  [Esc] Cancel")
 
 	return m.styles.DialogBox.Render(b.String())
 }

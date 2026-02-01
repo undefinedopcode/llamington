@@ -162,8 +162,9 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session) error 
 		providerURL = "http://localhost:11434"
 	}
 
-	// Detect provider type from URL
-	if strings.Contains(providerURL, "openai.com") ||
+	// Detect provider type from model prefix or URL
+	if strings.HasPrefix(b.model, "openai:") ||
+		strings.Contains(providerURL, "openai.com") ||
 		strings.Contains(providerURL, "/v1") {
 		provider = agent.NewOpenAIProvider(providerURL, "")
 	} else {

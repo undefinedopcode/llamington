@@ -249,8 +249,11 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, req *ChatRequest, cb St
 }
 
 func (p *OpenAIProvider) buildRequest(req *ChatRequest, stream bool) *openaiRequest {
+	// Strip "openai:" prefix if present
+	model := strings.TrimPrefix(req.Model, "openai:")
+
 	openaiReq := &openaiRequest{
-		Model:       req.Model,
+		Model:       model,
 		Stream:      stream,
 		Temperature: req.Temperature,
 		MaxTokens:   req.MaxTokens,

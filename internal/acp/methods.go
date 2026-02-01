@@ -7,9 +7,11 @@ const (
 	MethodAuthenticate  = "authenticate"
 	MethodSessionNew    = "session/new"
 	MethodSessionLoad   = "session/load"
-	MethodSessionPrompt = "session/prompt"
-	MethodSessionCancel = "session/cancel" // notification
-	MethodSessionSetMode = "session/set_mode"
+	MethodSessionPrompt    = "session/prompt"
+	MethodSessionCancel    = "session/cancel" // notification
+	MethodSessionSetMode   = "session/set_mode"
+	MethodSessionGetPrompt = "session/get_system_prompt"
+	MethodSessionSetPrompt = "session/set_system_prompt"
 )
 
 // Client-side methods (agent calls these on the client).

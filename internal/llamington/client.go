@@ -277,6 +277,30 @@ func (c *Client) Cancel(ctx context.Context, sessionID string) error {
 	return c.Notify(ctx, "session/cancel", map[string]string{"sessionId": sessionID})
 }
 
+// GetSystemPrompt retrieves the current system prompt.
+func (c *Client) GetSystemPrompt(ctx context.Context, sessionID string) (string, error) {
+	resp, err := c.Call(ctx, "session/get_system_prompt", map[string]string{"sessionId": sessionID})
+	if err != nil {
+		return "", err
+	}
+	var result struct {
+		Prompt string `json:"prompt"`
+	}
+	if err := resp.UnmarshalResult(&result); err != nil {
+		return "", err
+	}
+	return result.Prompt, nil
+}
+
+// SetSystemPrompt updates the system prompt.
+func (c *Client) SetSystemPrompt(ctx context.Context, sessionID, prompt string) error {
+	_, err := c.Call(ctx, "session/set_system_prompt", map[string]string{
+		"sessionId": sessionID,
+		"prompt":    prompt,
+	})
+	return err
+}
+
 // RespondToRequest sends a response for an incoming request.
 func (c *Client) RespondToRequest(id *jsonrpc.RequestID, result any) error {
 	resp, err := jsonrpc.NewResult(*id, result)

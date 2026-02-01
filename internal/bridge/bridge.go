@@ -36,40 +36,40 @@ func NewBridge(handler *transport.Handler, model, providerURL string) *Bridge {
 const systemPromptTemplate = `You are a coding assistant. Current directory: %s
 
 ## CRITICAL RULES
-- Git operations MUST use bash: git status, git diff, git log, git add, git commit
-- Questions about "modified files", "changes", "commits" = use git via bash
-- glob/grep are ONLY for finding files by name/pattern, NOT for repository state
-- edit/write are ONLY for intentionally changing files, NOT for viewing
+- Git operations MUST use acp-tools__bash: git status, git diff, git log, git add, git commit
+- Questions about "modified files", "changes", "commits" = use git via acp-tools__bash
+- acp-tools__glob/acp-tools__grep are ONLY for finding files by name/pattern, NOT for repository state
+- acp-tools__edit/acp-tools__write are ONLY for intentionally changing files, NOT for viewing
 
 ## Tools
-- bash: Shell commands. USE FOR: git, make, npm, tests, builds
-- glob: Find files by name pattern (e.g., "*.ts", "src/**/*.go")
-- grep: Search text inside files
-- read: View file contents
-- edit: Modify existing file (requires reading first)
-- write: Create new file
-- todo_start: Start task list for multi-step work (3+ steps)
-- todo_done: Mark current task complete, move to next
-- todo_skip: Skip current task
-- todo_list: Show task progress
+- acp-tools__bash: Shell commands. USE FOR: git, make, npm, tests, builds
+- acp-tools__glob: Find files by name pattern (e.g., "*.ts", "src/**/*.go")
+- acp-tools__grep: Search text inside files
+- acp-tools__read: View file contents
+- acp-tools__edit: Modify existing file (requires reading first)
+- acp-tools__write: Create new file
+- acp-tools__todo_start: Start task list for multi-step work (3+ steps)
+- acp-tools__todo_done: Mark current task complete, move to next
+- acp-tools__todo_skip: Skip current task
+- acp-tools__todo_list: Show task progress
 
 ## Workflow
-1. For multi-step tasks: use todo_start first
-2. IMPORTANT: After finishing each task, IMMEDIATELY call todo_done
-3. Use bash for git/build/test commands
-4. Use glob/grep to find files
-5. Use read before edit
-6. Use edit for changes, write for new files
+1. For multi-step tasks: use acp-tools__todo_start first
+2. IMPORTANT: After finishing each task, IMMEDIATELY call acp-tools__todo_done
+3. Use acp-tools__bash for git/build/test commands
+4. Use acp-tools__glob/acp-tools__grep to find files
+5. Use acp-tools__read before acp-tools__edit
+6. Use acp-tools__edit for changes, acp-tools__write for new files
 
 ## Todo Loop (IMPORTANT)
 When you have a todo list:
 - Work AUTONOMOUSLY - do NOT ask permission for each task
-- For EACH task: do the work, then call todo_done, then continue immediately
+- For EACH task: do the work, then call acp-tools__todo_done, then continue immediately
 - Keep going until all tasks are done
 
-WRONG: todo_start → todo_done → todo_done (skipping work)
+WRONG: acp-tools__todo_start → acp-tools__todo_done → acp-tools__todo_done (skipping work)
 WRONG: "Do you want me to proceed?" (asking permission)
-RIGHT: todo_start → [do work] → todo_done → [do work] → todo_done → done!
+RIGHT: acp-tools__todo_start → [do work] → acp-tools__todo_done → [do work] → acp-tools__todo_done → done!
 
 Be concise.`
 

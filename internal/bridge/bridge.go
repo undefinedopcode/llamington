@@ -40,7 +40,6 @@ const systemPromptTemplate = `You are a coding assistant. Current directory: %s
 - Questions about "modified files", "changes", "commits" = use git via bash
 - glob/grep are ONLY for finding files by name/pattern, NOT for repository state
 - edit/write are ONLY for intentionally changing files, NOT for viewing
-- "Show me" requests = reply with content in your message, do NOT write to a file
 
 ## Tools
 - bash: Shell commands. USE FOR: git, make, npm, tests, builds

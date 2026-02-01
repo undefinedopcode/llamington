@@ -663,11 +663,11 @@ func handleEdit(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 	count := strings.Count(contentStr, oldString)
 
 	if count == 0 {
-		return errorResult("old_string not found in file"), nil
+		return errorResult("old_string not found in file. Use acp-tools__read to verify the exact content before editing."), nil
 	}
 
 	if count > 1 && !replaceAll {
-		return errorResult(fmt.Sprintf("old_string appears %d times in file; use replace_all=true or provide more context to make it unique", count)), nil
+		return errorResult(fmt.Sprintf("old_string appears %d times in file. Use replace_all=true or provide more surrounding context to make it unique.", count)), nil
 	}
 
 	// Perform replacement
@@ -952,7 +952,7 @@ func errorResult(message string) *mcp.CallToolResult {
 		Content: []mcp.Content{
 			mcp.TextContent{
 				Type: "text",
-				Text: message,
+				Text: "[ERROR] " + message,
 			},
 		},
 		IsError: true,

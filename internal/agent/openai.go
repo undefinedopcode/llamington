@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 )
 
@@ -107,6 +109,8 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req *ChatRequest) (*ChatRespo
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}
 
+	slog.Debug("openai non-stream request", "url", p.baseURL+"/chat/completions", "model", openaiReq.Model)
+
 	httpReq, err := http.NewRequestWithContext(ctx, "POST", p.baseURL+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
@@ -122,13 +126,22 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req *ChatRequest) (*ChatRespo
 	}
 	defer resp.Body.Close()
 
+	slog.Debug("openai non-stream response", "status", resp.StatusCode)
+
 	if resp.StatusCode != http.StatusOK {
 		bodyBytes, _ := io.ReadAll(resp.Body)
 		return nil, fmt.Errorf("openai error (%d): %s", resp.StatusCode, string(bodyBytes))
 	}
 
+	// Read full body for debugging
+	bodyBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read response: %w", err)
+	}
+	slog.Debug("openai non-stream body", "len", len(bodyBytes), "body", string(bodyBytes[:min(500, len(bodyBytes))]))
+
 	var openaiResp openaiResponse
-	if err := json.NewDecoder(resp.Body).Decode(&openaiResp); err != nil {
+	if err := json.Unmarshal(bodyBytes, &openaiResp); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
 
@@ -137,12 +150,20 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req *ChatRequest) (*ChatRespo
 
 // ChatStream implements Provider.ChatStream for OpenAI.
 func (p *OpenAIProvider) ChatStream(ctx context.Context, req *ChatRequest, cb StreamCallback) (*ChatResponse, error) {
+	// Allow disabling streaming for debugging
+	if os.Getenv("OPENAI_NO_STREAM") == "1" {
+		slog.Debug("openai streaming disabled via OPENAI_NO_STREAM")
+		return p.Chat(ctx, req)
+	}
+
 	openaiReq := p.buildRequest(req, true)
 
 	body, err := json.Marshal(openaiReq)
 	if err != nil {
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}
+
+	slog.Debug("openai request", "url", p.baseURL+"/chat/completions", "body", string(body))
 
 	httpReq, err := http.NewRequestWithContext(ctx, "POST", p.baseURL+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
@@ -160,6 +181,8 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, req *ChatRequest, cb St
 	}
 	defer resp.Body.Close()
 
+	slog.Debug("openai response", "status", resp.StatusCode, "headers", resp.Header)
+
 	if resp.StatusCode != http.StatusOK {
 		bodyBytes, _ := io.ReadAll(resp.Body)
 		return nil, fmt.Errorf("openai error (%d): %s", resp.StatusCode, string(bodyBytes))
@@ -175,6 +198,7 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, req *ChatRequest, cb St
 
 	for scanner.Scan() {
 		line := scanner.Text()
+		slog.Debug("openai stream line", "line", line)
 		if line == "" {
 			continue
 		}
@@ -193,6 +217,7 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, req *ChatRequest, cb St
 
 		var chunk openaiResponse
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			slog.Debug("openai chunk parse error", "error", err, "data", data)
 			continue // Skip malformed chunks
 		}
 
@@ -234,6 +259,8 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, req *ChatRequest, cb St
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("read stream: %w", err)
 	}
+
+	slog.Debug("openai stream complete", "content_len", fullContent.Len(), "finish_reason", finishReason, "tool_calls", len(toolCallMap))
 
 	// Convert accumulated tool calls
 	var toolCalls []ToolCall
@@ -285,17 +312,43 @@ func (p *OpenAIProvider) buildRequest(req *ChatRequest, stream bool) *openaiRequ
 
 	// Convert tools
 	for _, tool := range req.Tools {
+		// Ensure parameters has properties field (LM Studio requires it)
+		params := normalizeToolParameters(tool.Parameters)
 		openaiReq.Tools = append(openaiReq.Tools, openaiTool{
 			Type: "function",
 			Function: openaiToolFunction{
 				Name:        tool.Name,
 				Description: tool.Description,
-				Parameters:  tool.Parameters,
+				Parameters:  params,
 			},
 		})
 	}
 
 	return openaiReq
+}
+
+// normalizeToolParameters ensures the parameters schema has a properties field.
+// Some OpenAI-compatible servers (like LM Studio) require properties to be present.
+func normalizeToolParameters(params json.RawMessage) json.RawMessage {
+	if len(params) == 0 {
+		return json.RawMessage(`{"type":"object","properties":{}}`)
+	}
+
+	var schema map[string]any
+	if err := json.Unmarshal(params, &schema); err != nil {
+		return params
+	}
+
+	// Add empty properties if missing
+	if _, ok := schema["properties"]; !ok {
+		schema["properties"] = map[string]any{}
+	}
+
+	normalized, err := json.Marshal(schema)
+	if err != nil {
+		return params
+	}
+	return normalized
 }
 
 func (p *OpenAIProvider) parseResponse(resp *openaiResponse) *ChatResponse {

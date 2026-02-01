@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -73,6 +74,15 @@ func NewClient(acpPath string, opts ClientOptions, teaChan chan tea.Msg) (*Clien
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, fmt.Errorf("stdout pipe: %w", err)
+	}
+
+	// Capture stderr to a log file for debugging
+	stderrLogPath := os.Getenv("OLLAMA_ACP_STDERR_LOG")
+	if stderrLogPath != "" {
+		stderrLog, err := os.OpenFile(stderrLogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+		if err == nil {
+			cmd.Stderr = stderrLog
+		}
 	}
 
 	c := &Client{

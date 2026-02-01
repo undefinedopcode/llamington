@@ -30,6 +30,7 @@ type Session struct {
 	// State
 	mu           sync.RWMutex
 	activePrompt bool
+	promptCancel context.CancelFunc // Cancel function for current prompt
 }
 
 // NewSession creates a new session.
@@ -66,9 +67,14 @@ func (s *Session) Context() context.Context {
 	return s.ctx
 }
 
-// Cancel cancels the session, aborting any active operations.
+// Cancel cancels the current prompt, if any.
 func (s *Session) Cancel() {
-	s.cancel()
+	s.mu.RLock()
+	cancel := s.promptCancel
+	s.mu.RUnlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
 // IsActivePrompt returns true if a prompt is currently being processed.
@@ -112,17 +118,18 @@ func (s *Session) Prompt(ctx context.Context, text string, callbacks PromptCallb
 	s.SetActivePrompt(true)
 	defer s.SetActivePrompt(false)
 
-	// Merge session context with request context
+	// Create cancellable context for this prompt
 	promptCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	// Also cancel if session is cancelled
-	go func() {
-		select {
-		case <-s.ctx.Done():
-			cancel()
-		case <-promptCtx.Done():
-		}
+	// Store cancel function so Cancel() can abort this prompt
+	s.mu.Lock()
+	s.promptCancel = cancel
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.promptCancel = nil
+		s.mu.Unlock()
 	}()
 
 	a := s.Agent()

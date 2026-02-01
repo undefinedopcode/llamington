@@ -10,6 +10,7 @@ type Styles struct {
 	AssistantLabel lipgloss.Style
 	AssistantMsg   lipgloss.Style
 	SystemMessage  lipgloss.Style
+	CommandOutput  lipgloss.Style
 
 	// Tool calls - left border style
 	ToolBorderPending   lipgloss.Style
@@ -54,6 +55,11 @@ func DefaultStyles() Styles {
 		SystemMessage: lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#888888")).
 			Italic(true),
+		CommandOutput: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color("#555555")).
+			PaddingLeft(1).
+			Foreground(lipgloss.Color("#AAAAAA")),
 
 		// Tool calls with left border
 		ToolBorderPending: lipgloss.NewStyle().

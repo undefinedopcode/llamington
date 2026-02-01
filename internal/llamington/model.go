@@ -630,11 +630,11 @@ func (m *Model) handleSessionUpdate(update acp.SessionUpdate) {
 		}
 
 	case acp.UpdateTypeCommandOutput:
-		// Command output renders as system message
+		// Command output renders with grey border
 		if cb, ok := update.Content.(map[string]any); ok {
 			if text, ok := cb["text"].(string); ok {
 				m.messages = append(m.messages, ChatMessage{
-					Role:      "system",
+					Role:      "command",
 					Content:   text,
 					Timestamp: time.Now(),
 				})
@@ -799,6 +799,11 @@ func (m Model) renderChat() string {
 			wrapped := wordwrap.String(msg.Content, wrapWidth)
 			b.WriteString(m.styles.SystemMessage.Render(wrapped))
 			currentLine += strings.Count(wrapped, "\n") + 1
+		case "command":
+			wrapped := wordwrap.String(msg.Content, wrapWidth-3) // Account for border
+			b.WriteString(m.styles.CommandOutput.Render(wrapped))
+			b.WriteString("\n")
+			currentLine += strings.Count(wrapped, "\n") + 2
 		case "tool":
 			if msg.ToolCall != nil {
 				msg.ToolCall.RenderY = currentLine

@@ -252,6 +252,16 @@ func (a *Agent) Messages() []Message {
 	return a.messages
 }
 
+// Model returns the current model name.
+func (a *Agent) Model() string {
+	return a.model
+}
+
+// SetModel changes the model (preserves conversation history).
+func (a *Agent) SetModel(model string) {
+	a.model = model
+}
+
 // ClearMessages clears the message history.
 func (a *Agent) ClearMessages() {
 	a.messages = nil

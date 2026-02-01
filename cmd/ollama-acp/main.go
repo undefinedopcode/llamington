@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -147,6 +149,8 @@ func (s *Server) handleInitialize(ctx context.Context, params json.RawMessage) (
 				{Name: "clear", Description: "Clear conversation history"},
 				{Name: "compact", Description: "Compress context by summarizing old messages"},
 				{Name: "context", Description: "Show token usage and context info"},
+				{Name: "model", Description: "Show or switch model (preserves context)", Args: "[name]"},
+				{Name: "models", Description: "List available Ollama models"},
 			},
 		},
 		AgentInfo: &acp.Implementation{
@@ -389,7 +393,7 @@ func (s *Server) handleSlashCommand(ctx context.Context, sess *session.Session, 
 	}
 
 	cmd := strings.TrimPrefix(parts[0], "/")
-	// args := parts[1:] // for future commands with arguments
+	args := parts[1:] // command arguments
 
 	var result string
 
@@ -397,10 +401,12 @@ func (s *Server) handleSlashCommand(ctx context.Context, sess *session.Session, 
 	case "help":
 		// List available commands
 		result = "Available commands:\n"
-		result += "  /help     - List available commands\n"
-		result += "  /clear    - Clear conversation history\n"
-		result += "  /compact  - Compress context by summarizing old messages\n"
-		result += "  /context  - Show token usage and context info"
+		result += "  /help           - List available commands\n"
+		result += "  /clear          - Clear conversation history\n"
+		result += "  /compact        - Compress context by summarizing old messages\n"
+		result += "  /context        - Show token usage and context info\n"
+		result += "  /model [name]   - Show or switch model (preserves context)\n"
+		result += "  /models         - List available Ollama models"
 
 	case "clear":
 		// Clear the agent's message history
@@ -444,6 +450,44 @@ func (s *Server) handleSlashCommand(ctx context.Context, sess *session.Session, 
 			result = "No active session."
 		}
 
+	case "model":
+		// Show or switch model
+		if agent := sess.Agent(); agent != nil {
+			if len(args) == 0 {
+				// Show current model
+				result = fmt.Sprintf("Current model: %s", agent.Model())
+			} else {
+				// Switch model
+				newModel := args[0]
+				oldModel := agent.Model()
+
+				// Unload old model to free VRAM
+				if err := unloadOllamaModel(oldModel); err != nil {
+					slog.Warn("failed to unload old model", "model", oldModel, "error", err)
+				}
+
+				agent.SetModel(newModel)
+				result = fmt.Sprintf("Switched from %s to %s (context preserved, old model unloaded)", oldModel, newModel)
+			}
+		} else {
+			result = "No active session."
+		}
+
+	case "models":
+		// List available Ollama models
+		models, err := listOllamaModels()
+		if err != nil {
+			result = fmt.Sprintf("Error listing models: %v", err)
+		} else if len(models) == 0 {
+			result = "No models found."
+		} else {
+			result = "Available models:\n"
+			for _, m := range models {
+				result += fmt.Sprintf("  %s\n", m)
+			}
+			result = strings.TrimSuffix(result, "\n")
+		}
+
 	default:
 		result = fmt.Sprintf("Unknown command: /%s\nType /help for available commands.", cmd)
 	}
@@ -452,4 +496,56 @@ func (s *Server) handleSlashCommand(ctx context.Context, sess *session.Session, 
 	s.bridge.SendCommandOutput(ctx, sess.ID, result)
 
 	return &acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+}
+
+// unloadOllamaModel unloads a model from memory to free VRAM.
+func unloadOllamaModel(model string) error {
+	// Strip "ollama:" prefix if present
+	model = strings.TrimPrefix(model, "ollama:")
+
+	reqBody := map[string]any{
+		"model":      model,
+		"keep_alive": 0, // Unload immediately
+	}
+	body, _ := json.Marshal(reqBody)
+
+	resp, err := http.Post("http://localhost:11434/api/generate", "application/json", strings.NewReader(string(body)))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	// Drain response body (Ollama streams even empty responses)
+	io.Copy(io.Discard, resp.Body)
+	return nil
+}
+
+// listOllamaModels queries the Ollama API for available models.
+func listOllamaModels() ([]string, error) {
+	resp, err := http.Get("http://localhost:11434/api/tags")
+	if err != nil {
+		return nil, fmt.Errorf("connect to Ollama: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("Ollama returned %d: %s", resp.StatusCode, string(body))
+	}
+
+	var result struct {
+		Models []struct {
+			Name string `json:"name"`
+		} `json:"models"`
+	}
+
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+
+	var names []string
+	for _, m := range result.Models {
+		names = append(names, m.Name)
+	}
+	return names, nil
 }

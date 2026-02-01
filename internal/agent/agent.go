@@ -165,10 +165,10 @@ func (a *Agent) RunStreaming(ctx context.Context, prompt string, callbacks *Agen
 						Role:       RoleTool,
 						ToolCallID: call.ID,
 						Name:       call.Name,
-						Content:    "Tool call was denied by user",
+						Content:    "[DENIED] User denied this tool call. STOP and ask the user how to proceed. Do NOT retry.",
 					})
 					if callbacks.OnToolResult != nil {
-						callbacks.OnToolResult(call, "Tool call was denied by user", true)
+						callbacks.OnToolResult(call, "[DENIED] User denied this tool call. STOP and ask the user how to proceed. Do NOT retry.", true)
 					}
 					continue
 				}

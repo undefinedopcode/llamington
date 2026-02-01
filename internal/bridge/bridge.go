@@ -46,8 +46,8 @@ const systemPromptTemplate = `You are a coding assistant. Current directory: %s
 - acp-tools__glob: Find files by name pattern (e.g., "*.ts", "src/**/*.go")
 - acp-tools__grep: Search text inside files
 - acp-tools__read: View file contents
-- acp-tools__edit: Modify existing file (requires reading first)
-- acp-tools__write: Create new file
+- acp-tools__edit: Modify and SAVE existing file (no separate save needed)
+- acp-tools__write: Create NEW file only (never use on existing files)
 - acp-tools__todo_start: Start task list for multi-step work (3+ steps)
 - acp-tools__todo_done: Mark current task complete, move to next
 - acp-tools__todo_skip: Skip current task

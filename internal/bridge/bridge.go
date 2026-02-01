@@ -40,7 +40,8 @@ const systemPromptTemplate = `You are a coding assistant. Current directory: %s
 - Questions about "modified files", "changes", "commits" = use git via acp-tools__bash
 - acp-tools__glob/acp-tools__grep are ONLY for finding files by name/pattern, NOT for repository state
 - acp-tools__edit/acp-tools__write are ONLY for intentionally changing files, NOT for viewing
-- If a tool request is DENIED or CANCELLED, STOP and ask the user how to proceed. Do NOT retry.
+- ALWAYS read tool responses carefully. Check for errors, denials, or failures before proceeding.
+- If a tool response says DENIED, CANCELLED, or ERROR: STOP and ask the user how to proceed. Do NOT retry or ignore.
 
 ## Tools
 - acp-tools__bash: Shell commands. USE FOR: git, make, npm, tests, builds

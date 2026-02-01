@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -47,8 +48,36 @@ func NewLogger(dir string) (*Logger, error) {
 	return &Logger{dir: dir}, nil
 }
 
+// cwdToFolder converts a CWD path to a folder name.
+// Replaces path separators with underscores and handles edge cases.
+func cwdToFolder(cwd string) string {
+	if cwd == "" {
+		return "_unknown"
+	}
+
+	// Clean the path
+	cwd = filepath.Clean(cwd)
+
+	// Remove leading slash for absolute paths
+	cwd = strings.TrimPrefix(cwd, "/")
+
+	// Replace path separators with underscores
+	folder := strings.ReplaceAll(cwd, string(filepath.Separator), "_")
+
+	// Also handle forward slashes on Windows
+	folder = strings.ReplaceAll(folder, "/", "_")
+
+	// Remove any double underscores
+	for strings.Contains(folder, "__") {
+		folder = strings.ReplaceAll(folder, "__", "_")
+	}
+
+	return folder
+}
+
 // StartSession creates a new transcript file for a session.
-func (l *Logger) StartSession(sessionID string) error {
+// The cwd parameter is used to organize transcripts by project.
+func (l *Logger) StartSession(sessionID, cwd string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -57,8 +86,15 @@ func (l *Logger) StartSession(sessionID string) error {
 		l.file.Close()
 	}
 
+	// Create project folder based on CWD
+	projectFolder := cwdToFolder(cwd)
+	projectDir := filepath.Join(l.dir, projectFolder)
+	if err := os.MkdirAll(projectDir, 0755); err != nil {
+		return fmt.Errorf("create project transcript dir: %w", err)
+	}
+
 	// Create new transcript file
-	filename := filepath.Join(l.dir, sessionID+".jsonl")
+	filename := filepath.Join(projectDir, sessionID+".jsonl")
 	file, err := os.Create(filename)
 	if err != nil {
 		return fmt.Errorf("create transcript file: %w", err)

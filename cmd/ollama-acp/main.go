@@ -179,7 +179,7 @@ func (s *Server) handleSessionNew(ctx context.Context, params json.RawMessage) (
 	}
 
 	// Start transcript logging for this session
-	if err := s.logger.StartSession(sess.ID); err != nil {
+	if err := s.logger.StartSession(sess.ID, sess.CWD); err != nil {
 		slog.Warn("failed to start transcript", "error", err)
 	}
 

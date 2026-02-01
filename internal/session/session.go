@@ -3,11 +3,12 @@ package session
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/aprilzxd/ollama-acp/internal/acp"
-	"github.com/mark3labs/mcphost/sdk"
+	"github.com/aprilzxd/ollama-acp/internal/agent"
 )
 
 // Session represents an active ACP session.
@@ -18,8 +19,9 @@ type Session struct {
 	ClientCaps *acp.ClientCapabilities
 	CreatedAt  time.Time
 
-	// MCPHost instance for this session
-	host *sdk.MCPHost
+	// Agent instance for this session
+	agent      *agent.Agent
+	mcpManager *agent.MCPManager
 
 	// Cancellation
 	ctx    context.Context
@@ -44,18 +46,19 @@ func NewSession(id string, cwd string, mcpServers []acp.MCPServer, clientCaps *a
 	}
 }
 
-// SetHost sets the MCPHost instance for this session.
-func (s *Session) SetHost(host *sdk.MCPHost) {
+// SetAgent sets the Agent instance for this session.
+func (s *Session) SetAgent(a *agent.Agent, mcpMgr *agent.MCPManager) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.host = host
+	s.agent = a
+	s.mcpManager = mcpMgr
 }
 
-// Host returns the MCPHost instance.
-func (s *Session) Host() *sdk.MCPHost {
+// Agent returns the Agent instance.
+func (s *Session) Agent() *agent.Agent {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.host
+	return s.agent
 }
 
 // Context returns the session's context.
@@ -87,8 +90,11 @@ func (s *Session) Close() error {
 	s.cancel()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.host != nil {
-		return s.host.Close()
+	if s.mcpManager != nil {
+		s.mcpManager.Close()
+	}
+	if s.agent != nil {
+		return s.agent.Close()
 	}
 	return nil
 }
@@ -101,7 +107,7 @@ type PromptCallbacks struct {
 	OnToolApproval func(toolName, toolArgs string) (bool, error)
 }
 
-// Prompt processes a user prompt through MCPHost.
+// Prompt processes a user prompt through the Agent.
 func (s *Session) Prompt(ctx context.Context, text string, callbacks PromptCallbacks) (string, acp.StopReason, error) {
 	s.SetActivePrompt(true)
 	defer s.SetActivePrompt(false)
@@ -119,19 +125,44 @@ func (s *Session) Prompt(ctx context.Context, text string, callbacks PromptCallb
 		}
 	}()
 
-	host := s.Host()
-	if host == nil {
+	a := s.Agent()
+	if a == nil {
 		return "", acp.StopReasonRefusal, nil
 	}
 
-	response, err := host.PromptWithCallbacks(
-		promptCtx,
-		text,
-		callbacks.OnToolCall,
-		callbacks.OnToolResult,
-		callbacks.OnChunk,
-		callbacks.OnToolApproval,
-	)
+	// Convert callbacks
+	agentCallbacks := &agent.AgentCallbacks{}
+	if callbacks.OnChunk != nil {
+		agentCallbacks.OnChunk = callbacks.OnChunk
+	}
+	if callbacks.OnToolCall != nil {
+		agentCallbacks.OnToolCall = func(call agent.ToolCall) {
+			callbacks.OnToolCall(call.Name, string(call.Args))
+		}
+	}
+	if callbacks.OnToolResult != nil {
+		agentCallbacks.OnToolResult = func(call agent.ToolCall, result string, isError bool) {
+			callbacks.OnToolResult(call.Name, string(call.Args), result, isError)
+		}
+	}
+	if callbacks.OnToolApproval != nil {
+		agentCallbacks.OnApproval = func(call agent.ToolCall) (bool, error) {
+			return callbacks.OnToolApproval(call.Name, string(call.Args))
+		}
+	}
+
+	// Log context truncation events
+	agentCallbacks.OnContextTruncated = func(result agent.TruncateResult) {
+		slog.Info("context truncated",
+			"removed", result.Removed,
+			"kept", result.Kept,
+			"tokens_before", result.TokensBefore,
+			"tokens_after", result.TokensAfter,
+			"summary", result.Summary,
+		)
+	}
+
+	response, err := a.Run(promptCtx, text, agentCallbacks)
 
 	if err != nil {
 		if promptCtx.Err() != nil {

@@ -26,6 +26,14 @@ const (
 )
 
 func main() {
+	// Set up debug logging to file
+	logFile, err := os.OpenFile("/tmp/ollama-acp-debug.log", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	if err == nil {
+		slog.SetDefault(slog.New(slog.NewTextHandler(logFile, &slog.HandlerOptions{Level: slog.LevelDebug})))
+		defer logFile.Close()
+		slog.Info("ollama-acp starting")
+	}
+
 	// Parse flags
 	configPath := flag.String("config", config.DefaultConfigPath(), "Configuration file path")
 	model := flag.String("model", "", "Model override (e.g., ollama:llama3.1 or openai:model-name)")
@@ -246,9 +254,14 @@ func (s *Server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 			id := getToolCallID(name, args)
 			delete(toolCallIDs, name+args)
 
-			// Parse MCP result to extract content for display
+			// Parse tool result to extract content for display
 			var content []acp.ToolCallContent
 			var rawOutput json.RawMessage
+
+			// Get the text content - either from MCP format or raw
+			text := result
+
+			// Try to parse as MCP content format first (for backward compatibility)
 			var mcpResult struct {
 				Content []struct {
 					Type string `json:"type"`
@@ -256,54 +269,54 @@ func (s *Server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 				} `json:"content"`
 			}
 			if err := json.Unmarshal([]byte(result), &mcpResult); err == nil && len(mcpResult.Content) > 0 {
-				text := mcpResult.Content[0].Text
+				text = mcpResult.Content[0].Text
+			}
 
-				// Handle bash tool specially - it returns structured JSON
-				if name == "acp-tools__bash" {
-					var bashResult struct {
-						ExitCode int    `json:"exitCode"`
-						Stdout   string `json:"stdout"`
-						Stderr   string `json:"stderr"`
-					}
-					if err := json.Unmarshal([]byte(text), &bashResult); err == nil {
-						// Use structured rawOutput for bash
-						rawOutput, _ = json.Marshal(bashResult)
-						// Display combined output in content
-						displayText := bashResult.Stdout
-						if bashResult.Stderr != "" {
-							if displayText != "" {
-								displayText += "\n"
-							}
-							displayText += bashResult.Stderr
-						}
+			// Handle bash tool specially - it returns structured JSON
+			if name == "acp-tools__bash" {
+				var bashResult struct {
+					ExitCode int    `json:"exitCode"`
+					Stdout   string `json:"stdout"`
+					Stderr   string `json:"stderr"`
+				}
+				if err := json.Unmarshal([]byte(text), &bashResult); err == nil {
+					// Use structured rawOutput for bash
+					rawOutput, _ = json.Marshal(bashResult)
+					// Display combined output in content
+					displayText := bashResult.Stdout
+					if bashResult.Stderr != "" {
 						if displayText != "" {
-							content = append(content, acp.ToolCallContent{
-								Type: "content",
-								Content: &acp.ContentBlock{
-									Type: "text",
-									Text: displayText,
-								},
-							})
+							displayText += "\n"
 						}
+						displayText += bashResult.Stderr
 					}
-				} else {
-					// Default handling for other tools
-					content = append(content, acp.ToolCallContent{
-						Type: "content",
-						Content: &acp.ContentBlock{
-							Type: "text",
-							Text: text,
-						},
-					})
-					rawOutput, _ = json.Marshal(map[string]any{
-						"content": map[string]string{
-							"text": text,
-						},
-					})
+					if displayText != "" {
+						content = append(content, acp.ToolCallContent{
+							Type: "content",
+							Content: &acp.ContentBlock{
+								Type: "text",
+								Text: displayText,
+							},
+						})
+					}
 				}
 			}
+
+			// Default: use text as content if not already set
+			if len(content) == 0 && text != "" {
+				content = append(content, acp.ToolCallContent{
+					Type: "content",
+					Content: &acp.ContentBlock{
+						Type: "text",
+						Text: text,
+					},
+				})
+			}
+
 			if rawOutput == nil {
-				rawOutput = json.RawMessage(result)
+				// Wrap result in MCP-like format so extractMCPText can find it
+				wrapped := map[string]string{"text": text}
+				rawOutput, _ = json.Marshal(wrapped)
 			}
 
 			s.bridge.SendToolCallUpdate(ctx, sess.ID, acp.ToolCallUpdate{

@@ -594,7 +594,7 @@ func (m *Model) handleSessionUpdate(update acp.SessionUpdate) {
 		if update.Status == acp.ToolStatusFailed {
 			tc.Expanded = true
 		}
-		if strings.Contains(strings.ToLower(update.Title), "todowrite") {
+		if strings.Contains(strings.ToLower(update.Title), "todo_") {
 			tc.Expanded = true
 		}
 
@@ -855,7 +855,8 @@ func shortenToolName(title string) string {
 		return "Bash"
 	case strings.Contains(name, "edit"):
 		return "Edit"
-	case strings.Contains(name, "todowrite"):
+	case strings.Contains(name, "todo_start"), strings.Contains(name, "todo_done"),
+		strings.Contains(name, "todo_skip"), strings.Contains(name, "todo_list"):
 		return "Todo"
 	case strings.Contains(name, "write"), strings.Contains(name, "fs_write"):
 		return "Write"
@@ -895,14 +896,15 @@ func getToolSummary(tc *ToolCallState) string {
 		if path := extractJSONField(input, "file_path"); path != "" {
 			return shortPath(path)
 		}
-	case strings.Contains(name, "todowrite"):
+	case strings.Contains(name, "todo_start"), strings.Contains(name, "todo_done"),
+		strings.Contains(name, "todo_skip"), strings.Contains(name, "todo_list"):
 		// Count todos by status from output
 		output := extractMCPText(tc.RawOutput)
 		if output == "" {
 			output = tc.RawOutput
 		}
 		pending := strings.Count(output, "[ ]")
-		inProgress := strings.Count(output, "[*]")
+		inProgress := strings.Count(output, "[>]")
 		completed := strings.Count(output, "[x]")
 		total := pending + inProgress + completed
 		if total > 0 {
@@ -1105,7 +1107,8 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 			}
 		}
 
-	case strings.Contains(name, "todowrite"):
+	case strings.Contains(name, "todo_start"), strings.Contains(name, "todo_done"),
+		strings.Contains(name, "todo_skip"), strings.Contains(name, "todo_list"):
 		// Show todo list with styled status icons
 		if tc.RawOutput != "" {
 			// Extract text from MCP format
@@ -1116,7 +1119,7 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 			lines := strings.Split(content, "\n")
 			for _, line := range lines {
 				line = strings.TrimSpace(line)
-				if line == "" || strings.HasPrefix(line, "Todo list") || strings.HasPrefix(line, "Warning:") {
+				if line == "" {
 					continue
 				}
 				b.WriteString(indent)
@@ -1124,11 +1127,17 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 				case strings.HasPrefix(line, "[ ]"):
 					// Pending - dim
 					b.WriteString(detailStyle.Render(line))
-				case strings.HasPrefix(line, "[*]"):
+				case strings.HasPrefix(line, "[>]"):
 					// In progress - yellow/highlight
 					b.WriteString(m.styles.ToolNameRunning.Render(line))
 				case strings.HasPrefix(line, "[x]"):
 					// Completed - green
+					b.WriteString(m.styles.ToolDiffAdd.Render(line))
+				case strings.HasPrefix(line, "→"):
+					// Prompt - cyan
+					b.WriteString(m.styles.ToolNameRunning.Render(line))
+				case strings.HasPrefix(line, "All tasks"):
+					// All done - green
 					b.WriteString(m.styles.ToolDiffAdd.Render(line))
 				default:
 					b.WriteString(detailStyle.Render(line))

@@ -1,0 +1,262 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+)
+
+// Agent orchestrates the LLM conversation loop.
+type Agent struct {
+	provider       Provider
+	model          string
+	systemPrompt   string
+	tools          []Tool
+	messages       []Message
+	maxTurns       int             // Maximum agent turns (0 = unlimited)
+	numCtx         int             // Context size for Ollama
+	contextManager *ContextManager // Manages token counting and truncation
+	maxToolResult  int             // Max tokens for tool results (0 = no limit)
+}
+
+// Option configures an Agent.
+type Option func(*Agent)
+
+// WithModel sets the model name.
+func WithModel(model string) Option {
+	return func(a *Agent) { a.model = model }
+}
+
+// WithSystemPrompt sets the system prompt.
+func WithSystemPrompt(prompt string) Option {
+	return func(a *Agent) { a.systemPrompt = prompt }
+}
+
+// WithTools sets the available tools.
+func WithTools(tools []Tool) Option {
+	return func(a *Agent) { a.tools = tools }
+}
+
+// WithMaxTurns sets the maximum number of agent turns.
+func WithMaxTurns(n int) Option {
+	return func(a *Agent) { a.maxTurns = n }
+}
+
+// WithNumCtx sets the context size (Ollama-specific).
+func WithNumCtx(n int) Option {
+	return func(a *Agent) {
+		a.numCtx = n
+		a.contextManager = NewContextManager(n)
+	}
+}
+
+// WithMaxToolResultTokens sets the maximum tokens for tool results.
+func WithMaxToolResultTokens(n int) Option {
+	return func(a *Agent) { a.maxToolResult = n }
+}
+
+// New creates a new Agent.
+func New(provider Provider, opts ...Option) *Agent {
+	a := &Agent{
+		provider:      provider,
+		maxTurns:      50,   // Default limit
+		maxToolResult: 4096, // Default max tool result size
+	}
+	for _, opt := range opts {
+		opt(a)
+	}
+	return a
+}
+
+// Run processes a user prompt through the agent loop.
+// Returns the final response and any error.
+func (a *Agent) Run(ctx context.Context, prompt string, callbacks *AgentCallbacks) (string, error) {
+	return a.RunStreaming(ctx, prompt, callbacks)
+}
+
+// RunStreaming processes a user prompt with streaming support.
+func (a *Agent) RunStreaming(ctx context.Context, prompt string, callbacks *AgentCallbacks) (string, error) {
+	// Add system prompt if not already present
+	if a.systemPrompt != "" && (len(a.messages) == 0 || a.messages[0].Role != RoleSystem) {
+		a.messages = append([]Message{{Role: RoleSystem, Content: a.systemPrompt}}, a.messages...)
+	}
+
+	// Add user message
+	a.messages = append(a.messages, Message{Role: RoleUser, Content: prompt})
+
+	var finalContent string
+	turns := 0
+
+	for {
+		if a.maxTurns > 0 && turns >= a.maxTurns {
+			return finalContent, fmt.Errorf("max turns (%d) exceeded", a.maxTurns)
+		}
+		turns++
+
+		// Apply context management if configured
+		messagesToSend := a.messages
+		if a.contextManager != nil {
+			truncated, result := a.contextManager.TruncateMessages(a.messages, a.tools)
+			if result.WasTruncated {
+				messagesToSend = truncated
+				// Notify via callback
+				if callbacks != nil && callbacks.OnContextTruncated != nil {
+					callbacks.OnContextTruncated(result)
+				}
+			}
+		}
+
+		req := &ChatRequest{
+			Model:    a.model,
+			Messages: messagesToSend,
+			Tools:    a.tools,
+		}
+		if a.numCtx > 0 {
+			req.NumCtx = &a.numCtx
+		}
+
+		var resp *ChatResponse
+		var err error
+
+		if callbacks != nil && callbacks.OnChunk != nil {
+			resp, err = a.provider.ChatStream(ctx, req, func(chunk StreamChunk) {
+				if chunk.Content != "" {
+					callbacks.OnChunk(chunk.Content)
+				}
+			})
+		} else {
+			resp, err = a.provider.Chat(ctx, req)
+		}
+
+		if err != nil {
+			slog.Error("agent chat error", "error", err)
+			return finalContent, fmt.Errorf("chat: %w", err)
+		}
+
+		slog.Debug("agent got response", "content_len", len(resp.Content), "tool_calls", len(resp.ToolCalls))
+
+		// Build assistant message
+		assistantMsg := Message{
+			Role:      RoleAssistant,
+			Content:   resp.Content,
+			ToolCalls: resp.ToolCalls,
+		}
+		a.messages = append(a.messages, assistantMsg)
+
+		// If no tool calls, we're done
+		if len(resp.ToolCalls) == 0 {
+			finalContent = resp.Content
+			break
+		}
+
+		// Execute tool calls
+		for _, call := range resp.ToolCalls {
+			// Check approval first (sends "pending" status)
+			if callbacks != nil && callbacks.OnApproval != nil {
+				approved, err := callbacks.OnApproval(call)
+				if err != nil {
+					return finalContent, fmt.Errorf("approval: %w", err)
+				}
+				if !approved {
+					// Add denial result
+					a.messages = append(a.messages, Message{
+						Role:       RoleTool,
+						ToolCallID: call.ID,
+						Name:       call.Name,
+						Content:    "Tool call was denied by user",
+					})
+					if callbacks.OnToolResult != nil {
+						callbacks.OnToolResult(call, "Tool call was denied by user", true)
+					}
+					continue
+				}
+			}
+
+			// Tool approved - notify it's starting (sends "in_progress" status)
+			if callbacks != nil && callbacks.OnToolCall != nil {
+				callbacks.OnToolCall(call)
+			}
+
+			slog.Debug("agent executing tool", "name", call.Name, "id", call.ID)
+
+			// Execute the tool
+			result, isError := a.executeTool(ctx, call)
+
+			slog.Debug("agent tool result", "name", call.Name, "is_error", isError, "result_len", len(result))
+
+			// Compress tool result if too large
+			storedResult := result
+			if a.contextManager != nil && a.maxToolResult > 0 {
+				storedResult = a.contextManager.CompressToolResultWithName(call.Name, result, a.maxToolResult)
+			}
+
+			if callbacks != nil && callbacks.OnToolResult != nil {
+				callbacks.OnToolResult(call, result, isError) // Send full result to callback
+			}
+
+			// Add tool result message (possibly compressed)
+			a.messages = append(a.messages, Message{
+				Role:       RoleTool,
+				ToolCallID: call.ID,
+				Name:       call.Name,
+				Content:    storedResult,
+			})
+		}
+
+		// Continue loop to get model's response to tool results
+	}
+
+	return finalContent, nil
+}
+
+// executeTool runs a tool and returns the result.
+func (a *Agent) executeTool(ctx context.Context, call ToolCall) (result string, isError bool) {
+	// Find the tool
+	var tool *Tool
+	for i := range a.tools {
+		if a.tools[i].Name == call.Name {
+			tool = &a.tools[i]
+			break
+		}
+	}
+
+	if tool == nil {
+		return fmt.Sprintf("Tool not found: %s", call.Name), true
+	}
+
+	if tool.Handler == nil {
+		return fmt.Sprintf("Tool has no handler: %s", call.Name), true
+	}
+
+	// Parse arguments
+	var args map[string]any
+	if len(call.Args) > 0 {
+		if err := json.Unmarshal(call.Args, &args); err != nil {
+			return fmt.Sprintf("Invalid arguments: %v", err), true
+		}
+	}
+
+	// Execute
+	res, err := tool.Handler(ctx, args)
+	if err != nil {
+		return fmt.Sprintf("Error: %v", err), true
+	}
+
+	return res, false
+}
+
+// Messages returns the current message history.
+func (a *Agent) Messages() []Message {
+	return a.messages
+}
+
+// ClearMessages clears the message history.
+func (a *Agent) ClearMessages() {
+	a.messages = nil
+}
+
+// Close cleans up agent resources.
+func (a *Agent) Close() error {
+	return nil
+}

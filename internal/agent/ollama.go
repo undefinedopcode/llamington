@@ -1,0 +1,329 @@
+package agent
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+)
+
+// OllamaProvider implements Provider for Ollama's native API.
+type OllamaProvider struct {
+	baseURL string
+	client  *http.Client
+}
+
+// NewOllamaProvider creates a new Ollama provider.
+func NewOllamaProvider(baseURL string) *OllamaProvider {
+	if baseURL == "" {
+		baseURL = "http://localhost:11434"
+	}
+	// Remove trailing /v1 if present (common mistake)
+	baseURL = strings.TrimSuffix(baseURL, "/v1")
+	baseURL = strings.TrimSuffix(baseURL, "/")
+
+	return &OllamaProvider{
+		baseURL: baseURL,
+		client:  &http.Client{},
+	}
+}
+
+// ollamaRequest is the request format for Ollama's /api/chat endpoint.
+type ollamaRequest struct {
+	Model    string          `json:"model"`
+	Messages []ollamaMessage `json:"messages"`
+	Tools    []ollamaTool    `json:"tools,omitempty"`
+	Stream   bool            `json:"stream"`
+	Options  *ollamaOptions  `json:"options,omitempty"`
+}
+
+type ollamaOptions struct {
+	NumCtx      int      `json:"num_ctx,omitempty"`
+	Temperature *float64 `json:"temperature,omitempty"`
+}
+
+type ollamaMessage struct {
+	Role       string           `json:"role"`
+	Content    string           `json:"content"`
+	ToolCalls  []ollamaToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string           `json:"tool_call_id,omitempty"`
+}
+
+type ollamaToolCall struct {
+	ID       string             `json:"id,omitempty"`
+	Type     string             `json:"type"`
+	Function ollamaFunctionCall `json:"function"`
+}
+
+type ollamaFunctionCall struct {
+	Name      string         `json:"name"`
+	Arguments map[string]any `json:"arguments"`
+}
+
+type ollamaTool struct {
+	Type     string         `json:"type"`
+	Function ollamaFunction `json:"function"`
+}
+
+type ollamaFunction struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Parameters  json.RawMessage `json:"parameters"`
+}
+
+// ollamaResponse is the response format from Ollama's /api/chat endpoint.
+type ollamaResponse struct {
+	Model     string        `json:"model"`
+	CreatedAt string        `json:"created_at"`
+	Message   ollamaMessage `json:"message"`
+	Done      bool          `json:"done"`
+	DoneReason string       `json:"done_reason,omitempty"`
+
+	// Token counts (only in final response)
+	PromptEvalCount int `json:"prompt_eval_count,omitempty"`
+	EvalCount       int `json:"eval_count,omitempty"`
+}
+
+// Chat implements Provider.Chat for Ollama.
+func (p *OllamaProvider) Chat(ctx context.Context, req *ChatRequest) (*ChatResponse, error) {
+	ollamaReq := p.buildRequest(req, false)
+
+	body, err := json.Marshal(ollamaReq)
+	if err != nil {
+		return nil, fmt.Errorf("marshal request: %w", err)
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, "POST", p.baseURL+"/api/chat", bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("create request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	resp, err := p.client.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("do request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		bodyBytes, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("ollama error (%d): %s", resp.StatusCode, string(bodyBytes))
+	}
+
+	var ollamaResp ollamaResponse
+	if err := json.NewDecoder(resp.Body).Decode(&ollamaResp); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+
+	return p.parseResponse(&ollamaResp), nil
+}
+
+// ChatStream implements Provider.ChatStream for Ollama.
+func (p *OllamaProvider) ChatStream(ctx context.Context, req *ChatRequest, cb StreamCallback) (*ChatResponse, error) {
+	ollamaReq := p.buildRequest(req, true)
+
+	body, err := json.Marshal(ollamaReq)
+	if err != nil {
+		return nil, fmt.Errorf("marshal request: %w", err)
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, "POST", p.baseURL+"/api/chat", bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("create request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	resp, err := p.client.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("do request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		bodyBytes, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("ollama error (%d): %s", resp.StatusCode, string(bodyBytes))
+	}
+
+	slog.Debug("ollama stream started")
+
+	var finalResp *ollamaResponse
+	var fullContent strings.Builder
+	var allToolCalls []ToolCall
+
+	scanner := bufio.NewScanner(resp.Body)
+	// Increase buffer size for large responses
+	scanner.Buffer(make([]byte, 1024*1024), 10*1024*1024)
+
+	for scanner.Scan() {
+		line := scanner.Text()
+		if line == "" {
+			continue
+		}
+
+		var chunk ollamaResponse
+		if err := json.Unmarshal([]byte(line), &chunk); err != nil {
+			continue // Skip malformed lines
+		}
+
+		// Accumulate content
+		if chunk.Message.Content != "" {
+			fullContent.WriteString(chunk.Message.Content)
+			if cb != nil {
+				cb(StreamChunk{Content: chunk.Message.Content})
+			}
+		}
+
+		// Accumulate tool calls
+		for _, tc := range chunk.Message.ToolCalls {
+			toolCall := p.convertToolCall(tc)
+			allToolCalls = append(allToolCalls, toolCall)
+		}
+
+		if chunk.Done {
+			finalResp = &chunk
+			slog.Debug("ollama stream done", "reason", chunk.DoneReason, "tool_calls", len(chunk.Message.ToolCalls))
+			if cb != nil {
+				cb(StreamChunk{Done: true})
+			}
+		}
+	}
+
+	if err := scanner.Err(); err != nil {
+		slog.Error("ollama stream error", "error", err)
+		return nil, fmt.Errorf("read stream: %w", err)
+	}
+
+	slog.Debug("ollama stream finished", "content_len", fullContent.Len(), "tool_calls", len(allToolCalls))
+
+	// Build final response
+	result := &ChatResponse{
+		Content:      fullContent.String(),
+		ToolCalls:    allToolCalls,
+		FinishReason: "stop",
+	}
+
+	if finalResp != nil {
+		if finalResp.DoneReason != "" {
+			result.FinishReason = finalResp.DoneReason
+		}
+		result.Usage = &Usage{
+			PromptTokens:     finalResp.PromptEvalCount,
+			CompletionTokens: finalResp.EvalCount,
+			TotalTokens:      finalResp.PromptEvalCount + finalResp.EvalCount,
+		}
+	}
+
+	return result, nil
+}
+
+func (p *OllamaProvider) buildRequest(req *ChatRequest, stream bool) *ollamaRequest {
+	// Strip "ollama:" prefix if present (mcphost naming convention)
+	model := req.Model
+	model = strings.TrimPrefix(model, "ollama:")
+
+	slog.Debug("building ollama request", "model", model, "messages", len(req.Messages), "tools", len(req.Tools))
+
+	ollamaReq := &ollamaRequest{
+		Model:  model,
+		Stream: stream,
+	}
+
+	// Convert messages
+	for _, msg := range req.Messages {
+		ollamaMsg := ollamaMessage{
+			Role:       string(msg.Role),
+			Content:    msg.Content,
+			ToolCallID: msg.ToolCallID,
+		}
+
+		// Convert tool calls
+		for _, tc := range msg.ToolCalls {
+			var args map[string]any
+			if len(tc.Args) > 0 {
+				json.Unmarshal(tc.Args, &args)
+			}
+			ollamaMsg.ToolCalls = append(ollamaMsg.ToolCalls, ollamaToolCall{
+				ID:   tc.ID,
+				Type: "function",
+				Function: ollamaFunctionCall{
+					Name:      tc.Name,
+					Arguments: args,
+				},
+			})
+		}
+
+		ollamaReq.Messages = append(ollamaReq.Messages, ollamaMsg)
+	}
+
+	// Convert tools
+	for _, tool := range req.Tools {
+		slog.Debug("adding tool to request", "name", tool.Name)
+		ollamaReq.Tools = append(ollamaReq.Tools, ollamaTool{
+			Type: "function",
+			Function: ollamaFunction{
+				Name:        tool.Name,
+				Description: tool.Description,
+				Parameters:  tool.Parameters,
+			},
+		})
+	}
+
+	// Set options
+	if req.NumCtx != nil || req.Temperature != nil {
+		ollamaReq.Options = &ollamaOptions{}
+		if req.NumCtx != nil {
+			ollamaReq.Options.NumCtx = *req.NumCtx
+		}
+		if req.Temperature != nil {
+			ollamaReq.Options.Temperature = req.Temperature
+		}
+	}
+
+	return ollamaReq
+}
+
+func (p *OllamaProvider) parseResponse(resp *ollamaResponse) *ChatResponse {
+	result := &ChatResponse{
+		Content:      resp.Message.Content,
+		FinishReason: "stop",
+	}
+
+	if resp.DoneReason != "" {
+		result.FinishReason = resp.DoneReason
+	}
+
+	// Convert tool calls
+	for _, tc := range resp.Message.ToolCalls {
+		result.ToolCalls = append(result.ToolCalls, p.convertToolCall(tc))
+	}
+
+	// Set usage
+	if resp.PromptEvalCount > 0 || resp.EvalCount > 0 {
+		result.Usage = &Usage{
+			PromptTokens:     resp.PromptEvalCount,
+			CompletionTokens: resp.EvalCount,
+			TotalTokens:      resp.PromptEvalCount + resp.EvalCount,
+		}
+	}
+
+	return result
+}
+
+func (p *OllamaProvider) convertToolCall(tc ollamaToolCall) ToolCall {
+	args, _ := json.Marshal(tc.Function.Arguments)
+	id := tc.ID
+	if id == "" {
+		// Generate an ID if not provided
+		id = fmt.Sprintf("call_%s", tc.Function.Name)
+	}
+	return ToolCall{
+		ID:   id,
+		Name: tc.Function.Name,
+		Args: args,
+	}
+}

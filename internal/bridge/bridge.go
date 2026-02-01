@@ -2,19 +2,18 @@ package bridge
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"os"
+	"log/slog"
 	"path/filepath"
+	"strings"
 
 	"github.com/aprilzxd/ollama-acp/internal/acp"
+	"github.com/aprilzxd/ollama-acp/internal/agent"
 	"github.com/aprilzxd/ollama-acp/internal/session"
 	"github.com/aprilzxd/ollama-acp/internal/transport"
-	"github.com/mark3labs/mcphost/sdk"
-	"github.com/spf13/viper"
 )
 
-// Bridge connects ACP client capabilities to MCPHost.
+// Bridge connects ACP client capabilities to the Agent.
 type Bridge struct {
 	handler     *transport.Handler
 	permManager *PermissionManager
@@ -49,12 +48,28 @@ const systemPromptTemplate = `You are a coding assistant. Current directory: %s
 - read: View file contents
 - edit: Modify existing file (requires reading first)
 - write: Create new file
+- todo_start: Start task list for multi-step work (3+ steps)
+- todo_done: Mark current task complete, move to next
+- todo_skip: Skip current task
+- todo_list: Show task progress
 
 ## Workflow
-1. Use bash for git/build/test commands
-2. Use glob/grep to find files
-3. Use read before edit
-4. Use edit for changes, write for new files
+1. For multi-step tasks: use todo_start first
+2. IMPORTANT: After finishing each task, IMMEDIATELY call todo_done
+3. Use bash for git/build/test commands
+4. Use glob/grep to find files
+5. Use read before edit
+6. Use edit for changes, write for new files
+
+## Todo Loop (IMPORTANT)
+When you have a todo list:
+- Work AUTONOMOUSLY - do NOT ask permission for each task
+- For EACH task: do the work, then call todo_done, then continue immediately
+- Keep going until all tasks are done
+
+WRONG: todo_start → todo_done → todo_done (skipping work)
+WRONG: "Do you want me to proceed?" (asking permission)
+RIGHT: todo_start → [do work] → todo_done → [do work] → todo_done → done!
 
 Be concise.`
 
@@ -74,94 +89,35 @@ var supportedTransports = map[string]bool{
 	"local":      true, // alias for stdio
 }
 
-// SetupSession creates an MCPHost instance for a session.
+// SetupSession creates an Agent instance for a session.
 func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session) error {
-	// Create client MCP server for this session
-	clientServer := NewClientMCPServer(
-		b.handler,
-		sess.ID,
-		sess.ClientCaps,
-		b.permManager,
-	)
+	// Create MCP manager and connect to servers
+	mcpMgr := agent.NewMCPManager()
 
-	// Create a temporary config file with supported MCP servers
-	configFile, err := b.createSessionConfig(sess)
-	if err != nil {
-		return fmt.Errorf("create session config: %w", err)
+	slog.Debug("setting up session", "hasClientCaps", sess.ClientCaps != nil)
+	if sess.ClientCaps != nil {
+		slog.Debug("client caps", "terminal", sess.ClientCaps.Terminal)
 	}
-
-	// Set provider URL if configured (works for all providers including Ollama)
-	if b.providerURL != "" {
-		viper.Set("provider-url", b.providerURL)
-		// Local servers don't need an API key, but MCPHost may require one - use dummy if not set
-		if viper.GetString("provider-api-key") == "" {
-			viper.Set("provider-api-key", "not-needed")
-		}
-	}
-
-	opts := &sdk.Options{
-		Model:        b.model,
-		ConfigFile:   configFile,
-		Streaming:    true,
-		SystemPrompt: buildSystemPrompt(sess.CWD),
-	}
-
-	host, err := sdk.New(ctx, opts)
-	if err != nil {
-		// Clean up config file on error
-		os.Remove(configFile)
-		return fmt.Errorf("create MCPHost: %w", err)
-	}
-
-	sess.SetHost(host)
-
-	// Store client server reference for tool calls
-	// Note: We need to intercept tool calls from MCPHost and route
-	// client capability tools through our ClientMCPServer.
-	// This will be handled in the prompt flow.
-	_ = clientServer
-
-	return nil
-}
-
-// getToolsBinaryPath returns the path to the ollama-acp-tools companion binary.
-// It looks for it in the same directory as the main binary.
-func getToolsBinaryPath() string {
-	exe, err := os.Executable()
-	if err != nil {
-		return "ollama-acp-tools" // fallback to PATH
-	}
-	dir := filepath.Dir(exe)
-	toolsPath := filepath.Join(dir, "ollama-acp-tools")
-	if _, err := os.Stat(toolsPath); err == nil {
-		return toolsPath
-	}
-	return "ollama-acp-tools" // fallback to PATH
-}
-
-// createSessionConfig creates a temporary MCPHost config file for the session,
-// filtering out MCP servers with unsupported transport types.
-func (b *Bridge) createSessionConfig(sess *session.Session) (string, error) {
-	// Build config with only supported servers
-	servers := make(map[string]any)
 
 	// Add our companion tools server if client has terminal capability
 	if sess.ClientCaps != nil && sess.ClientCaps.Terminal {
-		toolsPath := getToolsBinaryPath()
-		serverConfig := map[string]any{
-			"transport": "stdio",
-			"command":   toolsPath,
-		}
-		// Pass session CWD so tools know the working directory
+		toolsPath := agent.GetToolsBinaryPath()
+		env := map[string]string{}
 		if sess.CWD != "" {
-			serverConfig["env"] = map[string]string{
-				"ACP_SESSION_CWD": sess.CWD,
-			}
+			env["ACP_SESSION_CWD"] = sess.CWD
 		}
-		servers["acp-tools"] = serverConfig
+		if err := mcpMgr.Connect(ctx, agent.MCPServerConfig{
+			Name:    "acp-tools",
+			Command: toolsPath,
+			Env:     env,
+		}); err != nil {
+			mcpMgr.Close()
+			return fmt.Errorf("connect acp-tools: %w", err)
+		}
 	}
+
+	// Connect to additional MCP servers from session config
 	for _, srv := range sess.MCPServers {
-		// Determine transport type
 		transport := srv.Type
 		if transport == "" && len(srv.Command) > 0 {
 			transport = "stdio"
@@ -169,7 +125,6 @@ func (b *Bridge) createSessionConfig(sess *session.Session) (string, error) {
 			transport = "sse"
 		}
 
-		// Skip unsupported transports
 		if !supportedTransports[transport] {
 			continue
 		}
@@ -179,51 +134,83 @@ func (b *Bridge) createSessionConfig(sess *session.Session) (string, error) {
 			name = "server"
 		}
 
-		// Convert to MCPHost config format
-		serverConfig := map[string]any{}
-		if transport != "" {
-			serverConfig["transport"] = transport
+		config := agent.MCPServerConfig{
+			Name:      name,
+			Transport: transport,
+			Env:       srv.Env,
+			URL:       srv.URL,
 		}
-		if len(srv.Command) > 0 {
-			cmd := srv.FullCommand()
-			if len(cmd) > 0 {
-				serverConfig["command"] = cmd[0]
-				if len(cmd) > 1 {
-					serverConfig["args"] = cmd[1:]
-				}
+
+		cmd := srv.FullCommand()
+		if len(cmd) > 0 {
+			config.Command = cmd[0]
+			if len(cmd) > 1 {
+				config.Args = cmd[1:]
 			}
 		}
-		if srv.URL != "" {
-			serverConfig["url"] = srv.URL
+
+		if err := mcpMgr.Connect(ctx, config); err != nil {
+			// Log but continue with other servers
+			continue
 		}
-		if len(srv.Env) > 0 {
-			serverConfig["env"] = srv.Env
+	}
+
+	// Create provider based on URL
+	var provider agent.Provider
+	providerURL := b.providerURL
+	if providerURL == "" {
+		providerURL = "http://localhost:11434"
+	}
+
+	// Detect provider type from URL
+	if strings.Contains(providerURL, "openai.com") ||
+		strings.Contains(providerURL, "/v1") {
+		provider = agent.NewOpenAIProvider(providerURL, "")
+	} else {
+		provider = agent.NewOllamaProvider(providerURL)
+	}
+
+	// Wrap tools with permission checking
+	mcpTools := mcpMgr.Tools()
+	slog.Debug("discovered MCP tools", "count", len(mcpTools))
+	for _, t := range mcpTools {
+		slog.Debug("MCP tool", "name", t.Name)
+	}
+	tools := b.wrapToolsWithPermissions(sess.ID, mcpTools)
+
+	// Create agent
+	a := agent.New(
+		provider,
+		agent.WithModel(b.model),
+		agent.WithSystemPrompt(buildSystemPrompt(sess.CWD)),
+		agent.WithTools(tools),
+		agent.WithNumCtx(32768), // Set reasonable context size
+	)
+
+	sess.SetAgent(a, mcpMgr)
+	return nil
+}
+
+// wrapToolsWithPermissions wraps tool handlers with permission checks.
+func (b *Bridge) wrapToolsWithPermissions(sessionID string, tools []agent.Tool) []agent.Tool {
+	wrapped := make([]agent.Tool, len(tools))
+	for i, tool := range tools {
+		originalHandler := tool.Handler
+		toolName := tool.Name
+
+		wrapped[i] = agent.Tool{
+			Name:        tool.Name,
+			Description: tool.Description,
+			Parameters:  tool.Parameters,
+			Handler: func(ctx context.Context, args map[string]any) (string, error) {
+				// The OnApproval callback in agent handles permission checking
+				// This handler is only called if approved
+				return originalHandler(ctx, args)
+			},
 		}
-
-		servers[name] = serverConfig
+		_ = toolName // Used in closure
 	}
-
-	config := map[string]any{
-		"mcpServers": servers,
-	}
-
-	// Write to temp file
-	configDir := filepath.Join(os.TempDir(), "ollama-acp")
-	if err := os.MkdirAll(configDir, 0700); err != nil {
-		return "", fmt.Errorf("create config dir: %w", err)
-	}
-
-	configFile := filepath.Join(configDir, fmt.Sprintf("session-%s.json", sess.ID))
-	data, err := json.MarshalIndent(config, "", "  ")
-	if err != nil {
-		return "", fmt.Errorf("marshal config: %w", err)
-	}
-
-	if err := os.WriteFile(configFile, data, 0600); err != nil {
-		return "", fmt.Errorf("write config: %w", err)
-	}
-
-	return configFile, nil
+	return wrapped
 }
 
 // CleanupSession removes session resources from the bridge.
@@ -247,6 +234,7 @@ func (b *Bridge) SendToolCallUpdate(ctx context.Context, sessionID string, toolU
 	if toolUpdate.Status == acp.ToolStatusPending {
 		updateType = acp.UpdateTypeToolCall
 	}
+	slog.Debug("sending tool call update", "tool", toolUpdate.Title, "status", toolUpdate.Status, "updateType", updateType)
 
 	update := acp.SessionUpdate{
 		SessionUpdate: updateType,
@@ -275,7 +263,6 @@ func (b *Bridge) SendMessageChunk(ctx context.Context, sessionID string, chunk s
 }
 
 // ApproveToolCall checks if a tool call should be allowed, requesting permission if needed.
-// This is called by MCPHost before executing any tool.
 func (b *Bridge) ApproveToolCall(ctx context.Context, sessionID, toolCallID, toolName, toolArgs string) (bool, error) {
 	toolCall := acp.ToolCallInfo{
 		ToolCallID: toolCallID,
@@ -308,6 +295,10 @@ func GetToolKindFromName(name string) acp.ToolKind {
 	if name == "acp-tools__write" {
 		return acp.ToolKindEdit
 	}
+	// Todo tools - internal state, auto-allow
+	if strings.HasPrefix(name, "acp-tools__todo_") {
+		return acp.ToolKindRead
+	}
 	// Kate tools - read operations
 	if name == "kate__katecode_read" || name == "kate__katecode_documents" || name == "kate__kate_test" {
 		return acp.ToolKindRead
@@ -318,4 +309,16 @@ func GetToolKindFromName(name string) acp.ToolKind {
 	}
 	// Default to execute for unknown tools (requires permission)
 	return acp.ToolKindExecute
+}
+
+// getToolsBinaryPath returns the path to the ollama-acp-tools companion binary.
+// Deprecated: Use agent.GetToolsBinaryPath() instead.
+func getToolsBinaryPath() string {
+	return agent.GetToolsBinaryPath()
+}
+
+// createSessionConfig is no longer needed - MCP servers are connected directly.
+// Deprecated: This function is kept for reference only.
+func (b *Bridge) createSessionConfig(sess *session.Session) (string, error) {
+	return filepath.Join("/tmp", "deprecated"), nil
 }

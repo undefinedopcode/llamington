@@ -24,13 +24,15 @@ const defaultTimeout = 120 * time.Second
 
 // Todo represents a task in the todo list.
 type Todo struct {
-	Content    string `json:"content"`
-	ActiveForm string `json:"activeForm"`
-	Status     string `json:"status"`
+	Content string
+	Done    bool
 }
 
-// currentTodos stores the current todo list in memory.
-var currentTodos []Todo
+// todoState stores the current todo list state.
+var (
+	todoTasks   []Todo
+	todoIndex   int // index of current in-progress task (-1 if none)
+)
 
 func main() {
 	s := server.NewMCPServer(
@@ -46,7 +48,10 @@ func main() {
 	s.AddTool(readTool(), handleRead)
 	s.AddTool(editTool(), handleEdit)
 	s.AddTool(writeTool(), handleWrite)
-	s.AddTool(todowriteTool(), handleTodowrite)
+	s.AddTool(todoStartTool(), handleTodoStart)
+	s.AddTool(todoDoneTool(), handleTodoDone)
+	s.AddTool(todoSkipTool(), handleTodoSkip)
+	s.AddTool(todoListTool(), handleTodoList)
 
 	// Run stdio server
 	if err := server.ServeStdio(s); err != nil {
@@ -58,21 +63,21 @@ func main() {
 func bashTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "bash",
-		Description: "Execute a shell command and return its output. The command runs in a bash shell.",
+		Description: "Run shell command.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
 				"command": map[string]any{
 					"type":        "string",
-					"description": "The shell command to execute",
+					"description": "Shell command",
 				},
 				"cwd": map[string]any{
 					"type":        "string",
-					"description": "Working directory for the command (optional)",
+					"description": "Working directory",
 				},
 				"timeout_ms": map[string]any{
 					"type":        "integer",
-					"description": "Timeout in milliseconds (optional, default 120000)",
+					"description": "Timeout in ms (default 120000)",
 				},
 			},
 			Required: []string{"command"},
@@ -140,23 +145,23 @@ func handleBash(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		"stderr":   stderr.String(),
 	}
 	resultJSON, _ := json.Marshal(result)
-	return textResult(string(resultJSON)), nil
+	return textResultWithTodoReminder(string(resultJSON)), nil
 }
 
 func globTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "glob",
-		Description: "Fast file pattern matching. Use ** for recursive search (e.g., **/foo.txt finds foo.txt anywhere). Returns file paths sorted by modification time (newest first).",
+		Description: "Find files by pattern (** for recursive).",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
 				"pattern": map[string]any{
 					"type":        "string",
-					"description": "Glob pattern. Use **/ prefix for recursive search (e.g., **/*.js, **/config.yaml, src/**/*.ts)",
+					"description": "Glob pattern (e.g., **/*.go)",
 				},
 				"path": map[string]any{
 					"type":        "string",
-					"description": "Directory to search in (defaults to current working directory)",
+					"description": "Directory to search",
 				},
 			},
 			Required: []string{"pattern"},
@@ -252,32 +257,32 @@ func handleGlob(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		result.WriteString("\n")
 	}
 
-	return textResult(strings.TrimSuffix(result.String(), "\n")), nil
+	return textResultWithTodoReminder(strings.TrimSuffix(result.String(), "\n")), nil
 }
 
 func grepTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "grep",
-		Description: "Search file contents with regex. Respects .gitignore. Returns results as path:line_num:content by default. Use output_mode to change format.",
+		Description: "Search file contents with regex.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
 				"pattern": map[string]any{
 					"type":        "string",
-					"description": "Regex pattern to search for",
+					"description": "Regex pattern",
 				},
 				"path": map[string]any{
 					"type":        "string",
-					"description": "Directory to search (defaults to project root)",
+					"description": "Directory to search",
 				},
 				"output_mode": map[string]any{
 					"type":        "string",
 					"enum":        []string{"content", "files_with_matches", "count"},
-					"description": "Output format. 'content' (default): shows path:line_num:matching_line. 'files_with_matches': shows only file paths. 'count': shows path:match_count.",
+					"description": "Output: content|files_with_matches|count",
 				},
 				"glob": map[string]any{
 					"type":        "string",
-					"description": "Filter files by glob pattern (e.g., *.go, **/*.ts)",
+					"description": "Filter by glob (e.g., *.go)",
 				},
 			},
 			Required: []string{"pattern"},
@@ -437,7 +442,7 @@ func handleGrep(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		}
 	}
 
-	return textResult(strings.TrimSuffix(output.String(), "\n")), nil
+	return textResultWithTodoReminder(strings.TrimSuffix(output.String(), "\n")), nil
 }
 
 // searchFile searches a file for matches of the given regex.
@@ -474,21 +479,21 @@ const (
 func readTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "read",
-		Description: "Read file contents with line numbers (cat -n format). Use offset and limit for large files.",
+		Description: "Read file contents.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
 				"file_path": map[string]any{
 					"type":        "string",
-					"description": "Absolute path to the file to read",
+					"description": "File path",
 				},
 				"offset": map[string]any{
 					"type":        "integer",
-					"description": "Line number to start reading from (1-based, default: 1)",
+					"description": "Start line (default: 1)",
 				},
 				"limit": map[string]any{
 					"type":        "integer",
-					"description": "Number of lines to read (default: 2000)",
+					"description": "Max lines (default: 2000)",
 				},
 			},
 			Required: []string{"file_path"},
@@ -583,31 +588,31 @@ func handleRead(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		return textResult("(empty file)"), nil
 	}
 
-	return textResult(strings.TrimSuffix(output.String(), "\n")), nil
+	return textResultWithTodoReminder(strings.TrimSuffix(output.String(), "\n")), nil
 }
 
 func editTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "edit",
-		Description: "Perform exact string replacement in a file. The old_string must be unique unless replace_all is true. Always read the file first with the read tool.",
+		Description: "Replace text in file. Read first.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
 				"file_path": map[string]any{
 					"type":        "string",
-					"description": "Absolute path to the file to edit",
+					"description": "File path",
 				},
 				"old_string": map[string]any{
 					"type":        "string",
-					"description": "Exact text to replace (must exist in file)",
+					"description": "Text to replace",
 				},
 				"new_string": map[string]any{
 					"type":        "string",
-					"description": "Replacement text (must differ from old_string)",
+					"description": "Replacement text",
 				},
 				"replace_all": map[string]any{
 					"type":        "boolean",
-					"description": "Replace all occurrences (default: false)",
+					"description": "Replace all (default: false)",
 				},
 			},
 			Required: []string{"file_path", "old_string", "new_string"},
@@ -684,25 +689,25 @@ func handleEdit(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 	}
 
 	if replaceAll && count > 1 {
-		return textResult(fmt.Sprintf("Replaced %d occurrences", count)), nil
+		return textResultWithTodoReminder(fmt.Sprintf("Replaced %d occurrences", count)), nil
 	}
-	return textResult("Edit applied successfully"), nil
+	return textResultWithTodoReminder("Edit applied successfully"), nil
 }
 
 func writeTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "write",
-		Description: "Write content to a file, creating it if needed or overwriting if it exists. For existing files, prefer using the edit tool instead. Always read existing files first before overwriting.",
+		Description: "Create or overwrite file.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
 				"file_path": map[string]any{
 					"type":        "string",
-					"description": "Absolute path to the file to write",
+					"description": "File path",
 				},
 				"content": map[string]any{
 					"type":        "string",
-					"description": "Complete file content to write",
+					"description": "File content",
 				},
 			},
 			Required: []string{"file_path", "content"},
@@ -753,156 +758,175 @@ func handleWrite(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRes
 	}
 
 	if isNew {
-		return textResult(fmt.Sprintf("Created %s", filePath)), nil
+		return textResultWithTodoReminder(fmt.Sprintf("Created %s", filePath)), nil
 	}
-	return textResult(fmt.Sprintf("Wrote %s", filePath)), nil
+	return textResultWithTodoReminder(fmt.Sprintf("Wrote %s", filePath)), nil
 }
 
-func todowriteTool() mcp.Tool {
+// --- Todo Tools (simplified for small models) ---
+
+func todoStartTool() mcp.Tool {
 	return mcp.Tool{
-		Name: "todowrite",
-		Description: `Create or update a structured task list.
-
-WHEN TO USE:
-- Complex tasks with 3+ steps
-- User provides multiple tasks or a numbered list
-- User explicitly asks for a todo list
-- Starting a task: set it to "in_progress" BEFORE beginning work
-- Finishing a task: set it to "completed" IMMEDIATELY after
-
-RULES:
-- Each task status MUST be "pending", "in_progress", or "completed"
-- Unless ALL tasks are "completed", exactly ONE must be "in_progress"
-- Only mark "completed" when FULLY done (tests pass, no errors)
-- Keep "in_progress" if blocked, failing, or incomplete
-- Delete irrelevant tasks (don't keep stale items)
-
-DO NOT USE for single trivial tasks.`,
+		Name: "todo_start",
+		Description: `Start task list: {"tasks": ["task1", "task2"]}`,
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
-				"todos": map[string]any{
+				"tasks": map[string]any{
 					"type":        "array",
-					"description": "Complete list of todos (replaces existing list)",
-					"items": map[string]any{
-						"type": "object",
-						"properties": map[string]any{
-							"content": map[string]any{
-								"type":        "string",
-								"description": "Task description in imperative form (e.g., 'Run tests')",
-							},
-							"activeForm": map[string]any{
-								"type":        "string",
-								"description": "Present continuous form for display (e.g., 'Running tests')",
-							},
-							"status": map[string]any{
-								"type":        "string",
-								"enum":        []string{"pending", "in_progress", "completed"},
-								"description": "Task status",
-							},
-						},
-						"required": []string{"content", "activeForm", "status"},
-					},
+					"description": "Task list",
+					"items":       map[string]any{"type": "string"},
 				},
 			},
-			Required: []string{"todos"},
+			Required: []string{"tasks"},
 		},
 	}
 }
 
-const todowriteExample = `Example:
-{"todos": [
-  {"content": "Implement feature", "activeForm": "Implementing feature", "status": "completed"},
-  {"content": "Write tests", "activeForm": "Writing tests", "status": "in_progress"},
-  {"content": "Update docs", "activeForm": "Updating docs", "status": "pending"}
-]}`
-
-func todowriteError(msg string) *mcp.CallToolResult {
-	return errorResult(msg + "\n\n" + todowriteExample)
-}
-
-func handleTodowrite(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func handleTodoStart(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	args, ok := req.Params.Arguments.(map[string]any)
 	if !ok {
-		return todowriteError("invalid arguments"), nil
+		return errorResult("invalid arguments"), nil
 	}
 
-	todosRaw, ok := args["todos"].([]any)
-	if !ok {
-		return todowriteError("todos array is required"), nil
+	tasksRaw, ok := args["tasks"].([]any)
+	if !ok || len(tasksRaw) == 0 {
+		return errorResult("tasks array is required\nExample: {\"tasks\": [\"Task 1\", \"Task 2\", \"Task 3\"]}"), nil
 	}
 
-	// Parse and validate todos
-	var newTodos []Todo
-	inProgressCount := 0
-
-	for i, item := range todosRaw {
-		todoMap, ok := item.(map[string]any)
-		if !ok {
-			return todowriteError(fmt.Sprintf("todo[%d]: invalid format", i)), nil
-		}
-
-		content, _ := todoMap["content"].(string)
-		if content == "" {
-			return todowriteError(fmt.Sprintf("todo[%d]: content is required", i)), nil
-		}
-
-		activeForm, _ := todoMap["activeForm"].(string)
-		if activeForm == "" {
-			return todowriteError(fmt.Sprintf("todo[%d]: activeForm is required", i)), nil
-		}
-
-		status, _ := todoMap["status"].(string)
-		if status == "" {
-			return todowriteError(fmt.Sprintf("todo[%d]: status is required", i)), nil
-		}
-
-		// Validate status enum
-		if status != "pending" && status != "in_progress" && status != "completed" {
-			return todowriteError(fmt.Sprintf("todo[%d]: status must be pending, in_progress, or completed", i)), nil
-		}
-
-		if status == "in_progress" {
-			inProgressCount++
-		}
-
-		newTodos = append(newTodos, Todo{
-			Content:    content,
-			ActiveForm: activeForm,
-			Status:     status,
-		})
-	}
-
-	// Store the new list
-	currentTodos = newTodos
-
-	// Build response summary
-	var output strings.Builder
-	output.WriteString("Todo list updated:\n")
-
-	if len(currentTodos) == 0 {
-		output.WriteString("  (empty)\n")
-	} else {
-		for _, todo := range currentTodos {
-			var statusIcon string
-			switch todo.Status {
-			case "pending":
-				statusIcon = "[ ]"
-			case "in_progress":
-				statusIcon = "[*]"
-			case "completed":
-				statusIcon = "[x]"
-			}
-			output.WriteString(fmt.Sprintf("  %s %s\n", statusIcon, todo.Content))
+	// Reset and populate
+	todoTasks = nil
+	for _, t := range tasksRaw {
+		if s, ok := t.(string); ok && s != "" {
+			todoTasks = append(todoTasks, Todo{Content: s, Done: false})
 		}
 	}
 
-	// Warn if not exactly one in_progress
-	if len(currentTodos) > 0 && inProgressCount != 1 {
-		output.WriteString(fmt.Sprintf("\nWarning: %d tasks in_progress (should be exactly 1)\n", inProgressCount))
+	if len(todoTasks) == 0 {
+		return errorResult("no valid tasks provided"), nil
 	}
 
-	return textResult(strings.TrimSuffix(output.String(), "\n")), nil
+	// Start first task
+	todoIndex = 0
+
+	return textResult(formatTodoList(true)), nil
+}
+
+func todoDoneTool() mcp.Tool {
+	return mcp.Tool{
+		Name: "todo_done",
+		Description: "Mark task done, start next.",
+		InputSchema: mcp.ToolInputSchema{
+			Type:       "object",
+			Properties: map[string]any{},
+		},
+	}
+}
+
+func handleTodoDone(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	if len(todoTasks) == 0 {
+		return errorResult("no task list active - use todo_start first"), nil
+	}
+	if todoIndex < 0 || todoIndex >= len(todoTasks) {
+		return errorResult("no task in progress"), nil
+	}
+
+	// Mark current as done
+	todoTasks[todoIndex].Done = true
+
+	// Find next incomplete task
+	nextIndex := -1
+	for i := todoIndex + 1; i < len(todoTasks); i++ {
+		if !todoTasks[i].Done {
+			nextIndex = i
+			break
+		}
+	}
+	todoIndex = nextIndex
+
+	return textResult(formatTodoList(true)), nil
+}
+
+func todoSkipTool() mcp.Tool {
+	return mcp.Tool{
+		Name: "todo_skip",
+		Description: "Skip current task.",
+		InputSchema: mcp.ToolInputSchema{
+			Type:       "object",
+			Properties: map[string]any{},
+		},
+	}
+}
+
+func handleTodoSkip(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	if len(todoTasks) == 0 {
+		return errorResult("no task list active - use todo_start first"), nil
+	}
+	if todoIndex < 0 || todoIndex >= len(todoTasks) {
+		return errorResult("no task in progress"), nil
+	}
+
+	// Find next incomplete task (skip current without marking done)
+	nextIndex := -1
+	for i := todoIndex + 1; i < len(todoTasks); i++ {
+		if !todoTasks[i].Done {
+			nextIndex = i
+			break
+		}
+	}
+	todoIndex = nextIndex
+
+	return textResult(formatTodoList(true)), nil
+}
+
+func todoListTool() mcp.Tool {
+	return mcp.Tool{
+		Name: "todo_list",
+		Description: "Show tasks.",
+		InputSchema: mcp.ToolInputSchema{
+			Type:       "object",
+			Properties: map[string]any{},
+		},
+	}
+}
+
+func handleTodoList(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	if len(todoTasks) == 0 {
+		return textResult("No task list active. Use todo_start to create one."), nil
+	}
+	return textResult(formatTodoList(false)), nil
+}
+
+// formatTodoList renders the task list with optional continuation prompt.
+func formatTodoList(includePrompt bool) string {
+	var b strings.Builder
+
+	allDone := true
+	for i, task := range todoTasks {
+		var icon string
+		switch {
+		case task.Done:
+			icon = "[x]"
+		case i == todoIndex:
+			icon = "[>]"
+			allDone = false
+		default:
+			icon = "[ ]"
+			allDone = false
+		}
+		b.WriteString(fmt.Sprintf("%s %s\n", icon, task.Content))
+	}
+
+	if includePrompt {
+		b.WriteString("\n")
+		if allDone {
+			b.WriteString("All tasks complete!")
+		} else if todoIndex >= 0 && todoIndex < len(todoTasks) {
+			b.WriteString(fmt.Sprintf("→ Now: %s", todoTasks[todoIndex].Content))
+		}
+	}
+
+	return strings.TrimSuffix(b.String(), "\n")
 }
 
 func textResult(text string) *mcp.CallToolResult {
@@ -914,6 +938,13 @@ func textResult(text string) *mcp.CallToolResult {
 			},
 		},
 	}
+}
+
+// textResultWithTodoReminder appends a reminder if there's an active todo task.
+// Disabled for now - was causing models to call todo_done prematurely.
+func textResultWithTodoReminder(text string) *mcp.CallToolResult {
+	// Just return without reminder for now
+	return textResult(text)
 }
 
 func errorResult(message string) *mcp.CallToolResult {

@@ -101,6 +101,9 @@ type Model struct {
 
 	// Error state
 	lastError string
+
+	// Slash commands from agent
+	commands []acp.SlashCommand
 }
 
 // NewModel creates a new TUI model.
@@ -194,10 +197,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case tea.KeyEnter:
 			if !msg.Alt && !m.pendingPrompt {
+				// If showing command hints with single match, complete and send
+				if matches := m.getMatchingCommands(); len(matches) == 1 {
+					m.completeCommand()
+				}
 				return m.sendPrompt()
 			}
 		case tea.KeyTab:
-			// Toggle expansion of last tool call
+			// Complete command if single match, otherwise toggle tool expansion
+			if m.completeCommand() {
+				return m, m.listenForMessages()
+			}
 			m.toggleLastToolExpansion()
 			m.viewport.SetContent(m.renderChat())
 		}
@@ -231,6 +241,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case ConnectedMsg:
 		m.connected = true
 		m.sessionID = msg.SessionID
+		m.commands = m.client.Commands() // Store available slash commands
 		m.messages = append(m.messages, ChatMessage{
 			Role:      "banner",
 			Content:   m.renderBanner(),
@@ -294,6 +305,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case ModelSwitchedMsg:
 		m.sessionID = msg.SessionID
 		m.connected = true
+		m.commands = m.client.Commands() // Refresh commands for new connection
 		// Clear chat history for fresh start
 		m.messages = []ChatMessage{}
 		m.streamBuffer.Reset()
@@ -636,6 +648,12 @@ func (m Model) View() string {
 	b.WriteString(status)
 	b.WriteString("\n")
 
+	// Command hints (show when input starts with "/")
+	if hint := m.renderCommandHint(); hint != "" {
+		b.WriteString(hint)
+		b.WriteString("\n")
+	}
+
 	// Input area
 	b.WriteString(m.textarea.View())
 
@@ -674,6 +692,68 @@ func (m Model) overlayDialog(output, dialog string) string {
 		}
 	}
 	return strings.Join(outputLines, "\n")
+}
+
+// getMatchingCommands returns commands that match the current input prefix.
+func (m Model) getMatchingCommands() []acp.SlashCommand {
+	input := m.textarea.Value()
+	if !strings.HasPrefix(input, "/") || len(m.commands) == 0 {
+		return nil
+	}
+
+	prefix := strings.TrimPrefix(input, "/")
+	var matches []acp.SlashCommand
+	for _, cmd := range m.commands {
+		if strings.HasPrefix(cmd.Name, prefix) {
+			matches = append(matches, cmd)
+		}
+	}
+	return matches
+}
+
+// completeCommand completes the command in the input if exactly one match.
+// Returns true if completion happened.
+func (m *Model) completeCommand() bool {
+	matches := m.getMatchingCommands()
+	if len(matches) != 1 {
+		return false
+	}
+
+	// Don't complete if already complete
+	input := m.textarea.Value()
+	fullCmd := "/" + matches[0].Name
+	if matches[0].Args != "" {
+		fullCmd += " " // Add space if command takes arguments
+	}
+	if input == fullCmd || input == strings.TrimSuffix(fullCmd, " ") {
+		return false
+	}
+
+	m.textarea.SetValue(fullCmd)
+	// Move cursor to end
+	m.textarea.CursorEnd()
+	return true
+}
+
+// renderCommandHint shows available commands when user types "/".
+func (m Model) renderCommandHint() string {
+	matches := m.getMatchingCommands()
+	if len(matches) == 0 {
+		return ""
+	}
+
+	var hints []string
+	for _, cmd := range matches {
+		hint := "/" + cmd.Name
+		if cmd.Description != "" {
+			hint += " - " + cmd.Description
+		}
+		hints = append(hints, hint)
+	}
+
+	// Style the hints
+	hintStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#888888"))
+	return hintStyle.Render(strings.Join(hints, "  "))
 }
 
 func (m Model) renderChat() string {

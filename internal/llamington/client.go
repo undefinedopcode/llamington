@@ -37,6 +37,9 @@ type Client struct {
 
 	// Channel to send messages to bubbletea
 	teaChan chan tea.Msg
+
+	// Commands advertised by the agent
+	commands []acp.SlashCommand
 }
 
 // MethodHandler processes an incoming JSON-RPC request.
@@ -204,7 +207,21 @@ func (c *Client) Initialize(ctx context.Context) error {
 	if resp.Error != nil {
 		return resp.Error
 	}
+
+	// Parse response to get agent capabilities
+	var initResp acp.InitializeResponse
+	if err := resp.UnmarshalResult(&initResp); err == nil {
+		if initResp.AgentCapabilities != nil {
+			c.commands = initResp.AgentCapabilities.Commands
+		}
+	}
+
 	return nil
+}
+
+// Commands returns the slash commands advertised by the agent.
+func (c *Client) Commands() []acp.SlashCommand {
+	return c.commands
 }
 
 // NewSession creates a new session.

@@ -135,6 +135,14 @@ type AgentCapabilities struct {
 	LoadSession        bool                `json:"loadSession,omitempty"`
 	MCPCapabilities    *MCPCapabilities    `json:"mcpCapabilities,omitempty"`
 	PromptCapabilities *PromptCapabilities `json:"promptCapabilities,omitempty"`
+	Commands           []SlashCommand      `json:"commands,omitempty"`
+}
+
+// SlashCommand describes a command the agent supports.
+type SlashCommand struct {
+	Name        string `json:"name"`                  // e.g., "clear", "help"
+	Description string `json:"description,omitempty"` // what it does
+	Args        string `json:"args,omitempty"`        // argument hint e.g., "<model-name>"
 }
 
 // MCPCapabilities describes MCP-related capabilities.

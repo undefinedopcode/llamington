@@ -256,6 +256,38 @@ func (a *Agent) ClearMessages() {
 	a.messages = nil
 }
 
+// ContextInfo contains information about context usage.
+type ContextInfo struct {
+	EstimatedTokens int
+	MaxTokens       int
+	MessageCount    int
+}
+
+// ContextInfo returns information about current context usage.
+func (a *Agent) ContextInfo() ContextInfo {
+	info := ContextInfo{
+		MessageCount: len(a.messages),
+		MaxTokens:    a.numCtx,
+	}
+
+	if a.contextManager != nil {
+		info.EstimatedTokens = a.contextManager.TotalTokens(a.messages, a.tools)
+	} else {
+		// Rough estimate: 4 chars per token
+		total := 0
+		for _, msg := range a.messages {
+			total += len(msg.Content) / 4
+		}
+		info.EstimatedTokens = total
+	}
+
+	if info.MaxTokens == 0 {
+		info.MaxTokens = 32768 // Default assumption
+	}
+
+	return info
+}
+
 // Close cleans up agent resources.
 func (a *Agent) Close() error {
 	return nil

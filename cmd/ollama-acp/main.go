@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/aprilzxd/ollama-acp/internal/acp"
@@ -141,6 +142,10 @@ func (s *Server) handleInitialize(ctx context.Context, params json.RawMessage) (
 			PromptCapabilities: &acp.PromptCapabilities{
 				Text: true,
 			},
+			Commands: []acp.SlashCommand{
+				{Name: "clear", Description: "Clear conversation history"},
+				{Name: "context", Description: "Show token usage and context info"},
+			},
 		},
 		AgentInfo: &acp.Implementation{
 			Name:    agentName,
@@ -205,6 +210,11 @@ func (s *Server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 			}
 			text += block.Text
 		}
+	}
+
+	// Handle slash commands
+	if strings.HasPrefix(text, "/") {
+		return s.handleSlashCommand(ctx, sess, text)
 	}
 
 	// Tool call ID generation and tracking
@@ -366,4 +376,52 @@ func (s *Server) handleSessionCancel(ctx context.Context, params json.RawMessage
 
 	sess.Cancel()
 	return nil, nil // Notification, no response needed
+}
+
+// handleSlashCommand handles slash commands like /clear, /context.
+func (s *Server) handleSlashCommand(ctx context.Context, sess *session.Session, text string) (any, error) {
+	// Parse command and args
+	parts := strings.Fields(text)
+	if len(parts) == 0 {
+		return &acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+	}
+
+	cmd := strings.TrimPrefix(parts[0], "/")
+	// args := parts[1:] // for future commands with arguments
+
+	var result string
+
+	switch cmd {
+	case "clear":
+		// Clear the agent's message history
+		if agent := sess.Agent(); agent != nil {
+			agent.ClearMessages()
+			result = "Conversation history cleared."
+		} else {
+			result = "No active session to clear."
+		}
+
+	case "context":
+		// Show context/token usage info
+		if agent := sess.Agent(); agent != nil {
+			messages := agent.Messages()
+			info := agent.ContextInfo()
+			result = fmt.Sprintf("Messages: %d\nEstimated tokens: %d\nMax context: %d\nUsage: %.1f%%",
+				len(messages),
+				info.EstimatedTokens,
+				info.MaxTokens,
+				float64(info.EstimatedTokens)/float64(info.MaxTokens)*100,
+			)
+		} else {
+			result = "No active session."
+		}
+
+	default:
+		result = fmt.Sprintf("Unknown command: /%s\nAvailable: /clear, /context", cmd)
+	}
+
+	// Send result as agent message
+	s.bridge.SendMessageChunk(ctx, sess.ID, result)
+
+	return &acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
 }

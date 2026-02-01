@@ -789,7 +789,7 @@ func (m *Model) filterCommands() {
 	filter := strings.ToLower(m.cmdDialog.Filter)
 	m.cmdDialog.Filtered = nil
 	for _, cmd := range m.cmdDialog.Commands {
-		if strings.Contains(strings.ToLower(cmd.Name), filter) {
+		if strings.HasPrefix(strings.ToLower(cmd.Name), filter) {
 			m.cmdDialog.Filtered = append(m.cmdDialog.Filtered, cmd)
 		}
 	}

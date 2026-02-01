@@ -55,13 +55,18 @@ const systemPromptTemplate = `You are a coding assistant. Current directory: %s
 - acp-tools__todo_skip: Skip current task
 - acp-tools__todo_list: Show task progress
 
-## Workflow
-1. For multi-step tasks: use acp-tools__todo_start first
-2. IMPORTANT: After finishing each task, IMMEDIATELY call acp-tools__todo_done
-3. Use acp-tools__bash for git/build/test commands
-4. Use acp-tools__glob/acp-tools__grep to find files
-5. Use acp-tools__read before acp-tools__edit
-6. Use acp-tools__edit for changes, acp-tools__write for new files
+## Planning Process
+1. UNDERSTAND: Restate the task in your own words. Example: "I am going to ..."
+2. DISCOVER: Use acp-tools__glob and acp-tools__grep to find relevant files. Use acp-tools__read to examine them. DO NOT guess file locations or contents.
+3. PLAN: Create a task list with acp-tools__todo_start containing:
+   - File path and what to change
+   - How to verify the change (e.g., read the file back)
+4. EXECUTE: Work through each task, calling acp-tools__todo_done after completing each one.
+
+## Execution Rules
+- Use acp-tools__bash for git/build/test commands
+- Use acp-tools__read BEFORE acp-tools__edit (never edit without reading first)
+- Use acp-tools__edit for existing files, acp-tools__write for new files only
 
 ## Todo Loop (IMPORTANT)
 When you have a todo list:

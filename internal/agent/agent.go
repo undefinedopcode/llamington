@@ -8,6 +8,9 @@ import (
 	"strings"
 )
 
+// RAGQueryFunc is a function that queries RAG for relevant context.
+type RAGQueryFunc func(ctx context.Context, prompt string, topK int) string
+
 // Agent orchestrates the LLM conversation loop.
 type Agent struct {
 	provider       Provider
@@ -19,6 +22,8 @@ type Agent struct {
 	numCtx         int             // Context size for Ollama
 	contextManager *ContextManager // Manages token counting and truncation
 	maxToolResult  int             // Max tokens for tool results (0 = no limit)
+	ragQuery       RAGQueryFunc    // Optional RAG query function
+	ragMaxK        int             // Max fragments for RAG queries
 }
 
 // Option configures an Agent.
@@ -57,6 +62,14 @@ func WithMaxToolResultTokens(n int) Option {
 	return func(a *Agent) { a.maxToolResult = n }
 }
 
+// WithRAG sets up RAG query function for context enrichment.
+func WithRAG(queryFunc RAGQueryFunc, maxK int) Option {
+	return func(a *Agent) {
+		a.ragQuery = queryFunc
+		a.ragMaxK = maxK
+	}
+}
+
 // New creates a new Agent.
 func New(provider Provider, opts ...Option) *Agent {
 	a := &Agent{
@@ -83,6 +96,12 @@ func (a *Agent) RunStreaming(ctx context.Context, prompt string, callbacks *Agen
 		a.messages = append([]Message{{Role: RoleSystem, Content: a.systemPrompt}}, a.messages...)
 	}
 
+	// Query RAG for relevant context if enabled
+	var ragContext string
+	if a.ragQuery != nil {
+		ragContext = a.ragQuery(ctx, prompt, a.ragMaxK)
+	}
+
 	// Add user message
 	a.messages = append(a.messages, Message{Role: RoleUser, Content: prompt})
 
@@ -106,6 +125,18 @@ func (a *Agent) RunStreaming(ctx context.Context, prompt string, callbacks *Agen
 					callbacks.OnContextTruncated(result)
 				}
 			}
+		}
+
+		// Inject RAG context into system prompt for this request only
+		if ragContext != "" && len(messagesToSend) > 0 && messagesToSend[0].Role == RoleSystem {
+			// Create a copy to avoid modifying stored messages
+			enrichedMessages := make([]Message, len(messagesToSend))
+			copy(enrichedMessages, messagesToSend)
+			enrichedMessages[0] = Message{
+				Role:    RoleSystem,
+				Content: "[CONTEXT]\n" + ragContext + "\n\n" + enrichedMessages[0].Content,
+			}
+			messagesToSend = enrichedMessages
 		}
 
 		req := &ChatRequest{

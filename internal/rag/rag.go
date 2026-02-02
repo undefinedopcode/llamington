@@ -1,0 +1,385 @@
+// Package rag provides retrieval-augmented generation using chromem-go.
+package rag
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/philippgille/chromem-go"
+)
+
+// Config holds RAG configuration.
+type Config struct {
+	Enabled        bool    `json:"enabled"`
+	EmbeddingModel string  `json:"embeddingModel"`
+	EmbeddingURL   string  `json:"embeddingUrl"`
+	MaxFragments   int     `json:"maxFragments"`
+	MinSimilarity  float32 `json:"minSimilarity"`
+}
+
+// DefaultConfig returns sensible defaults for RAG.
+func DefaultConfig() Config {
+	return Config{
+		Enabled:        true,
+		EmbeddingModel: "nomic-embed-text",
+		EmbeddingURL:   "http://localhost:11434/api",
+		MaxFragments:   3,
+		MinSimilarity:  0.7,
+	}
+}
+
+// Manager handles knowledge retrieval using chromem-go.
+type Manager struct {
+	db         *chromem.DB
+	collection *chromem.Collection
+	config     Config
+	fragments  []Fragment
+	mu         sync.RWMutex
+	enabled    bool
+	loadErr    error
+}
+
+// Fragment represents a knowledge chunk.
+type Fragment struct {
+	ID      string
+	Content string
+	Source  string // file path
+	Section string // markdown heading
+}
+
+// NewManager creates a new RAG manager.
+func NewManager(config Config) *Manager {
+	// Default embedding URL to localhost if not specified
+	// Note: chromem-go expects base URL ending with /api (it appends /embed)
+	if config.EmbeddingURL == "" {
+		config.EmbeddingURL = "http://localhost:11434/api"
+	}
+	return &Manager{
+		config:  config,
+		enabled: config.Enabled,
+	}
+}
+
+// Load initializes the RAG database and loads knowledge from the given directory.
+// It looks for LLAMINGTON.md in the directory and ~/.llamington/knowledge/default.md for global knowledge.
+func (m *Manager) Load(ctx context.Context, projectDir string) error {
+	if !m.enabled {
+		return nil
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	// Create in-memory database
+	db := chromem.NewDB()
+	m.db = db
+
+	// Create embedding function using Ollama (always uses local by default)
+	embeddingFunc := chromem.NewEmbeddingFuncOllama(m.config.EmbeddingModel, m.config.EmbeddingURL)
+
+	// Create collection
+	collection, err := db.CreateCollection("knowledge", nil, embeddingFunc)
+	if err != nil {
+		m.loadErr = fmt.Errorf("create collection: %w", err)
+		m.enabled = false
+		slog.Warn("RAG disabled: failed to create collection", "error", m.loadErr)
+		return nil // Don't fail session creation
+	}
+	m.collection = collection
+
+	// Load fragments from files
+	var allFragments []Fragment
+
+	// 1. Load default built-in knowledge
+	defaults := DefaultFragments()
+	allFragments = append(allFragments, defaults...)
+
+	// 2. Load global knowledge from ~/.llamington/knowledge/default.md
+	homeDir, _ := os.UserHomeDir()
+	if homeDir != "" {
+		globalPath := filepath.Join(homeDir, ".llamington", "knowledge", "default.md")
+		if fragments, err := LoadMarkdownFile(globalPath); err == nil {
+			allFragments = append(allFragments, fragments...)
+		}
+	}
+
+	// 3. Load project-specific knowledge from LLAMINGTON.md
+	if projectDir != "" {
+		projectPath := filepath.Join(projectDir, "LLAMINGTON.md")
+		if fragments, err := LoadMarkdownFile(projectPath); err == nil {
+			allFragments = append(allFragments, fragments...)
+		}
+	}
+
+	if len(allFragments) == 0 {
+		slog.Debug("RAG: no knowledge fragments found")
+		return nil
+	}
+
+	// Convert to chromem documents
+	docs := make([]chromem.Document, 0, len(allFragments))
+	for _, f := range allFragments {
+		docs = append(docs, chromem.Document{
+			ID:      f.ID,
+			Content: f.Content,
+			Metadata: map[string]string{
+				"source":  f.Source,
+				"section": f.Section,
+			},
+		})
+	}
+
+	// Add documents with embeddings
+	if err := collection.AddDocuments(ctx, docs, runtime()); err != nil {
+		m.loadErr = fmt.Errorf("add documents: %w", err)
+		m.enabled = false
+		slog.Warn("RAG disabled: failed to embed documents", "error", m.loadErr)
+		return nil // Don't fail session creation
+	}
+
+	m.fragments = allFragments
+	slog.Info("RAG loaded", "fragments", len(allFragments), "model", m.config.EmbeddingModel)
+	return nil
+}
+
+// runtime returns the concurrency level for embedding operations.
+func runtime() int {
+	return 1 // Single-threaded for Ollama to avoid overwhelming it
+}
+
+// projectBoost is the score multiplier for project-specific (non-builtin) fragments.
+// This gives precedence to LLAMINGTON.md content over built-in defaults.
+const projectBoost = 1.15
+
+// Query retrieves the most relevant fragments for a given prompt.
+// Returns formatted context string to prepend to the system prompt.
+func (m *Manager) Query(ctx context.Context, prompt string, topK int) string {
+	if !m.enabled || m.collection == nil {
+		return ""
+	}
+
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	if topK <= 0 {
+		topK = m.config.MaxFragments
+	}
+
+	// Query extra results to allow re-ranking with source boost
+	queryK := topK * 2
+	if queryK < 6 {
+		queryK = 6
+	}
+
+	results, err := m.collection.Query(ctx, prompt, queryK, nil, nil)
+	if err != nil {
+		slog.Debug("RAG query failed", "error", err)
+		return ""
+	}
+
+	// Boost project sources and re-rank
+	type ranked struct {
+		result chromem.Result
+		score  float32
+	}
+	var rankedResults []ranked
+	for _, r := range results {
+		score := r.Similarity
+		// Boost non-builtin sources (project LLAMINGTON.md)
+		if r.Metadata["source"] != "builtin" {
+			score *= projectBoost
+		}
+		rankedResults = append(rankedResults, ranked{r, score})
+	}
+
+	// Sort by boosted score descending
+	for i := 0; i < len(rankedResults)-1; i++ {
+		for j := i + 1; j < len(rankedResults); j++ {
+			if rankedResults[j].score > rankedResults[i].score {
+				rankedResults[i], rankedResults[j] = rankedResults[j], rankedResults[i]
+			}
+		}
+	}
+
+	// Take top K after re-ranking
+	var relevant []string
+	for i, rr := range rankedResults {
+		if i >= topK {
+			break
+		}
+		r := rr.result
+		if r.Similarity >= m.config.MinSimilarity {
+			section := r.Metadata["section"]
+			if section != "" {
+				relevant = append(relevant, fmt.Sprintf("## %s\n%s", section, r.Content))
+			} else {
+				relevant = append(relevant, r.Content)
+			}
+		}
+	}
+
+	if len(relevant) == 0 {
+		return ""
+	}
+
+	return strings.Join(relevant, "\n\n")
+}
+
+// Search performs a debug search and returns detailed results.
+// Results include boosted scores to show effective ranking.
+func (m *Manager) Search(ctx context.Context, query string, topK int) []SearchResult {
+	if !m.enabled || m.collection == nil {
+		return nil
+	}
+
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	if topK <= 0 {
+		topK = m.config.MaxFragments
+	}
+
+	// Query extra for re-ranking
+	queryK := topK * 2
+	if queryK < 6 {
+		queryK = 6
+	}
+
+	results, err := m.collection.Query(ctx, query, queryK, nil, nil)
+	if err != nil {
+		slog.Debug("RAG search failed", "error", err)
+		return nil
+	}
+
+	// Build results with boosted scores
+	var searchResults []SearchResult
+	for _, r := range results {
+		score := r.Similarity
+		boosted := false
+		if r.Metadata["source"] != "builtin" {
+			score *= projectBoost
+			boosted = true
+		}
+		searchResults = append(searchResults, SearchResult{
+			Section:    r.Metadata["section"],
+			Source:     r.Metadata["source"],
+			Content:    r.Content,
+			Similarity: r.Similarity,
+			BoostedScore: score,
+			Boosted:    boosted,
+		})
+	}
+
+	// Sort by boosted score
+	for i := 0; i < len(searchResults)-1; i++ {
+		for j := i + 1; j < len(searchResults); j++ {
+			if searchResults[j].BoostedScore > searchResults[i].BoostedScore {
+				searchResults[i], searchResults[j] = searchResults[j], searchResults[i]
+			}
+		}
+	}
+
+	// Return top K
+	if len(searchResults) > topK {
+		searchResults = searchResults[:topK]
+	}
+
+	return searchResults
+}
+
+// SearchResult contains detailed search information for debugging.
+type SearchResult struct {
+	Section      string
+	Source       string
+	Content      string
+	Similarity   float32
+	BoostedScore float32
+	Boosted      bool
+}
+
+// Reload reloads knowledge from disk.
+func (m *Manager) Reload(ctx context.Context, projectDir string) error {
+	m.mu.Lock()
+	// Reset state
+	m.db = nil
+	m.collection = nil
+	m.fragments = nil
+	m.enabled = m.config.Enabled
+	m.loadErr = nil
+	m.mu.Unlock()
+
+	return m.Load(ctx, projectDir)
+}
+
+// Enabled returns whether RAG is currently enabled and functional.
+func (m *Manager) Enabled() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.enabled && m.collection != nil
+}
+
+// Status returns status information for display.
+func (m *Manager) Status() Status {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	status := Status{
+		Enabled:        m.config.Enabled,
+		Functional:     m.enabled && m.collection != nil,
+		EmbeddingModel: m.config.EmbeddingModel,
+		EmbeddingURL:   m.config.EmbeddingURL,
+		FragmentCount:  len(m.fragments),
+		MaxFragments:   m.config.MaxFragments,
+		MinSimilarity:  m.config.MinSimilarity,
+	}
+
+	if m.loadErr != nil {
+		status.Error = m.loadErr.Error()
+	}
+
+	return status
+}
+
+// Status contains RAG status information.
+type Status struct {
+	Enabled        bool
+	Functional     bool
+	EmbeddingModel string
+	EmbeddingURL   string
+	FragmentCount  int
+	MaxFragments   int
+	MinSimilarity  float32
+	Error          string
+}
+
+// FormatStatus returns a human-readable status string.
+func (s Status) FormatStatus() string {
+	var sb strings.Builder
+
+	if !s.Enabled {
+		sb.WriteString("RAG: disabled in config\n")
+		return sb.String()
+	}
+
+	if !s.Functional {
+		sb.WriteString("RAG: not functional\n")
+		if s.Error != "" {
+			sb.WriteString(fmt.Sprintf("Error: %s\n", s.Error))
+		}
+		return sb.String()
+	}
+
+	sb.WriteString("RAG: enabled\n")
+	sb.WriteString(fmt.Sprintf("Embedding model: %s\n", s.EmbeddingModel))
+	sb.WriteString(fmt.Sprintf("Embedding URL: %s\n", s.EmbeddingURL))
+	sb.WriteString(fmt.Sprintf("Fragments: %d\n", s.FragmentCount))
+	sb.WriteString(fmt.Sprintf("Max per query: %d\n", s.MaxFragments))
+	sb.WriteString(fmt.Sprintf("Min similarity: %.2f", s.MinSimilarity))
+
+	return sb.String()
+}

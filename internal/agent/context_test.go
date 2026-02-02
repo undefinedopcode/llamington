@@ -98,7 +98,7 @@ func TestSummarizeMessages(t *testing.T) {
 		{Role: RoleAssistant, Content: "I've created the Ollama provider with Chat and ChatStream methods that handle the /api/chat endpoint."},
 	}
 
-	summary := cm.summarizeMessages(messages)
+	summary := cm.SummarizeMessages(messages)
 
 	t.Logf("Summary: %s", summary)
 

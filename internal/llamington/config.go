@@ -22,6 +22,21 @@ type ModelConfig struct {
 	ProviderURL string `json:"providerUrl,omitempty"`
 }
 
+// RAGConfig holds RAG-specific configuration.
+type RAGConfig struct {
+	// Enabled controls whether RAG is active
+	Enabled bool `json:"enabled"`
+
+	// EmbeddingModel is the Ollama model to use for embeddings
+	EmbeddingModel string `json:"embeddingModel,omitempty"`
+
+	// MaxFragments is the maximum number of fragments to retrieve per query
+	MaxFragments int `json:"maxFragments,omitempty"`
+
+	// MinSimilarity is the minimum similarity threshold for retrieved fragments
+	MinSimilarity float32 `json:"minSimilarity,omitempty"`
+}
+
 // Config holds llamington configuration.
 type Config struct {
 	// Models is an array of available models
@@ -42,6 +57,9 @@ type Config struct {
 
 	// Theme is the UI color theme name
 	Theme string `json:"theme,omitempty"`
+
+	// RAG holds retrieval-augmented generation settings
+	RAG *RAGConfig `json:"rag,omitempty"`
 
 	// selectedIndex tracks the currently active model (runtime only, not persisted)
 	selectedIndex int
@@ -107,6 +125,12 @@ func (c *Config) IsBashCommandAllowed(command string) bool {
 func DefaultConfig() *Config {
 	return &Config{
 		Model: "ollama:granite4:latest",
+		RAG: &RAGConfig{
+			Enabled:        true,
+			EmbeddingModel: "nomic-embed-text",
+			MaxFragments:   3,
+			MinSimilarity:  0.7,
+		},
 	}
 }
 

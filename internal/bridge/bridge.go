@@ -12,6 +12,7 @@ import (
 
 	"github.com/aprilzxd/ollama-acp/internal/acp"
 	"github.com/aprilzxd/ollama-acp/internal/agent"
+	"github.com/aprilzxd/ollama-acp/internal/rag"
 	"github.com/aprilzxd/ollama-acp/internal/session"
 	"github.com/aprilzxd/ollama-acp/internal/transport"
 )
@@ -22,6 +23,8 @@ type Bridge struct {
 	permManager *PermissionManager
 	model       string
 	providerURL string
+	ragConfig   *rag.Config
+	ragManagers map[string]*rag.Manager // sessionID -> RAGManager
 }
 
 // NewBridge creates a new bridge.
@@ -31,7 +34,13 @@ func NewBridge(handler *transport.Handler, model, providerURL string) *Bridge {
 		permManager: NewPermissionManager(handler),
 		model:       model,
 		providerURL: providerURL,
+		ragManagers: make(map[string]*rag.Manager),
 	}
+}
+
+// SetRAGConfig sets the RAG configuration for new sessions.
+func (b *Bridge) SetRAGConfig(cfg *rag.Config) {
+	b.ragConfig = cfg
 }
 
 // systemPromptTemplate provides guidance for coding-focused tool-using models.
@@ -190,14 +199,37 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session) error 
 	}
 	tools := b.wrapToolsWithPermissions(sess.ID, mcpTools)
 
+	// Initialize RAG if configured
+	var ragOpts []agent.Option
+	slog.Debug("RAG config check", "hasConfig", b.ragConfig != nil)
+	if b.ragConfig != nil {
+		slog.Debug("RAG config", "enabled", b.ragConfig.Enabled, "model", b.ragConfig.EmbeddingModel)
+	}
+	if b.ragConfig != nil && b.ragConfig.Enabled {
+		ragMgr := rag.NewManager(*b.ragConfig)
+		if err := ragMgr.Load(ctx, sess.CWD); err != nil {
+			slog.Warn("RAG initialization failed", "error", err)
+		}
+		// Always store the manager so /rag can show status
+		b.ragManagers[sess.ID] = ragMgr
+		if ragMgr.Enabled() {
+			ragOpts = append(ragOpts, agent.WithRAG(ragMgr.Query, b.ragConfig.MaxFragments))
+			slog.Info("RAG enabled for session", "session", sess.ID, "fragments", ragMgr.Status().FragmentCount)
+		} else {
+			status := ragMgr.Status()
+			slog.Warn("RAG not functional", "error", status.Error)
+		}
+	}
+
 	// Create agent
-	a := agent.New(
-		provider,
+	opts := []agent.Option{
 		agent.WithModel(b.model),
 		agent.WithSystemPrompt(buildSystemPrompt(sess.CWD)),
 		agent.WithTools(tools),
 		agent.WithNumCtx(32768), // Set reasonable context size
-	)
+	}
+	opts = append(opts, ragOpts...)
+	a := agent.New(provider, opts...)
 
 	sess.SetAgent(a, mcpMgr)
 	return nil
@@ -228,6 +260,12 @@ func (b *Bridge) wrapToolsWithPermissions(sessionID string, tools []agent.Tool) 
 // CleanupSession removes session resources from the bridge.
 func (b *Bridge) CleanupSession(sessionID string) {
 	b.permManager.ClearSession(sessionID)
+	delete(b.ragManagers, sessionID)
+}
+
+// RAGManager returns the RAG manager for a session, or nil if not enabled.
+func (b *Bridge) RAGManager(sessionID string) *rag.Manager {
+	return b.ragManagers[sessionID]
 }
 
 // SendUpdate sends a session update notification to the client.

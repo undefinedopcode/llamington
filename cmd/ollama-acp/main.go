@@ -18,6 +18,7 @@ import (
 	"github.com/aprilzxd/ollama-acp/internal/agent"
 	"github.com/aprilzxd/ollama-acp/internal/bridge"
 	"github.com/aprilzxd/ollama-acp/internal/config"
+	"github.com/aprilzxd/ollama-acp/internal/rag"
 	"github.com/aprilzxd/ollama-acp/internal/session"
 	"github.com/aprilzxd/ollama-acp/internal/transcript"
 	"github.com/aprilzxd/ollama-acp/internal/transport"
@@ -79,6 +80,18 @@ func main() {
 
 	// Create bridge
 	brg := bridge.NewBridge(handler, cfg.Model, cfg.ProviderURL)
+
+	// Configure RAG if enabled
+	if cfg.RAG != nil {
+		ragCfg := &rag.Config{
+			Enabled:        cfg.RAG.Enabled,
+			EmbeddingModel: cfg.RAG.EmbeddingModel,
+			EmbeddingURL:   cfg.RAG.EmbeddingURL,
+			MaxFragments:   cfg.RAG.MaxFragments,
+			MinSimilarity:  cfg.RAG.MinSimilarity,
+		}
+		brg.SetRAGConfig(ragCfg)
+	}
 
 	// Create server and register handlers
 	srv := &Server{
@@ -155,6 +168,7 @@ func (s *Server) handleInitialize(ctx context.Context, params json.RawMessage) (
 				{Name: "context", Description: "Show token usage and context info"},
 				{Name: "model", Description: "Show or switch model (preserves context)", Args: "[name]"},
 				{Name: "models", Description: "List available Ollama models"},
+				{Name: "rag", Description: "Show RAG status or manage knowledge", Args: "[reload|search <query>]"},
 			},
 		},
 		AgentInfo: &acp.Implementation{
@@ -509,7 +523,10 @@ func (s *Server) handleSlashCommand(ctx context.Context, sess *session.Session, 
 		result += "  /compact        - Compress context by summarizing old messages\n"
 		result += "  /context        - Show token usage and context info\n"
 		result += "  /model [name]   - Show or switch model (preserves context)\n"
-		result += "  /models         - List available models from provider"
+		result += "  /models         - List available models from provider\n"
+		result += "  /rag            - Show RAG status\n"
+		result += "  /rag reload     - Reload knowledge from LLAMINGTON.md\n"
+		result += "  /rag search <q> - Debug: search for matching fragments"
 
 	case "clear":
 		// Clear the agent's message history
@@ -589,6 +606,66 @@ func (s *Server) handleSlashCommand(ctx context.Context, sess *session.Session, 
 				result += fmt.Sprintf("  %s\n", m)
 			}
 			result = strings.TrimSuffix(result, "\n")
+		}
+
+	case "rag":
+		// RAG management commands
+		ragMgr := s.bridge.RAGManager(sess.ID)
+
+		if len(args) == 0 {
+			// Show status
+			if ragMgr == nil {
+				result = "RAG: not configured for this session"
+			} else {
+				result = ragMgr.Status().FormatStatus()
+			}
+		} else {
+			switch args[0] {
+			case "reload":
+				if ragMgr == nil {
+					result = "RAG: not configured for this session"
+				} else {
+					if err := ragMgr.Reload(ctx, sess.CWD); err != nil {
+						result = fmt.Sprintf("RAG reload failed: %v", err)
+					} else {
+						status := ragMgr.Status()
+						result = fmt.Sprintf("RAG reloaded: %d fragments", status.FragmentCount)
+					}
+				}
+			case "search":
+				if ragMgr == nil {
+					result = "RAG: not configured for this session"
+				} else if len(args) < 2 {
+					result = "Usage: /rag search <query>"
+				} else {
+					query := strings.Join(args[1:], " ")
+					results := ragMgr.Search(ctx, query, 5)
+					if len(results) == 0 {
+						result = "No matching fragments found."
+					} else {
+						var sb strings.Builder
+						sb.WriteString(fmt.Sprintf("Top %d results for \"%s\":\n\n", len(results), query))
+						for i, r := range results {
+							// Show boosted score with indicator if boosted
+							scoreStr := fmt.Sprintf("%.2f", r.BoostedScore)
+							if r.Boosted {
+								scoreStr += "*" // asterisk indicates project boost applied
+							}
+							sb.WriteString(fmt.Sprintf("%d. [%s] %s\n", i+1, scoreStr, r.Section))
+							sb.WriteString(fmt.Sprintf("   Source: %s\n", r.Source))
+							// Truncate content for display
+							content := r.Content
+							if len(content) > 100 {
+								content = content[:100] + "..."
+							}
+							sb.WriteString(fmt.Sprintf("   %s\n\n", content))
+						}
+						result = sb.String()
+					}
+				}
+			default:
+				result = "Unknown rag subcommand. Use: /rag, /rag reload, /rag search <query>"
+			}
 		}
 
 	default:

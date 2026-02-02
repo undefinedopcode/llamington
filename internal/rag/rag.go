@@ -154,7 +154,7 @@ func runtime() int {
 
 // projectBoost is the score multiplier for project-specific (non-builtin) fragments.
 // This gives precedence to LLAMINGTON.md content over built-in defaults.
-const projectBoost = 1.15
+const projectBoost = 1.20
 
 // Query retrieves the most relevant fragments for a given prompt.
 // Returns formatted context string to prepend to the system prompt.

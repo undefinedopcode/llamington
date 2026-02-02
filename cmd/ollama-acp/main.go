@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"github.com/aprilzxd/ollama-acp/internal/acp"
+	"github.com/aprilzxd/ollama-acp/internal/agent"
 	"github.com/aprilzxd/ollama-acp/internal/bridge"
 	"github.com/aprilzxd/ollama-acp/internal/config"
 	"github.com/aprilzxd/ollama-acp/internal/session"
@@ -120,6 +121,7 @@ type Server struct {
 func (s *Server) registerHandlers() {
 	s.handler.Register(acp.MethodInitialize, s.handleInitialize)
 	s.handler.Register(acp.MethodSessionNew, s.handleSessionNew)
+	s.handler.Register(acp.MethodSessionLoadContext, s.handleSessionLoadContext)
 	s.handler.Register(acp.MethodSessionPrompt, s.handleSessionPrompt)
 	s.handler.Register(acp.MethodSessionCancel, s.handleSessionCancel)
 	s.handler.Register(acp.MethodSessionGetPrompt, s.handleGetSystemPrompt)
@@ -194,6 +196,59 @@ func (s *Server) handleSessionNew(ctx context.Context, params json.RawMessage) (
 	}
 
 	return resp, nil
+}
+
+// handleSessionLoadContext handles the session/load_context method.
+// This loads conversation history into the agent's context.
+func (s *Server) handleSessionLoadContext(ctx context.Context, params json.RawMessage) (any, error) {
+	var req acp.SessionLoadRequest
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, fmt.Errorf("unmarshal session/load request: %w", err)
+	}
+
+	// Get session
+	sess, err := s.sessionMgr.GetSession(req.SessionID)
+	if err != nil {
+		return nil, fmt.Errorf("get session: %w", err)
+	}
+
+	// Get agent
+	a := sess.Agent()
+	if a == nil {
+		return nil, fmt.Errorf("session has no agent")
+	}
+
+	// Convert messages to agent format
+	var agentMessages []agent.Message
+	for _, msg := range req.Messages {
+		switch msg.Role {
+		case "user":
+			agentMessages = append(agentMessages, agent.Message{
+				Role:    agent.RoleUser,
+				Content: msg.Content,
+			})
+		case "assistant":
+			agentMessages = append(agentMessages, agent.Message{
+				Role:    agent.RoleAssistant,
+				Content: msg.Content,
+			})
+		case "tool":
+			// For tool messages, we add both the assistant tool call and the tool result
+			// This is a simplified version - we just add the result
+			agentMessages = append(agentMessages, agent.Message{
+				Role:    agent.RoleTool,
+				Name:    msg.ToolName,
+				Content: msg.ToolOutput,
+			})
+		}
+	}
+
+	// Restore the history
+	a.RestoreHistory(agentMessages)
+
+	slog.Debug("session context restored", "session", req.SessionID, "messages", len(agentMessages))
+
+	return map[string]any{"success": true, "messagesLoaded": len(agentMessages)}, nil
 }
 
 // handleSessionPrompt handles the session/prompt method.

@@ -3,10 +3,11 @@ package acp
 
 // Agent-side methods (client calls these on the agent).
 const (
-	MethodInitialize    = "initialize"
-	MethodAuthenticate  = "authenticate"
-	MethodSessionNew    = "session/new"
-	MethodSessionLoad   = "session/load"
+	MethodInitialize       = "initialize"
+	MethodAuthenticate     = "authenticate"
+	MethodSessionNew       = "session/new"
+	MethodSessionLoad        = "session/load"
+	MethodSessionLoadContext = "session/load_context"
 	MethodSessionPrompt    = "session/prompt"
 	MethodSessionCancel    = "session/cancel" // notification
 	MethodSessionSetMode   = "session/set_mode"

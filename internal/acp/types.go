@@ -228,6 +228,22 @@ type PromptResponse struct {
 	StopReason StopReason `json:"stopReason"`
 }
 
+// SessionLoadRequest loads conversation history into a session.
+type SessionLoadRequest struct {
+	SessionID string           `json:"sessionId"`
+	Messages  []ContextMessage `json:"messages"`
+}
+
+// ContextMessage is a message for context restoration.
+type ContextMessage struct {
+	Role    string `json:"role"` // "user", "assistant", or "tool"
+	Content string `json:"content,omitempty"`
+	// For tool messages
+	ToolName   string `json:"toolName,omitempty"`
+	ToolInput  string `json:"toolInput,omitempty"`
+	ToolOutput string `json:"toolOutput,omitempty"`
+}
+
 // ContentBlock represents content in a prompt.
 type ContentBlock struct {
 	Type string `json:"type"` // "text", "image", "resource", etc.

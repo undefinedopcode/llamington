@@ -282,6 +282,23 @@ func (a *Agent) ClearMessages() {
 	a.messages = nil
 }
 
+// AddMessage appends a message to the history.
+func (a *Agent) AddMessage(msg Message) {
+	a.messages = append(a.messages, msg)
+}
+
+// RestoreHistory replaces the message history with the given messages.
+// Preserves the system prompt if present.
+func (a *Agent) RestoreHistory(messages []Message) {
+	// Keep system prompt if we have one
+	if a.systemPrompt != "" {
+		a.messages = []Message{{Role: RoleSystem, Content: a.systemPrompt}}
+		a.messages = append(a.messages, messages...)
+	} else {
+		a.messages = messages
+	}
+}
+
 // ContextInfo contains information about context usage.
 type ContextInfo struct {
 	EstimatedTokens int

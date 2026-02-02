@@ -457,7 +457,28 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				Content:   fmt.Sprintf("Resumed session with %d messages.", len(msg.Messages)),
 				Timestamp: time.Now(),
 			})
-			// Add conversation messages
+
+			// Convert to ACP format and load into agent context
+			var contextMessages []acp.ContextMessage
+			for _, convMsg := range msg.Messages {
+				contextMessages = append(contextMessages, acp.ContextMessage{
+					Role:       convMsg.Role,
+					Content:    convMsg.Content,
+					ToolName:   convMsg.ToolName,
+					ToolInput:  convMsg.ToolInput,
+					ToolOutput: convMsg.ToolOutput,
+				})
+			}
+
+			// Load context into agent (fire and forget for now)
+			go func() {
+				if err := m.client.LoadContext(context.Background(), m.sessionID, contextMessages); err != nil {
+					// Log error but don't block UI
+					// The messages are still shown in chat
+				}
+			}()
+
+			// Add conversation messages to UI
 			for _, convMsg := range msg.Messages {
 				if convMsg.Role == "tool" {
 					// Create a tool call state for display

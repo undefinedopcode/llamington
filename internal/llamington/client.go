@@ -311,6 +311,16 @@ func (c *Client) SetSystemPrompt(ctx context.Context, sessionID, prompt string) 
 	return err
 }
 
+// LoadContext loads conversation history into the session's agent context.
+func (c *Client) LoadContext(ctx context.Context, sessionID string, messages []acp.ContextMessage) error {
+	req := acp.SessionLoadRequest{
+		SessionID: sessionID,
+		Messages:  messages,
+	}
+	_, err := c.Call(ctx, "session/load_context", req)
+	return err
+}
+
 // RespondToRequest sends a response for an incoming request.
 func (c *Client) RespondToRequest(id *jsonrpc.RequestID, result any) error {
 	resp, err := jsonrpc.NewResult(*id, result)

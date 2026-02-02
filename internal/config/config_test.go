@@ -1,0 +1,268 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestDefaultConfig(t *testing.T) {
+	cfg := DefaultConfig()
+
+	if cfg.Model != "ollama:granite4:latest" {
+		t.Errorf("expected model 'ollama:granite4:latest', got %q", cfg.Model)
+	}
+
+	if cfg.TranscriptDir != "~/.ollama-acp/transcripts" {
+		t.Errorf("expected TranscriptDir '~/.ollama-acp/transcripts', got %q", cfg.TranscriptDir)
+	}
+
+	if cfg.RAG == nil {
+		t.Fatal("expected RAG config to be set")
+	}
+
+	if !cfg.RAG.Enabled {
+		t.Error("expected RAG.Enabled to be true")
+	}
+
+	if cfg.RAG.EmbeddingModel != "nomic-embed-text" {
+		t.Errorf("expected EmbeddingModel 'nomic-embed-text', got %q", cfg.RAG.EmbeddingModel)
+	}
+
+	if cfg.RAG.EmbeddingURL != "http://localhost:11434/api" {
+		t.Errorf("expected EmbeddingURL 'http://localhost:11434/api', got %q", cfg.RAG.EmbeddingURL)
+	}
+
+	if cfg.RAG.MaxFragments != 3 {
+		t.Errorf("expected MaxFragments 3, got %d", cfg.RAG.MaxFragments)
+	}
+
+	if cfg.RAG.MinSimilarity != 0.4 {
+		t.Errorf("expected MinSimilarity 0.4, got %f", cfg.RAG.MinSimilarity)
+	}
+}
+
+func TestDefaultConfigPath(t *testing.T) {
+	path := DefaultConfigPath()
+	if path != "~/.ollama-acp/config.yaml" {
+		t.Errorf("expected '~/.ollama-acp/config.yaml', got %q", path)
+	}
+}
+
+func TestLoadNonExistentFile(t *testing.T) {
+	cfg, err := Load("/nonexistent/path/config.yaml")
+	if err != nil {
+		t.Fatalf("expected no error for nonexistent file, got %v", err)
+	}
+
+	// Should return default config
+	if cfg.Model != "ollama:granite4:latest" {
+		t.Error("expected default config for nonexistent file")
+	}
+}
+
+func TestLoadValidYAML(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+
+	content := `
+model: ollama:llama3:latest
+providerUrl: http://example.com:11434
+transcriptDir: /tmp/transcripts
+`
+
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test config: %v", err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+
+	if cfg.Model != "ollama:llama3:latest" {
+		t.Errorf("expected model 'ollama:llama3:latest', got %q", cfg.Model)
+	}
+
+	if cfg.ProviderURL != "http://example.com:11434" {
+		t.Errorf("expected providerUrl 'http://example.com:11434', got %q", cfg.ProviderURL)
+	}
+
+	if cfg.TranscriptDir != "/tmp/transcripts" {
+		t.Errorf("expected transcriptDir '/tmp/transcripts', got %q", cfg.TranscriptDir)
+	}
+}
+
+func TestLoadInvalidYAML(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+
+	content := `
+model: [invalid yaml
+  this is broken
+`
+
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test config: %v", err)
+	}
+
+	_, err := Load(path)
+	if err == nil {
+		t.Error("expected error for invalid YAML")
+	}
+}
+
+func TestLoadAppliesRAGDefaultsWhenNil(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+
+	// Config without RAG section
+	content := `
+model: ollama:test:latest
+`
+
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test config: %v", err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+
+	// RAG should have defaults applied
+	if cfg.RAG == nil {
+		t.Fatal("expected RAG defaults to be applied")
+	}
+
+	if !cfg.RAG.Enabled {
+		t.Error("expected RAG.Enabled default to be true")
+	}
+
+	if cfg.RAG.EmbeddingModel != "nomic-embed-text" {
+		t.Errorf("expected default EmbeddingModel, got %q", cfg.RAG.EmbeddingModel)
+	}
+}
+
+func TestLoadMergesPartialRAGConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+
+	// Config with partial RAG section
+	content := `
+model: ollama:test:latest
+rag:
+  enabled: true
+  embeddingModel: custom-embed
+`
+
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test config: %v", err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+
+	// Custom value should be preserved
+	if cfg.RAG.EmbeddingModel != "custom-embed" {
+		t.Errorf("expected custom EmbeddingModel, got %q", cfg.RAG.EmbeddingModel)
+	}
+
+	// Missing values should get defaults
+	if cfg.RAG.EmbeddingURL != "http://localhost:11434/api" {
+		t.Errorf("expected default EmbeddingURL, got %q", cfg.RAG.EmbeddingURL)
+	}
+
+	if cfg.RAG.MaxFragments != 3 {
+		t.Errorf("expected default MaxFragments 3, got %d", cfg.RAG.MaxFragments)
+	}
+
+	if cfg.RAG.MinSimilarity != 0.4 {
+		t.Errorf("expected default MinSimilarity 0.4, got %f", cfg.RAG.MinSimilarity)
+	}
+}
+
+func TestLoadFullRAGConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+
+	content := `
+model: ollama:test:latest
+rag:
+  enabled: false
+  embeddingModel: mxbai-embed-large
+  embeddingUrl: http://remote:11434/api
+  maxFragments: 5
+  minSimilarity: 0.6
+`
+
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test config: %v", err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+
+	if cfg.RAG.Enabled {
+		t.Error("expected RAG.Enabled to be false")
+	}
+
+	if cfg.RAG.EmbeddingModel != "mxbai-embed-large" {
+		t.Errorf("expected EmbeddingModel 'mxbai-embed-large', got %q", cfg.RAG.EmbeddingModel)
+	}
+
+	if cfg.RAG.EmbeddingURL != "http://remote:11434/api" {
+		t.Errorf("expected EmbeddingURL 'http://remote:11434/api', got %q", cfg.RAG.EmbeddingURL)
+	}
+
+	if cfg.RAG.MaxFragments != 5 {
+		t.Errorf("expected MaxFragments 5, got %d", cfg.RAG.MaxFragments)
+	}
+
+	if cfg.RAG.MinSimilarity != 0.6 {
+		t.Errorf("expected MinSimilarity 0.6, got %f", cfg.RAG.MinSimilarity)
+	}
+}
+
+func TestLoadExpandsTildePath(t *testing.T) {
+	// This test verifies ~ expansion works, though we can't easily test
+	// the actual home directory expansion without mocking
+
+	// Loading from ~/ path that doesn't exist should return defaults
+	cfg, err := Load("~/nonexistent-ollama-acp-test-config.yaml")
+	if err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+
+	// Should return defaults since file doesn't exist
+	if cfg.Model != "ollama:granite4:latest" {
+		t.Error("expected default config")
+	}
+}
+
+func TestLoadPreservesProviderURL(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+
+	content := `
+model: openai:gpt-4
+providerUrl: https://api.openai.com/v1
+`
+
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test config: %v", err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+
+	if cfg.ProviderURL != "https://api.openai.com/v1" {
+		t.Errorf("expected ProviderURL preserved, got %q", cfg.ProviderURL)
+	}
+}

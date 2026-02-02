@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/aprilzxd/ollama-acp/internal/acp"
-	"github.com/aprilzxd/ollama-acp/internal/transport"
+	"github.com/undefinedopcode/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/transport"
 	mcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 )

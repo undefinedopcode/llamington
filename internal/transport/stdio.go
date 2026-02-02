@@ -8,7 +8,7 @@ import (
 	"io"
 	"sync"
 
-	"github.com/aprilzxd/ollama-acp/pkg/jsonrpc"
+	"github.com/undefinedopcode/ollama-acp/pkg/jsonrpc"
 )
 
 // StdioTransport handles JSON-RPC communication over stdin/stdout.

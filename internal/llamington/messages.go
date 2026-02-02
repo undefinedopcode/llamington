@@ -1,8 +1,8 @@
 package llamington
 
 import (
-	"github.com/aprilzxd/ollama-acp/internal/acp"
-	"github.com/aprilzxd/ollama-acp/pkg/jsonrpc"
+	"github.com/undefinedopcode/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/pkg/jsonrpc"
 )
 
 // ConnectedMsg is sent when connection to ollama-acp is established.

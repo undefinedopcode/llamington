@@ -1,4 +1,4 @@
-module github.com/aprilzxd/ollama-acp
+module github.com/undefinedopcode/ollama-acp
 
 go 1.25.6
 

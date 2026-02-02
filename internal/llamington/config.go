@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/aprilzxd/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/acp"
 )
 
 // ModelConfig defines a model with optional provider URL.

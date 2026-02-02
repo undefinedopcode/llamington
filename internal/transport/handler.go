@@ -8,7 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/aprilzxd/ollama-acp/pkg/jsonrpc"
+	"github.com/undefinedopcode/ollama-acp/pkg/jsonrpc"
 )
 
 // MethodHandler processes a specific JSON-RPC method.

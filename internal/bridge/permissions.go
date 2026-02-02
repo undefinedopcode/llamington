@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/aprilzxd/ollama-acp/internal/acp"
-	"github.com/aprilzxd/ollama-acp/internal/transport"
+	"github.com/undefinedopcode/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/transport"
 )
 
 // PermissionManager handles tool permission requests.

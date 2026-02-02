@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/aprilzxd/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/acp"
 	"github.com/google/uuid"
 )
 

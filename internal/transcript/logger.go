@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/aprilzxd/ollama-acp/pkg/jsonrpc"
+	"github.com/undefinedopcode/ollama-acp/pkg/jsonrpc"
 )
 
 // Entry represents a logged message.

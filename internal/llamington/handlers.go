@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/aprilzxd/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/acp"
 )
 
 // Handlers manages fs and terminal request handlers.

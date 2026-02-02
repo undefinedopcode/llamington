@@ -11,7 +11,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/aprilzxd/ollama-acp/internal/llamington"
+	"github.com/undefinedopcode/ollama-acp/internal/llamington"
 )
 
 func main() {

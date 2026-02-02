@@ -1,7 +1,7 @@
 package bridge
 
 import (
-	"github.com/aprilzxd/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/acp"
 	mcp "github.com/mark3labs/mcp-go/mcp"
 )
 

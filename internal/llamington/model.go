@@ -15,9 +15,9 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/reflow/wordwrap"
 
-	"github.com/aprilzxd/ollama-acp/internal/acp"
-	"github.com/aprilzxd/ollama-acp/internal/transcript"
-	"github.com/aprilzxd/ollama-acp/pkg/jsonrpc"
+	"github.com/undefinedopcode/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/transcript"
+	"github.com/undefinedopcode/ollama-acp/pkg/jsonrpc"
 )
 
 // Version is the current version of llamington.

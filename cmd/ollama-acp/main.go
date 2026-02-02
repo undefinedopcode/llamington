@@ -14,14 +14,14 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/aprilzxd/ollama-acp/internal/acp"
-	"github.com/aprilzxd/ollama-acp/internal/agent"
-	"github.com/aprilzxd/ollama-acp/internal/bridge"
-	"github.com/aprilzxd/ollama-acp/internal/config"
-	"github.com/aprilzxd/ollama-acp/internal/rag"
-	"github.com/aprilzxd/ollama-acp/internal/session"
-	"github.com/aprilzxd/ollama-acp/internal/transcript"
-	"github.com/aprilzxd/ollama-acp/internal/transport"
+	"github.com/undefinedopcode/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/agent"
+	"github.com/undefinedopcode/ollama-acp/internal/bridge"
+	"github.com/undefinedopcode/ollama-acp/internal/config"
+	"github.com/undefinedopcode/ollama-acp/internal/rag"
+	"github.com/undefinedopcode/ollama-acp/internal/session"
+	"github.com/undefinedopcode/ollama-acp/internal/transcript"
+	"github.com/undefinedopcode/ollama-acp/internal/transport"
 	"github.com/google/uuid"
 )
 

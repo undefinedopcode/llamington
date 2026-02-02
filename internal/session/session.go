@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/aprilzxd/ollama-acp/internal/acp"
-	"github.com/aprilzxd/ollama-acp/internal/agent"
+	"github.com/undefinedopcode/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/agent"
 )
 
 // Session represents an active ACP session.

@@ -921,10 +921,17 @@ func (m Model) updateCommandDialog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			selected := m.cmdDialog.Filtered[m.cmdDialog.Selected]
 			cmd := "/" + selected.Name
 			if selected.Args != "" {
+				// Command needs arguments - insert and let user type
 				cmd += " "
+				m.textarea.SetValue(cmd)
+				m.textarea.CursorEnd()
+				m.cmdDialog = nil
+				return m, m.listenForMessages()
 			}
+			// No arguments needed - execute immediately
 			m.textarea.SetValue(cmd)
-			m.textarea.CursorEnd()
+			m.cmdDialog = nil
+			return m.sendPrompt()
 		}
 		m.cmdDialog = nil
 	case tea.KeyEsc:

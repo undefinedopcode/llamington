@@ -454,7 +454,7 @@ func (s *Server) handleSlashCommand(ctx context.Context, sess *session.Session, 
 		result += "  /compact        - Compress context by summarizing old messages\n"
 		result += "  /context        - Show token usage and context info\n"
 		result += "  /model [name]   - Show or switch model (preserves context)\n"
-		result += "  /models         - List available Ollama models"
+		result += "  /models         - List available models from provider"
 
 	case "clear":
 		// Clear the agent's message history
@@ -522,8 +522,8 @@ func (s *Server) handleSlashCommand(ctx context.Context, sess *session.Session, 
 		}
 
 	case "models":
-		// List available Ollama models
-		models, err := listOllamaModels()
+		// List available models from current provider
+		models, err := s.bridge.ListModels()
 		if err != nil {
 			result = fmt.Sprintf("Error listing models: %v", err)
 		} else if len(models) == 0 {

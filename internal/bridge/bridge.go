@@ -2,8 +2,11 @@ package bridge
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
 	"path/filepath"
 	"strings"
 
@@ -332,4 +335,92 @@ func getToolsBinaryPath() string {
 // Deprecated: This function is kept for reference only.
 func (b *Bridge) createSessionConfig(sess *session.Session) (string, error) {
 	return filepath.Join("/tmp", "deprecated"), nil
+}
+
+// ListModels returns available models from the current provider.
+// Detects whether to use Ollama or OpenAI API based on model prefix and URL.
+func (b *Bridge) ListModels() ([]string, error) {
+	providerURL := b.providerURL
+	if providerURL == "" {
+		providerURL = "http://localhost:11434"
+	}
+
+	// Detect provider type
+	isOpenAI := strings.HasPrefix(b.model, "openai:") ||
+		strings.Contains(providerURL, "openai.com") ||
+		strings.Contains(providerURL, "/v1")
+
+	if isOpenAI {
+		return b.listOpenAIModels(providerURL)
+	}
+	return b.listOllamaModels(providerURL)
+}
+
+// listOllamaModels queries Ollama API for available models.
+func (b *Bridge) listOllamaModels(baseURL string) ([]string, error) {
+	url := strings.TrimSuffix(baseURL, "/") + "/api/tags"
+
+	resp, err := http.Get(url)
+	if err != nil {
+		return nil, fmt.Errorf("connect to Ollama at %s: %w", baseURL, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("Ollama returned %d: %s", resp.StatusCode, string(body))
+	}
+
+	var result struct {
+		Models []struct {
+			Name string `json:"name"`
+		} `json:"models"`
+	}
+
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+
+	var names []string
+	for _, m := range result.Models {
+		names = append(names, m.Name)
+	}
+	return names, nil
+}
+
+// listOpenAIModels queries OpenAI-compatible API for available models.
+func (b *Bridge) listOpenAIModels(baseURL string) ([]string, error) {
+	// Normalize URL - ensure it ends with /v1/models
+	baseURL = strings.TrimSuffix(baseURL, "/")
+	url := baseURL + "/v1/models"
+	if strings.HasSuffix(baseURL, "/v1") {
+		url = baseURL + "/models"
+	}
+
+	resp, err := http.Get(url)
+	if err != nil {
+		return nil, fmt.Errorf("connect to OpenAI-compatible API at %s: %w", baseURL, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("API returned %d: %s", resp.StatusCode, string(body))
+	}
+
+	var result struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+
+	var names []string
+	for _, m := range result.Data {
+		names = append(names, m.ID)
+	}
+	return names, nil
 }

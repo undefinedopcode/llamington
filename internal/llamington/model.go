@@ -144,6 +144,9 @@ type Model struct {
 
 	// Current theme name
 	themeName string
+
+	// Input history
+	history *History
 }
 
 // NewModel creates a new TUI model.
@@ -166,6 +169,10 @@ func NewModel(client *Client, handlers *Handlers, config *Config, teaChan chan t
 	}
 	styles := GetTheme(themeName)
 
+	// Load input history
+	history := NewHistory(500)
+	history.Load()
+
 	return Model{
 		client:       client,
 		handlers:     handlers,
@@ -180,6 +187,7 @@ func NewModel(client *Client, handlers *Handlers, config *Config, teaChan chan t
 		spinner:      sp,
 		styles:       styles,
 		themeName:    themeName,
+		history:      history,
 	}
 }
 
@@ -269,6 +277,25 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Toggle tool expansion
 			m.toggleLastToolExpansion()
 			m.viewport.SetContent(m.renderChat())
+		case tea.KeyUp:
+			// Navigate history (only when textarea is single line or at top)
+			if !m.pendingPrompt && m.textarea.Line() == 0 {
+				if newInput, ok := m.history.Up(m.textarea.Value()); ok {
+					m.textarea.SetValue(newInput)
+					m.textarea.CursorEnd()
+					return m, nil
+				}
+			}
+		case tea.KeyDown:
+			// Navigate history (only when at bottom of textarea)
+			lines := strings.Count(m.textarea.Value(), "\n")
+			if !m.pendingPrompt && m.textarea.Line() == lines {
+				if newInput, ok := m.history.Down(m.textarea.Value()); ok {
+					m.textarea.SetValue(newInput)
+					m.textarea.CursorEnd()
+					return m, nil
+				}
+			}
 		case tea.KeyRunes:
 			// Check if "/" is typed at the start of empty input to show command picker
 			if len(msg.Runes) == 1 && msg.Runes[0] == '/' && m.textarea.Value() == "" && !m.pendingPrompt {
@@ -573,6 +600,8 @@ func (m Model) sendPrompt() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	// Add to history before reset
+	m.history.Add(text)
 	m.textarea.Reset()
 
 	// Handle client-side commands

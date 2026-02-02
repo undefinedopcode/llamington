@@ -173,6 +173,11 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session) error 
 		provider = agent.NewOllamaProvider(providerURL)
 	}
 
+	// Validate connectivity to model endpoint
+	if _, err := b.ListModels(); err != nil {
+		return fmt.Errorf("cannot connect to model provider at %s: %w", providerURL, err)
+	}
+
 	// Wrap tools with permission checking
 	mcpTools := mcpMgr.Tools()
 	slog.Debug("discovered MCP tools", "count", len(mcpTools))

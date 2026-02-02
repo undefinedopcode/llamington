@@ -37,6 +37,7 @@ type Styles struct {
 	InputBox    lipgloss.Style
 	StatusBar   lipgloss.Style
 	ErrorStyle  lipgloss.Style
+	ErrorBox    lipgloss.Style // Error messages with left border
 }
 
 // ThemeNames returns all available theme names.
@@ -166,6 +167,10 @@ func DefaultStyles() Styles {
 		ErrorStyle: lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#FF6B6B")).
 			Bold(true),
+		ErrorBox: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color("#FF6B6B")).
+			PaddingLeft(1),
 	}
 }
 
@@ -259,6 +264,10 @@ func lightTheme() Styles {
 		ErrorStyle: lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#CC0000")).
 			Bold(true),
+		ErrorBox: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color("#CC0000")).
+			PaddingLeft(1),
 	}
 }
 
@@ -365,6 +374,10 @@ func draculaTheme() Styles {
 		ErrorStyle: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(red)).
 			Bold(true),
+		ErrorBox: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color(red)).
+			PaddingLeft(1),
 	}
 }
 
@@ -473,6 +486,10 @@ func solarizedTheme() Styles {
 		ErrorStyle: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(red)).
 			Bold(true),
+		ErrorBox: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color(red)).
+			PaddingLeft(1),
 	}
 }
 
@@ -578,6 +595,10 @@ func monokaiTheme() Styles {
 		ErrorStyle: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(red)).
 			Bold(true),
+		ErrorBox: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color(red)).
+			PaddingLeft(1),
 	}
 }
 
@@ -682,6 +703,10 @@ func nordTheme() Styles {
 		ErrorStyle: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(aurora0)).
 			Bold(true),
+		ErrorBox: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color(aurora0)).
+			PaddingLeft(1),
 	}
 }
 
@@ -784,6 +809,10 @@ func gruvboxTheme() Styles {
 		ErrorStyle: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(red)).
 			Bold(true),
+		ErrorBox: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color(red)).
+			PaddingLeft(1),
 	}
 }
 
@@ -888,6 +917,10 @@ func tokyonightTheme() Styles {
 		ErrorStyle: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(red)).
 			Bold(true),
+		ErrorBox: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color(red)).
+			PaddingLeft(1),
 	}
 }
 
@@ -994,6 +1027,10 @@ func catppuccinTheme() Styles {
 		ErrorStyle: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(red)).
 			Bold(true),
+		ErrorBox: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color(red)).
+			PaddingLeft(1),
 	}
 }
 
@@ -1098,6 +1135,10 @@ func onedarkTheme() Styles {
 		ErrorStyle: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(red)).
 			Bold(true),
+		ErrorBox: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color(red)).
+			PaddingLeft(1),
 	}
 }
 
@@ -1201,5 +1242,9 @@ func githubDarkTheme() Styles {
 		ErrorStyle: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(red)).
 			Bold(true),
+		ErrorBox: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color(red)).
+			PaddingLeft(1),
 	}
 }

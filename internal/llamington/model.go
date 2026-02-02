@@ -147,6 +147,9 @@ type Model struct {
 
 	// Input history
 	history *History
+
+	// Track if banner has been shown
+	bannerShown bool
 }
 
 // NewModel creates a new TUI model.
@@ -328,19 +331,36 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.viewport = viewport.New(msg.Width, msg.Height-6)
 		m.textarea.SetWidth(msg.Width - 2)
 		m.updateMarkdownRenderer()
+		// Show banner on first size message (before connection completes)
+		if !m.bannerShown {
+			m.bannerShown = true
+			m.messages = append(m.messages, ChatMessage{
+				Role:      "banner",
+				Content:   m.renderBanner(),
+				Timestamp: time.Now(),
+			})
+			// Add client-side commands immediately so /exit works even if connection fails
+			m.commands = append(m.commands,
+				acp.SlashCommand{
+					Name:        "theme",
+					Description: "Change UI theme",
+					Args:        "<name>",
+				},
+				acp.SlashCommand{
+					Name:        "exit",
+					Description: "Quit llamington",
+				},
+			)
+		}
 		m.viewport.SetContent(m.renderChat())
 
 	case ConnectedMsg:
 		m.connected = true
 		m.sessionID = msg.SessionID
-		m.commands = m.client.Commands() // Store available slash commands
-		// Add client-side commands
+		// Add agent-provided commands
+		m.commands = append(m.commands, m.client.Commands()...)
+		// Add client-side commands that require a connection
 		m.commands = append(m.commands,
-			acp.SlashCommand{
-				Name:        "theme",
-				Description: "Change UI theme",
-				Args:        "<name>",
-			},
 			acp.SlashCommand{
 				Name:        "prompt",
 				Description: "Edit system prompt",
@@ -349,16 +369,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				Name:        "resume",
 				Description: "Resume a previous session",
 			},
-			acp.SlashCommand{
-				Name:        "exit",
-				Description: "Quit llamington",
-			},
 		)
-		m.messages = append(m.messages, ChatMessage{
-			Role:      "banner",
-			Content:   m.renderBanner(),
-			Timestamp: time.Now(),
-		})
+		// Banner already shown on WindowSizeMsg
 		m.viewport.SetContent(m.renderChat())
 		m.viewport.GotoBottom()
 
@@ -407,12 +419,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case ErrorMsg:
 		m.lastError = msg.Err.Error()
+		// Format a helpful error message
+		errContent := m.formatConnectionError(msg.Err)
 		m.messages = append(m.messages, ChatMessage{
-			Role:      "system",
-			Content:   "Error: " + msg.Err.Error(),
+			Role:      "error",
+			Content:   errContent,
 			Timestamp: time.Now(),
 		})
 		m.viewport.SetContent(m.renderChat())
+		m.viewport.GotoBottom()
 
 	case PromptLoadedMsg:
 		if msg.Err != nil {
@@ -1310,6 +1325,11 @@ func (m Model) renderChat() string {
 			b.WriteString(m.styles.CommandOutput.Render(wrapped))
 			b.WriteString("\n")
 			currentLine += strings.Count(wrapped, "\n") + 2
+		case "error":
+			wrapped := wordwrap.String(msg.Content, wrapWidth-3) // Account for border
+			b.WriteString(m.styles.ErrorBox.Render(wrapped))
+			b.WriteString("\n")
+			currentLine += strings.Count(wrapped, "\n") + 2
 		case "tool":
 			if msg.ToolCall != nil {
 				msg.ToolCall.RenderY = currentLine
@@ -1333,6 +1353,40 @@ func (m Model) renderChat() string {
 		b.WriteString("\n")
 	}
 
+	return b.String()
+}
+
+// formatConnectionError formats an error message with helpful suggestions.
+func (m Model) formatConnectionError(err error) string {
+	errStr := err.Error()
+	var b strings.Builder
+
+	b.WriteString("Connection Error\n\n")
+	b.WriteString(errStr)
+	b.WriteString("\n\n")
+
+	// Add suggestions based on error type
+	if strings.Contains(errStr, "connection refused") || strings.Contains(errStr, "cannot connect") {
+		b.WriteString("Suggestions:\n")
+		b.WriteString("  • Check that your model provider is running\n")
+		b.WriteString("  • For Ollama: run 'ollama serve' or check if Ollama app is running\n")
+		b.WriteString("  • For LM Studio/OpenAI: verify the server is started\n")
+		b.WriteString("  • Check your ~/.llamington/settings.json for correct providerUrl\n")
+	} else if strings.Contains(errStr, "timeout") {
+		b.WriteString("Suggestions:\n")
+		b.WriteString("  • The model provider may be slow to respond\n")
+		b.WriteString("  • Check if the model is still loading\n")
+		b.WriteString("  • Verify network connectivity\n")
+	} else if strings.Contains(errStr, "404") || strings.Contains(errStr, "not found") {
+		b.WriteString("Suggestions:\n")
+		b.WriteString("  • The model may not be installed\n")
+		b.WriteString("  • For Ollama: run 'ollama pull <model-name>'\n")
+		b.WriteString("  • Check model name in ~/.llamington/settings.json\n")
+	} else {
+		b.WriteString("Check ~/.llamington/settings.json for configuration issues.\n")
+	}
+
+	b.WriteString("\nPress /exit to quit.")
 	return b.String()
 }
 

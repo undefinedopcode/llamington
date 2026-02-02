@@ -29,7 +29,7 @@ func DefaultConfig() Config {
 		EmbeddingModel: "nomic-embed-text",
 		EmbeddingURL:   "http://localhost:11434/api",
 		MaxFragments:   3,
-		MinSimilarity:  0.7,
+		MinSimilarity:  0.4,
 	}
 }
 

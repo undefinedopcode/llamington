@@ -127,16 +127,19 @@ func (a *Agent) RunStreaming(ctx context.Context, prompt string, callbacks *Agen
 			}
 		}
 
-		// Inject RAG context into system prompt for this request only
-		if ragContext != "" && len(messagesToSend) > 0 && messagesToSend[0].Role == RoleSystem {
-			// Create a copy to avoid modifying stored messages
-			enrichedMessages := make([]Message, len(messagesToSend))
-			copy(enrichedMessages, messagesToSend)
-			enrichedMessages[0] = Message{
-				Role:    RoleSystem,
-				Content: "[CONTEXT]\n" + ragContext + "\n\n" + enrichedMessages[0].Content,
+		// Inject RAG context as prefix to user message
+		if ragContext != "" && len(messagesToSend) > 0 {
+			lastIdx := len(messagesToSend) - 1
+			if messagesToSend[lastIdx].Role == RoleUser {
+				// Create a copy to avoid modifying stored messages
+				enrichedMessages := make([]Message, len(messagesToSend))
+				copy(enrichedMessages, messagesToSend)
+				enrichedMessages[lastIdx] = Message{
+					Role:    RoleUser,
+					Content: "<context>\n" + ragContext + "\n</context>\n\n" + enrichedMessages[lastIdx].Content,
+				}
+				messagesToSend = enrichedMessages
 			}
-			messagesToSend = enrichedMessages
 		}
 
 		req := &ChatRequest{

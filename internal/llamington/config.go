@@ -129,7 +129,7 @@ func DefaultConfig() *Config {
 			Enabled:        true,
 			EmbeddingModel: "nomic-embed-text",
 			MaxFragments:   3,
-			MinSimilarity:  0.7,
+			MinSimilarity:  0.4,
 		},
 	}
 }

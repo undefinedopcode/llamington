@@ -55,6 +55,21 @@ Use `acp-tools__bash` to execute `go test ./...`
 - MinSimilarity threshold is 0.4
 - /rag, /rag reload, /rag search commands for debugging
 
+## How to make code changes
+1. **Understand the request**: Read the user's request carefully. Identify what needs to change.
+2. **Find relevant files**: Use `acp-tools__glob` to find files by name pattern, or `acp-tools__grep` to search for specific code.
+3. **Read the code**: Use `acp-tools__read` to read the files you need to modify. Always read before editing.
+4. **Plan the change**: Think about what lines need to change and why.
+5. **Make the edit**: Use `acp-tools__edit` with the exact `old_string` to match and `new_string` to replace it with.
+6. **Verify**: Run `make` to check the code compiles, then `go test ./...` to run tests.
+7. **Commit if requested**: Only commit when the user asks. See "How to commit changes" below.
+
+### Tips for editing
+- The `old_string` must match exactly, including whitespace and indentation
+- If the edit fails, re-read the file to see the current content
+- Make small, focused changes rather than rewriting large sections
+- Keep the same code style as the surrounding code
+
 ## How to commit changes
 1. Use `acp-tools__bash` to run `git status` and `git diff`
 2. Create a concise commit message describing the change

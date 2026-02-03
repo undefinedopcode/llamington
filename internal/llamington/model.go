@@ -21,7 +21,7 @@ import (
 )
 
 // Version is the current version of llamington.
-const Version = "0.1.0"
+const Version = "0.1.1"
 
 // ChatMessage represents a message in the chat.
 type ChatMessage struct {

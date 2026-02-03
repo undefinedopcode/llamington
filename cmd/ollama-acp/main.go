@@ -27,7 +27,7 @@ import (
 
 const (
 	agentName    = "ollama-acp"
-	agentVersion = "0.1.0"
+	agentVersion = "0.1.1"
 )
 
 func main() {

@@ -1457,8 +1457,6 @@ func (m Model) renderBanner() string {
 	}
 
 	boxStyle := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("#808080")).
 		Padding(0, 1).
 		Width(boxWidth).Height(5)
 

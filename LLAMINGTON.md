@@ -25,6 +25,40 @@ Use `acp-tools__bash` to execute `go test ./...`
 2. Add case in `handleSlashCommand` function in same file
 3. Update /help case to document it
 
+## Adding a new MCP tool to ollama-acp-tools
+
+Location: `cmd/ollama-acp-tools/main.go`
+
+**Do NOT create a new file.** All tools go in main.go following this pattern:
+
+1. Add tool definition function returning `mcp.Tool`:
+```go
+func pingTool() mcp.Tool {
+    return mcp.Tool{
+        Name:        "ping",
+        Description: "Returns pong",
+        InputSchema: mcp.ToolInputSchema{
+            Type:       "object",
+            Properties: map[string]any{},
+        },
+    }
+}
+```
+
+2. Add handler function:
+```go
+func handlePing(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+    return textResult("pong"), nil
+}
+```
+
+3. Register in main() alongside other tools:
+```go
+s.AddTool(pingTool(), handlePing)
+```
+
+Look at existing tools like `bashTool()`/`handleBash()` for examples with parameters.
+
 ## Configuration files
 - Server config: `~/.ollama-acp/config.yaml` (internal/config/config.go)
 - TUI config: `~/.llamington/settings.json` (internal/llamington/config.go)

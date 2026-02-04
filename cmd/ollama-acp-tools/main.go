@@ -675,11 +675,22 @@ func handleEdit(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 
 	contentStr := string(content)
 
-	// Count occurrences
+	// Try exact match first
 	count := strings.Count(contentStr, oldString)
+	usedFuzzy := false
+
+	// If exact match fails, try whitespace-normalized matching
+	if count == 0 {
+		match, found := findFuzzyWhitespaceMatch(contentStr, oldString)
+		if found {
+			oldString = match
+			count = 1
+			usedFuzzy = true
+		}
+	}
 
 	if count == 0 {
-		return errorResult("old_string not found in file. Use acp-tools__read to verify the exact content before editing."), nil
+		return errorResult("old_string not found in file (tried exact and whitespace-tolerant matching). Use acp-tools__read to verify the content."), nil
 	}
 
 	if count > 1 && !replaceAll {
@@ -707,7 +718,66 @@ func handleEdit(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 	if replaceAll && count > 1 {
 		return textResultWithTodoReminder(fmt.Sprintf("Replaced %d occurrences", count)), nil
 	}
+	if usedFuzzy {
+		return textResultWithTodoReminder("Edit applied successfully (used whitespace-tolerant matching)"), nil
+	}
 	return textResultWithTodoReminder("Edit applied successfully"), nil
+}
+
+// normalizeWhitespace normalizes whitespace in a string for fuzzy matching:
+// - Collapses runs of spaces/tabs to a single space
+// - Trims trailing whitespace from each line
+// - Preserves line structure
+func normalizeWhitespace(s string) string {
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		// Collapse runs of horizontal whitespace to single space
+		var result strings.Builder
+		inWhitespace := false
+		for _, r := range line {
+			if r == ' ' || r == '\t' {
+				if !inWhitespace {
+					result.WriteRune(' ')
+					inWhitespace = true
+				}
+			} else {
+				result.WriteRune(r)
+				inWhitespace = false
+			}
+		}
+		lines[i] = strings.TrimRight(result.String(), " ")
+	}
+	return strings.Join(lines, "\n")
+}
+
+// findFuzzyWhitespaceMatch tries to find a match using whitespace-tolerant comparison.
+// Returns the actual string from content that matches, and whether a match was found.
+func findFuzzyWhitespaceMatch(content, target string) (string, bool) {
+	normalizedTarget := normalizeWhitespace(target)
+	targetLines := strings.Split(normalizedTarget, "\n")
+	contentLines := strings.Split(content, "\n")
+
+	if len(targetLines) > len(contentLines) {
+		return "", false
+	}
+
+	// Slide window over content lines looking for normalized match
+	for i := 0; i <= len(contentLines)-len(targetLines); i++ {
+		// Check if this window matches when normalized
+		match := true
+		for j := 0; j < len(targetLines); j++ {
+			if normalizeWhitespace(contentLines[i+j]) != targetLines[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			// Found a match - return the actual content (preserving original whitespace)
+			matchedLines := contentLines[i : i+len(targetLines)]
+			return strings.Join(matchedLines, "\n"), true
+		}
+	}
+	return "", false
 }
 
 func writeTool() mcp.Tool {

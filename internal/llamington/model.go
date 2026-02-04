@@ -1296,13 +1296,13 @@ func (m *Model) handleSessionUpdate(update acp.SessionUpdate) {
 			if text, ok := cb["text"].(string); ok {
 				m.streamBuffer.WriteString(text)
 
-				// Dynamic reasoning: detect intent statements
-				if m.config.RAG != nil && m.config.RAG.DynamicReasoning && m.ragManager != nil {
-					if intent := m.detectIntent(text); intent != "" {
-						// Queue a RAG lookup - we'll handle this via pendingIntent
-						m.pendingIntent = intent
-					}
-				}
+				// Dynamic reasoning: detect intent statements (disabled - too noisy)
+				// Enable with /rag dynamic if you want to experiment
+				// if m.config.RAG != nil && m.config.RAG.DynamicReasoning && m.ragManager != nil {
+				// 	if intent := m.detectIntent(text); intent != "" {
+				// 		m.pendingIntent = intent
+				// 	}
+				// }
 			}
 		}
 

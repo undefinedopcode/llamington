@@ -717,6 +717,7 @@ func handleEdit(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		} else {
 			errMsg += " Use acp-tools__read to verify the content."
 		}
+		errMsg += "\n\nTip: For inserting new code, use acp-tools__insert with a unique marker instead."
 		return errorResult(errMsg), nil
 	}
 

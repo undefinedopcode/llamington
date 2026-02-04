@@ -37,20 +37,36 @@ func validateFile(filePath string) (string, error) {
 	return "", nil // No validator for this file type
 }
 
-// validateGo checks Go syntax using gofmt -e (syntax errors only, no formatting).
+// validateGo checks Go code using go vet (catches syntax errors and semantic issues like missing imports).
 func validateGo(filePath string) (string, error) {
-	cmd := exec.Command("gofmt", "-e", filePath)
+	cmd := exec.Command("go", "vet", filePath)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
 	err := cmd.Run()
 	if err != nil {
-		// gofmt returns non-zero on syntax errors
+		// go vet returns non-zero on errors
 		errMsg := strings.TrimSpace(stderr.String())
 		if errMsg != "" {
-			return errMsg, nil
+			// Clean up the output - remove "# command-line-arguments" noise
+			lines := strings.Split(errMsg, "\n")
+			var cleaned []string
+			for _, line := range lines {
+				if strings.HasPrefix(line, "#") {
+					continue
+				}
+				if strings.HasPrefix(line, "vet: ") {
+					line = strings.TrimPrefix(line, "vet: ")
+				}
+				if line != "" {
+					cleaned = append(cleaned, line)
+				}
+			}
+			if len(cleaned) > 0 {
+				return strings.Join(cleaned, "\n"), nil
+			}
 		}
-		return fmt.Sprintf("gofmt error: %v", err), nil
+		return fmt.Sprintf("go vet error: %v", err), nil
 	}
 	return "", nil
 }

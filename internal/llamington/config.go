@@ -35,6 +35,10 @@ type RAGConfig struct {
 
 	// MinSimilarity is the minimum similarity threshold for retrieved fragments
 	MinSimilarity float32 `json:"minSimilarity,omitempty"`
+
+	// DynamicReasoning enables RAG lookups based on detected intent statements
+	// in the model's streaming output (experimental)
+	DynamicReasoning bool `json:"dynamicReasoning,omitempty"`
 }
 
 // Config holds llamington configuration.

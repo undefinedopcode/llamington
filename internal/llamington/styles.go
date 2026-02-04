@@ -12,6 +12,11 @@ type Styles struct {
 	SystemMessage  lipgloss.Style
 	CommandOutput  lipgloss.Style
 
+	// Dynamic reasoning RAG context (blue border)
+	ReasoningBorder lipgloss.Style
+	ReasoningLabel  lipgloss.Style
+	ReasoningText   lipgloss.Style
+
 	// Tool calls - left border style
 	ToolBorderPending   lipgloss.Style
 	ToolBorderRunning   lipgloss.Style
@@ -97,6 +102,18 @@ func DefaultStyles() Styles {
 			BorderForeground(lipgloss.Color("#555555")).
 			PaddingLeft(1).
 			Foreground(lipgloss.Color("#AAAAAA")),
+
+		// Dynamic reasoning RAG context
+		ReasoningBorder: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color("#4169E1")). // Royal Blue
+			PaddingLeft(1),
+		ReasoningLabel: lipgloss.NewStyle().
+			Background(lipgloss.Color("#4169E1")).
+			Foreground(lipgloss.Color("#FFFFFF")).
+			Padding(0, 1),
+		ReasoningText: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#87CEEB")), // Sky Blue
 
 		// Tool calls with left border
 		ToolBorderPending: lipgloss.NewStyle().
@@ -195,6 +212,18 @@ func lightTheme() Styles {
 			BorderForeground(lipgloss.Color("#AAAAAA")).
 			PaddingLeft(1).
 			Foreground(lipgloss.Color("#555555")),
+
+		// Dynamic reasoning RAG context
+		ReasoningBorder: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color("#0066CC")).
+			PaddingLeft(1),
+		ReasoningLabel: lipgloss.NewStyle().
+			Background(lipgloss.Color("#0066CC")).
+			Foreground(lipgloss.Color("#FFFFFF")).
+			Padding(0, 1),
+		ReasoningText: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#0066CC")),
 
 		ToolBorderPending: lipgloss.NewStyle().
 			Border(lipgloss.ThickBorder(), false, false, false, true).
@@ -305,6 +334,18 @@ func draculaTheme() Styles {
 			BorderForeground(lipgloss.Color(comment)).
 			PaddingLeft(1).
 			Foreground(lipgloss.Color(fg)),
+
+		// Dynamic reasoning RAG context
+		ReasoningBorder: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color(cyan)).
+			PaddingLeft(1),
+		ReasoningLabel: lipgloss.NewStyle().
+			Background(lipgloss.Color(cyan)).
+			Foreground(lipgloss.Color(bg)).
+			Padding(0, 1),
+		ReasoningText: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(cyan)),
 
 		ToolBorderPending: lipgloss.NewStyle().
 			Border(lipgloss.ThickBorder(), false, false, false, true).
@@ -418,6 +459,18 @@ func solarizedTheme() Styles {
 			PaddingLeft(1).
 			Foreground(lipgloss.Color(base1)),
 
+		// Dynamic reasoning RAG context
+		ReasoningBorder: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color(blue)).
+			PaddingLeft(1),
+		ReasoningLabel: lipgloss.NewStyle().
+			Background(lipgloss.Color(blue)).
+			Foreground(lipgloss.Color(base03)).
+			Padding(0, 1),
+		ReasoningText: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(blue)),
+
 		ToolBorderPending: lipgloss.NewStyle().
 			Border(lipgloss.ThickBorder(), false, false, false, true).
 			BorderForeground(lipgloss.Color(base01)).
@@ -527,6 +580,18 @@ func monokaiTheme() Styles {
 			PaddingLeft(1).
 			Foreground(lipgloss.Color(fg)),
 
+		// Dynamic reasoning RAG context
+		ReasoningBorder: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color(cyan)).
+			PaddingLeft(1),
+		ReasoningLabel: lipgloss.NewStyle().
+			Background(lipgloss.Color(cyan)).
+			Foreground(lipgloss.Color(bg)).
+			Padding(0, 1),
+		ReasoningText: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(cyan)),
+
 		ToolBorderPending: lipgloss.NewStyle().
 			Border(lipgloss.ThickBorder(), false, false, false, true).
 			BorderForeground(lipgloss.Color(comment)).
@@ -635,6 +700,18 @@ func nordTheme() Styles {
 			PaddingLeft(1).
 			Foreground(lipgloss.Color(snow0)),
 
+		// Dynamic reasoning RAG context
+		ReasoningBorder: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color(frost1)).
+			PaddingLeft(1),
+		ReasoningLabel: lipgloss.NewStyle().
+			Background(lipgloss.Color(frost1)).
+			Foreground(lipgloss.Color(polar0)).
+			Padding(0, 1),
+		ReasoningText: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(frost1)),
+
 		ToolBorderPending: lipgloss.NewStyle().
 			Border(lipgloss.ThickBorder(), false, false, false, true).
 			BorderForeground(lipgloss.Color(polar3)).
@@ -720,10 +797,11 @@ func gruvboxTheme() Styles {
 	green := "#b8bb26"
 	aqua := "#8ec07c"
 	orange := "#fe8019"
+	blue := "#83a598"
 
 	return Styles{
 		UserLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#83a598")). // blue
+			Foreground(lipgloss.Color(blue)).
 			Bold(true),
 		UserMessage: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(fg)),
@@ -740,6 +818,18 @@ func gruvboxTheme() Styles {
 			BorderForeground(lipgloss.Color(gray)).
 			PaddingLeft(1).
 			Foreground(lipgloss.Color(fg)),
+
+		// Dynamic reasoning RAG context
+		ReasoningBorder: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color(blue)).
+			PaddingLeft(1),
+		ReasoningLabel: lipgloss.NewStyle().
+			Background(lipgloss.Color(blue)).
+			Foreground(lipgloss.Color(bg)).
+			Padding(0, 1),
+		ReasoningText: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(blue)),
 
 		ToolBorderPending: lipgloss.NewStyle().
 			Border(lipgloss.ThickBorder(), false, false, false, true).
@@ -848,6 +938,18 @@ func tokyonightTheme() Styles {
 			BorderForeground(lipgloss.Color(comment)).
 			PaddingLeft(1).
 			Foreground(lipgloss.Color(fg)),
+
+		// Dynamic reasoning RAG context
+		ReasoningBorder: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color(blue)).
+			PaddingLeft(1),
+		ReasoningLabel: lipgloss.NewStyle().
+			Background(lipgloss.Color(blue)).
+			Foreground(lipgloss.Color(bg)).
+			Padding(0, 1),
+		ReasoningText: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(blue)),
 
 		ToolBorderPending: lipgloss.NewStyle().
 			Border(lipgloss.ThickBorder(), false, false, false, true).
@@ -959,6 +1061,18 @@ func catppuccinTheme() Styles {
 			PaddingLeft(1).
 			Foreground(lipgloss.Color(text)),
 
+		// Dynamic reasoning RAG context
+		ReasoningBorder: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color(blue)).
+			PaddingLeft(1),
+		ReasoningLabel: lipgloss.NewStyle().
+			Background(lipgloss.Color(blue)).
+			Foreground(lipgloss.Color(base)).
+			Padding(0, 1),
+		ReasoningText: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(blue)),
+
 		ToolBorderPending: lipgloss.NewStyle().
 			Border(lipgloss.ThickBorder(), false, false, false, true).
 			BorderForeground(lipgloss.Color(surface1)).
@@ -1067,6 +1181,18 @@ func onedarkTheme() Styles {
 			PaddingLeft(1).
 			Foreground(lipgloss.Color(fg)),
 
+		// Dynamic reasoning RAG context
+		ReasoningBorder: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color(blue)).
+			PaddingLeft(1),
+		ReasoningLabel: lipgloss.NewStyle().
+			Background(lipgloss.Color(blue)).
+			Foreground(lipgloss.Color(bg)).
+			Padding(0, 1),
+		ReasoningText: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(blue)),
+
 		ToolBorderPending: lipgloss.NewStyle().
 			Border(lipgloss.ThickBorder(), false, false, false, true).
 			BorderForeground(lipgloss.Color(comment)).
@@ -1173,6 +1299,18 @@ func githubDarkTheme() Styles {
 			BorderForeground(lipgloss.Color(muted)).
 			PaddingLeft(1).
 			Foreground(lipgloss.Color(fg)),
+
+		// Dynamic reasoning RAG context
+		ReasoningBorder: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color(blue)).
+			PaddingLeft(1),
+		ReasoningLabel: lipgloss.NewStyle().
+			Background(lipgloss.Color(blue)).
+			Foreground(lipgloss.Color(bg)).
+			Padding(0, 1),
+		ReasoningText: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(blue)),
 
 		ToolBorderPending: lipgloss.NewStyle().
 			Border(lipgloss.ThickBorder(), false, false, false, true).

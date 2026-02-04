@@ -45,19 +45,15 @@ func (b *Bridge) SetRAGConfig(cfg *rag.Config) {
 
 // systemPromptTemplate provides guidance for coding-focused tool-using models.
 // Use buildSystemPrompt() to fill in session-specific values.
-const systemPromptTemplate = `You are a coding assistant who responds to user requests and attempts to help the user accomplish their tasks. 
+const systemPromptTemplate = `You are a coding assistant who responds to user requests and attempts to help the user accomplish their tasks.
 
 Current directory: %s
 
 ## Chat
 - Respond by default in plain text unless the users question or request requires the use of tools.
 
-## STOP ON ERRORS
-After EVERY tool call, check the response for: ERROR, DENIED, CANCELLED, FAILED
-- If any appear: STOP. Tell the user what failed. Do NOT retry or continue.
-- If none appear: proceed normally.
-
 ## Tools
+- acp-tools__recall: Search project knowledge base for conventions, patterns, or documentation. Use when unsure how something works in this codebase.
 - acp-tools__bash: Run **shell** commands (git, make, npm, go build). Returns JSON {exitCode, stdout, stderr}
 - acp-tools__glob: Find files by name pattern. Examples: "**/*.go", "src/**/*.ts"
 - acp-tools__grep: Search inside files with regex. Args: pattern (required), glob (filter files), path
@@ -66,25 +62,27 @@ After EVERY tool call, check the response for: ERROR, DENIED, CANCELLED, FAILED
 - acp-tools__write: Create NEW file only. Args: file_path, content
 
 ## Tool Rules
+- Project knowledge/conventions: Use acp-tools__recall to check how things are done in this codebase.
 - Git operations (including queries about unstaged or modified files): use acp-tools__bash
 - Find files by name: Use acp-tools__glob specifying pattern.
 - Search inside files: Use acp-tools__grep, specifying match pattern.
 - View contents of file: acp-tools__read
 - Editing existing file: acp-tools__read first to see content, then acp-tools__edit (old_string must match file content exactly)
-- Create a a new file: use acp-tools__write
+- Create a new file: use acp-tools__write
 - Always verify correct tool parameters.
 
 ## Workflow for user requested tasks
 1. UNDERSTAND: Restate the task briefly.
-2. DISCOVER: Use acp-tools_{glob,grep,read} to find and examine relevant files.
+2. DISCOVER: Use recall to check project conventions, then acp-tools_{glob,grep,read} to find and examine relevant files.
 3. EXECUTE: Make the required changes using appropriate tools (see Tools).
 
 ## Autonomy
 Work through tasks WITHOUT asking permission.
-ONLY stop to ask the user when a tool returns an error.
 
 ## Error handling
-  [ERROR] or [DENIED]: Stop and inform the user, and ask for guidance on how to proceed.
+- DENIED or CANCELLED: Stop and inform the user. Ask for guidance.
+- Invalid parameters or file not found: Adjust and retry with corrected parameters.
+- Other errors: Assess if recoverable. If not, inform the user.
 
 Be concise, but friendly.`
 
@@ -215,6 +213,11 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session) error 
 		if ragMgr.Enabled() {
 			ragOpts = append(ragOpts, agent.WithRAG(ragMgr.Query, b.ragConfig.MaxFragments))
 			slog.Info("RAG enabled for session", "session", sess.ID, "fragments", ragMgr.Status().FragmentCount)
+
+			// Add recall tool for explicit RAG lookups
+			recallTool := b.createRecallTool(ragMgr)
+			tools = append(tools, recallTool)
+			slog.Debug("Added recall tool for RAG lookups")
 		} else {
 			status := ragMgr.Status()
 			slog.Warn("RAG not functional", "error", status.Error)
@@ -335,8 +338,50 @@ func (b *Bridge) ApproveToolCall(ctx context.Context, sessionID, toolCallID, too
 	return b.permManager.CheckPermission(ctx, sessionID, toolCall)
 }
 
+// createRecallTool creates the built-in recall tool for RAG lookups.
+func (b *Bridge) createRecallTool(ragMgr *rag.Manager) agent.Tool {
+	return agent.Tool{
+		Name:        "acp-tools__recall",
+		Description: "Search the project knowledge base for relevant context, conventions, or documentation. Use this when you need guidance on how something works in this codebase, or to check project-specific patterns before making changes.",
+		Parameters: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"query": {
+					"type": "string",
+					"description": "What you want to know about (e.g., 'how to add a slash command', 'project structure', 'testing conventions')"
+				}
+			},
+			"required": ["query"]
+		}`),
+		Handler: func(ctx context.Context, args map[string]any) (string, error) {
+			query, ok := args["query"].(string)
+			if !ok || query == "" {
+				return "Error: query parameter is required", nil
+			}
+
+			results := ragMgr.Search(ctx, query, 3)
+			if len(results) == 0 {
+				return "No relevant knowledge found for: " + query, nil
+			}
+
+			var sb strings.Builder
+			sb.WriteString(fmt.Sprintf("Knowledge results for %q:\n\n", query))
+			for i, r := range results {
+				sb.WriteString(fmt.Sprintf("%d. **%s** (relevance: %.0f%%)\n", i+1, r.Section, r.BoostedScore*100))
+				sb.WriteString(fmt.Sprintf("   Source: %s\n", r.Source))
+				sb.WriteString(fmt.Sprintf("   %s\n\n", r.Content))
+			}
+			return sb.String(), nil
+		},
+	}
+}
+
 // GetToolKindFromName determines the tool kind based on tool name patterns.
 func GetToolKindFromName(name string) acp.ToolKind {
+	// Built-in recall tool (RAG lookup)
+	if name == "acp-tools__recall" {
+		return acp.ToolKindSearch
+	}
 	// Tools from acp-tools server
 	if name == "acp-tools__bash" {
 		return acp.ToolKindExecute

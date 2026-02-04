@@ -3,6 +3,8 @@ package llamington
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/muesli/reflow/wordwrap"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/rag"
 	"github.com/undefinedopcode/ollama-acp/internal/transcript"
 	"github.com/undefinedopcode/ollama-acp/pkg/jsonrpc"
 )
@@ -150,6 +153,13 @@ type Model struct {
 
 	// Track if banner has been shown
 	bannerShown bool
+
+	// Dynamic reasoning RAG (experimental)
+	ragManager        *rag.Manager
+	intentBuffer      *strings.Builder // Accumulates text for sentence detection
+	lastIntentLookup  string           // Last intent we looked up (to avoid duplicates)
+	intentPatterns    []*regexp.Regexp // Patterns to detect intent statements
+	pendingIntent     string           // Intent detected, pending RAG lookup
 }
 
 // NewModel creates a new TUI model.
@@ -176,21 +186,54 @@ func NewModel(client *Client, handlers *Handlers, config *Config, teaChan chan t
 	history := NewHistory(500)
 	history.Load()
 
+	// Initialize dynamic reasoning RAG if enabled
+	var ragMgr *rag.Manager
+	intentPatterns := compileIntentPatterns()
+	if config.RAG != nil && config.RAG.DynamicReasoning {
+		ragConfig := rag.Config{
+			Enabled:        true,
+			EmbeddingModel: config.RAG.EmbeddingModel,
+			MaxFragments:   config.RAG.MaxFragments,
+			MinSimilarity:  config.RAG.MinSimilarity,
+		}
+		if ragConfig.EmbeddingModel == "" {
+			ragConfig.EmbeddingModel = "nomic-embed-text"
+		}
+		if ragConfig.MaxFragments == 0 {
+			ragConfig.MaxFragments = 3
+		}
+		if ragConfig.MinSimilarity == 0 {
+			ragConfig.MinSimilarity = 0.4
+		}
+		ragMgr = rag.NewManager(ragConfig)
+		// Load RAG data in background
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if err := ragMgr.Load(ctx, cwd); err != nil {
+				slog.Warn("Failed to load dynamic reasoning RAG", "error", err)
+			}
+		}()
+	}
+
 	return Model{
-		client:       client,
-		handlers:     handlers,
-		config:       config,
-		teaChan:      teaChan,
-		cwd:          cwd,
-		acpPath:      acpPath,
-		messages:     []ChatMessage{},
-		streamBuffer: &strings.Builder{},
-		toolCalls:    make(map[string]*ToolCallState),
-		textarea:     ta,
-		spinner:      sp,
-		styles:       styles,
-		themeName:    themeName,
-		history:      history,
+		client:         client,
+		handlers:       handlers,
+		config:         config,
+		teaChan:        teaChan,
+		cwd:            cwd,
+		acpPath:        acpPath,
+		messages:       []ChatMessage{},
+		streamBuffer:   &strings.Builder{},
+		toolCalls:      make(map[string]*ToolCallState),
+		textarea:       ta,
+		spinner:        sp,
+		styles:         styles,
+		themeName:      themeName,
+		history:        history,
+		ragManager:     ragMgr,
+		intentBuffer:   &strings.Builder{},
+		intentPatterns: intentPatterns,
 	}
 }
 
@@ -381,6 +424,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case SessionUpdateMsg:
 		m.handleSessionUpdate(msg.Update)
+		m.viewport.SetContent(m.renderChat())
+		m.viewport.GotoBottom()
+
+		// Check for pending intent from dynamic reasoning
+		if m.pendingIntent != "" {
+			intent := m.pendingIntent
+			m.pendingIntent = ""
+			return m, tea.Batch(m.listenForMessages(), m.performDynamicRAGLookup(intent))
+		}
+
+	case DynamicRAGResultMsg:
+		// Display RAG results as a reasoning message
+		m.messages = append(m.messages, ChatMessage{
+			Role:      "reasoning",
+			Content:   msg.Results,
+			Timestamp: time.Now(),
+		})
 		m.viewport.SetContent(m.renderChat())
 		m.viewport.GotoBottom()
 
@@ -689,6 +749,37 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 	case "/resume":
 		// Show session resume picker
 		return true, *m, m.showSessionDialog()
+
+	case "/rag":
+		// Handle /rag dynamic locally, pass others to server
+		if len(parts) >= 2 && parts[1] == "dynamic" {
+			if m.config.RAG == nil {
+				m.config.RAG = &RAGConfig{}
+			}
+			m.config.RAG.DynamicReasoning = !m.config.RAG.DynamicReasoning
+			status := "disabled"
+			if m.config.RAG.DynamicReasoning {
+				status = "enabled"
+			}
+			if err := m.config.Save(); err != nil {
+				m.messages = append(m.messages, ChatMessage{
+					Role:      "command",
+					Content:   fmt.Sprintf("Dynamic reasoning RAG: %s (failed to save: %v)", status, err),
+					Timestamp: time.Now(),
+				})
+			} else {
+				m.messages = append(m.messages, ChatMessage{
+					Role:      "command",
+					Content:   fmt.Sprintf("Dynamic reasoning RAG: %s", status),
+					Timestamp: time.Now(),
+				})
+			}
+			m.viewport.SetContent(m.renderChat())
+			m.viewport.GotoBottom()
+			return true, *m, m.listenForMessages()
+		}
+		// Other /rag commands go to server
+		return false, *m, nil
 
 	case "/theme":
 		if len(parts) < 2 {
@@ -1204,6 +1295,14 @@ func (m *Model) handleSessionUpdate(update acp.SessionUpdate) {
 		if cb, ok := update.Content.(map[string]any); ok {
 			if text, ok := cb["text"].(string); ok {
 				m.streamBuffer.WriteString(text)
+
+				// Dynamic reasoning: detect intent statements
+				if m.config.RAG != nil && m.config.RAG.DynamicReasoning && m.ragManager != nil {
+					if intent := m.detectIntent(text); intent != "" {
+						// Queue a RAG lookup - we'll handle this via pendingIntent
+						m.pendingIntent = intent
+					}
+				}
 			}
 		}
 
@@ -1337,6 +1436,14 @@ func (m Model) renderChat() string {
 			b.WriteString(m.styles.ErrorBox.Render(wrapped))
 			b.WriteString("\n")
 			currentLine += strings.Count(wrapped, "\n") + 2
+		case "reasoning":
+			// Dynamic reasoning RAG context (blue border)
+			header := m.styles.ReasoningLabel.Render("RAG Context")
+			wrapped := wordwrap.String(msg.Content, wrapWidth-3) // Account for border
+			content := m.styles.ReasoningText.Render(wrapped)
+			b.WriteString(m.styles.ReasoningBorder.Render(header + "\n" + content))
+			b.WriteString("\n")
+			currentLine += strings.Count(wrapped, "\n") + 3
 		case "tool":
 			if msg.ToolCall != nil {
 				msg.ToolCall.RenderY = currentLine
@@ -2016,4 +2123,121 @@ func (m Model) renderSessionDialog() string {
 	b.WriteString("\n\n[↑/↓] Select  [Enter] Resume  [Esc] Cancel")
 
 	return m.styles.DialogBox.Render(b.String())
+}
+
+// compileIntentPatterns returns compiled regex patterns for detecting intent statements.
+func compileIntentPatterns() []*regexp.Regexp {
+	patterns := []string{
+		// Direct intent statements - allow start of string, after period, or after newline
+		`(?i)(?:^|[.\n]\s*)(?:Now I (?:need to|should|will|must|want to|'ll)|Let me|I (?:need to|should|will|must|want to|'ll)|First,? I (?:need to|should|will|must|'ll))[^.!?\n]*[.!?]`,
+		// Goal statements
+		`(?i)(?:^|[.\n]\s*)(?:To do this,? I (?:need to|should|will)|In order to|My goal is to|I'm going to)[^.!?\n]*[.!?]`,
+		// Planning statements
+		`(?i)(?:^|[.\n]\s*)(?:The next step is|I'll start by|Let's|I can|I'll need to)[^.!?\n]*[.!?]`,
+	}
+
+	compiled := make([]*regexp.Regexp, 0, len(patterns))
+	for _, p := range patterns {
+		if r, err := regexp.Compile(p); err == nil {
+			compiled = append(compiled, r)
+		}
+	}
+	return compiled
+}
+
+// detectIntent checks the buffer for intent statements and returns the detected intent.
+func (m *Model) detectIntent(text string) string {
+	// Add text to intent buffer
+	m.intentBuffer.WriteString(text)
+	content := m.intentBuffer.String()
+
+	// Only check if we have a sentence boundary
+	if !strings.ContainsAny(content, ".!?") {
+		return ""
+	}
+
+	// Check each pattern
+	for _, pattern := range m.intentPatterns {
+		if matches := pattern.FindStringSubmatch(content); len(matches) > 0 {
+			// Extract the full intent statement
+			fullMatch := matches[0]
+
+			// Skip if we already looked up this intent (or very similar)
+			if m.lastIntentLookup != "" && strings.Contains(fullMatch, m.lastIntentLookup) {
+				continue
+			}
+
+			// Reset buffer, keeping only content after the match
+			idx := strings.Index(content, fullMatch)
+			if idx >= 0 {
+				remaining := content[idx+len(fullMatch):]
+				m.intentBuffer.Reset()
+				m.intentBuffer.WriteString(remaining)
+			}
+
+			// Clean up the intent for lookup
+			intent := strings.TrimSpace(fullMatch)
+			intent = strings.TrimPrefix(intent, ". ")
+			intent = strings.TrimPrefix(intent, ".")
+
+			m.lastIntentLookup = intent
+			return intent
+		}
+	}
+
+	// Keep buffer from growing too large
+	if len(content) > 500 {
+		m.intentBuffer.Reset()
+		m.intentBuffer.WriteString(content[len(content)-200:])
+	}
+
+	return ""
+}
+
+// performDynamicRAGLookup performs a RAG lookup for the detected intent.
+func (m *Model) performDynamicRAGLookup(intent string) tea.Cmd {
+	return func() tea.Msg {
+		if m.ragManager == nil {
+			return DynamicRAGResultMsg{
+				Intent:  intent,
+				Results: fmt.Sprintf("Detected: %q\n\n(RAG not initialized)", intent),
+			}
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		// Query RAG with the intent
+		results := m.ragManager.Search(ctx, intent, 2)
+		if len(results) == 0 {
+			return DynamicRAGResultMsg{
+				Intent:  intent,
+				Results: fmt.Sprintf("Detected: %q\n\n(No matching knowledge found)", intent),
+			}
+		}
+
+		// Format results
+		var sb strings.Builder
+		sb.WriteString(fmt.Sprintf("Detected: %q\n\n", intent))
+		for _, r := range results {
+			sb.WriteString(fmt.Sprintf("• [%.2f] %s\n", r.BoostedScore, r.Section))
+			// Truncate content
+			content := r.Content
+			if len(content) > 150 {
+				content = content[:150] + "..."
+			}
+			sb.WriteString(fmt.Sprintf("  %s\n\n", content))
+		}
+
+		return DynamicRAGResultMsg{
+			Intent:  intent,
+			Results: sb.String(),
+		}
+	}
+}
+
+// DynamicRAGResultMsg carries the result of a dynamic RAG lookup.
+type DynamicRAGResultMsg struct {
+	Intent  string
+	Results string
 }

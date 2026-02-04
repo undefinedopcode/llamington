@@ -1635,6 +1635,8 @@ func shortenToolName(title string) string {
 		return "Glob"
 	case strings.Contains(name, "grep"):
 		return "Grep"
+	case strings.Contains(name, "recall"):
+		return "Recall"
 	default:
 		// Try to extract last part after __ or /
 		if idx := strings.LastIndex(title, "__"); idx >= 0 {
@@ -1700,6 +1702,13 @@ func getToolSummary(tc *ToolCallState) string {
 				pattern = pattern[:37] + "..."
 			}
 			return pattern
+		}
+	case strings.Contains(name, "recall"):
+		if query := extractJSONField(input, "query"); query != "" {
+			if len(query) > 50 {
+				query = query[:47] + "..."
+			}
+			return fmt.Sprintf("%q", query)
 		}
 	}
 	return ""

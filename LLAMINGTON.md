@@ -59,6 +59,11 @@ s.AddTool(pingTool(), handlePing)
 
 Look at existing tools like `bashTool()`/`handleBash()` for examples with parameters.
 
+**Tip:** Use `acp-tools__insert` to add new code. Find a unique marker like `// --- Alias Tools` and insert before it:
+```json
+{"file_path": "cmd/ollama-acp-tools/main.go", "marker": "// --- Alias Tools", "position": "before", "content": "func pingTool() mcp.Tool {...}\n\nfunc handlePing(...) {...}\n"}
+```
+
 ## Configuration files
 - Server config: `~/.ollama-acp/config.yaml` (internal/config/config.go)
 - TUI config: `~/.llamington/settings.json` (internal/llamington/config.go)

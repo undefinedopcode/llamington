@@ -46,6 +46,13 @@ Args: file_path, old_string, new_string
 IMPORTANT: Always use acp-tools__read first. The old_string must match exactly.
 Do NOT use bash sed or awk.
 
+## Insert new code blocks
+Tool: acp-tools__insert
+Args: file_path, marker, position (before|after), content
+Use this to add new functions or code blocks. Find a unique marker line (like a comment
+"// --- Section") and insert before or after it. Easier than edit for multi-line insertions.
+Example: {"file_path": "main.go", "marker": "// --- Alias Tools", "position": "before", "content": "func newTool() {}"}
+
 ## Create a new file
 Tool: acp-tools__write
 Args: file_path, content

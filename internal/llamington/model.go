@@ -2,6 +2,7 @@ package llamington
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -50,10 +51,13 @@ type ToolCallState struct {
 
 // PermissionDialog state for the permission prompt.
 type PermissionDialog struct {
-	RequestID *jsonrpc.RequestID
-	ToolCall  acp.ToolCallInfo
-	Options   []acp.PermissionOption
-	Selected  int
+	RequestID    *jsonrpc.RequestID
+	ToolCall     acp.ToolCallInfo
+	Options      []acp.PermissionOption
+	Selected     int
+	ContentLines []string // Pre-rendered content lines for scrolling
+	ScrollOffset int      // Current scroll position
+	MaxVisible   int      // Max visible lines in content area
 }
 
 // ModelDialog state for the model selection dialog.
@@ -471,11 +475,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.listenForMessages()
 		}
 		m.permDialog = &PermissionDialog{
-			RequestID: msg.RequestID,
-			ToolCall:  msg.Request.ToolCall,
-			Options:   msg.Request.Options,
-			Selected:  0,
+			RequestID:  msg.RequestID,
+			ToolCall:   msg.Request.ToolCall,
+			Options:    msg.Request.Options,
+			Selected:   0,
+			MaxVisible: 12, // Default content height
 		}
+		m.permDialog.ContentLines = m.preparePermissionContent()
 
 	case ErrorMsg:
 		m.lastError = msg.Err.Error()
@@ -932,6 +938,11 @@ func (m Model) renderMarkdown(content string) string {
 }
 
 func (m Model) updatePermissionDialog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	maxScroll := len(m.permDialog.ContentLines) - m.permDialog.MaxVisible
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+
 	switch msg.Type {
 	case tea.KeyUp:
 		if m.permDialog.Selected > 0 {
@@ -959,6 +970,27 @@ func (m Model) updatePermissionDialog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		m.client.RespondToRequest(m.permDialog.RequestID, resp)
 		m.permDialog = nil
+	case tea.KeyRunes:
+		switch string(msg.Runes) {
+		case "j": // Scroll content down
+			if m.permDialog.ScrollOffset < maxScroll {
+				m.permDialog.ScrollOffset++
+			}
+		case "k": // Scroll content up
+			if m.permDialog.ScrollOffset > 0 {
+				m.permDialog.ScrollOffset--
+			}
+		}
+	case tea.KeyPgDown:
+		m.permDialog.ScrollOffset += m.permDialog.MaxVisible
+		if m.permDialog.ScrollOffset > maxScroll {
+			m.permDialog.ScrollOffset = maxScroll
+		}
+	case tea.KeyPgUp:
+		m.permDialog.ScrollOffset -= m.permDialog.MaxVisible
+		if m.permDialog.ScrollOffset < 0 {
+			m.permDialog.ScrollOffset = 0
+		}
 	}
 	return m, m.listenForMessages()
 }
@@ -1964,20 +1996,60 @@ func (m Model) renderStatus() string {
 func (m Model) renderPermissionDialog() string {
 	var b strings.Builder
 
+	// Constrain dialog width
+	maxWidth := m.width - 8
+	if maxWidth > 80 {
+		maxWidth = 80
+	}
+	if maxWidth < 40 {
+		maxWidth = 40
+	}
+
 	b.WriteString(m.styles.DialogTitle.Render(" Permission Required "))
 	b.WriteString("\n\n")
 
-	b.WriteString(fmt.Sprintf("Tool: %s\n", m.permDialog.ToolCall.Name))
-	if m.permDialog.ToolCall.RawInput != "" {
-		// Truncate long input
-		input := m.permDialog.ToolCall.RawInput
-		if len(input) > 100 {
-			input = input[:100] + "..."
+	// Tool name
+	toolName := shortenToolName(m.permDialog.ToolCall.Name)
+	b.WriteString(fmt.Sprintf("Tool: %s\n", toolName))
+
+	// Scrollable content area
+	if len(m.permDialog.ContentLines) > 0 {
+		b.WriteString("\n")
+
+		// Calculate visible range
+		start := m.permDialog.ScrollOffset
+		end := start + m.permDialog.MaxVisible
+		if end > len(m.permDialog.ContentLines) {
+			end = len(m.permDialog.ContentLines)
 		}
-		b.WriteString(fmt.Sprintf("Input: %s\n", input))
+
+		// Show scroll indicator if needed
+		if start > 0 {
+			b.WriteString(m.styles.ToolSummary.Render("  ↑ more above"))
+			b.WriteString("\n")
+		}
+
+		// Render visible lines
+		for i := start; i < end; i++ {
+			line := m.permDialog.ContentLines[i]
+			// Truncate long lines
+			if len(line) > maxWidth-4 {
+				line = line[:maxWidth-7] + "..."
+			}
+			b.WriteString(line)
+			b.WriteString("\n")
+		}
+
+		// Show scroll indicator if needed
+		if end < len(m.permDialog.ContentLines) {
+			b.WriteString(m.styles.ToolSummary.Render(fmt.Sprintf("  ↓ %d more lines", len(m.permDialog.ContentLines)-end)))
+			b.WriteString("\n")
+		}
 	}
+
 	b.WriteString("\n")
 
+	// Options
 	for i, opt := range m.permDialog.Options {
 		cursor := "  "
 		style := m.styles.OptionItem
@@ -1989,9 +2061,93 @@ func (m Model) renderPermissionDialog() string {
 		b.WriteString("\n")
 	}
 
-	b.WriteString("\n[Up/Down] Select  [Enter] Confirm  [Esc] Cancel")
+	// Help text
+	helpText := "[↑/↓] Select  [Enter] Confirm  [Esc] Cancel"
+	if len(m.permDialog.ContentLines) > m.permDialog.MaxVisible {
+		helpText = "[j/k] Scroll  [↑/↓] Select  [Enter] Confirm  [Esc] Cancel"
+	}
+	b.WriteString("\n" + m.styles.ToolSummary.Render(helpText))
 
-	return m.styles.DialogBox.Render(b.String())
+	return m.styles.DialogBox.MaxWidth(maxWidth).Render(b.String())
+}
+
+// preparePermissionContent generates the content lines for the permission dialog
+// with syntax highlighting for edit (diff) and write (code) operations.
+func (m Model) preparePermissionContent() []string {
+	name := strings.ToLower(m.permDialog.ToolCall.Name)
+	input := m.permDialog.ToolCall.RawInput
+	var lines []string
+
+	switch {
+	case strings.Contains(name, "edit"):
+		// Show diff view
+		filePath := extractJSONField(input, "file_path")
+		oldStr := extractJSONField(input, "old_string")
+		newStr := extractJSONField(input, "new_string")
+
+		if filePath != "" {
+			lines = append(lines, m.styles.ToolSummary.Render("File: "+shortPath(filePath)))
+			lines = append(lines, "")
+		}
+
+		if oldStr != "" {
+			for _, line := range strings.Split(oldStr, "\n") {
+				lines = append(lines, m.styles.ToolDiffRemove.Render("- "+line))
+			}
+		}
+		if newStr != "" {
+			for _, line := range strings.Split(newStr, "\n") {
+				lines = append(lines, m.styles.ToolDiffAdd.Render("+ "+line))
+			}
+		}
+
+	case strings.Contains(name, "write"):
+		// Show code content
+		filePath := extractJSONField(input, "file_path")
+		content := extractJSONField(input, "content")
+
+		if filePath != "" {
+			lines = append(lines, m.styles.ToolSummary.Render("File: "+shortPath(filePath)))
+			lines = append(lines, "")
+		}
+
+		if content != "" {
+			for _, line := range strings.Split(content, "\n") {
+				lines = append(lines, m.styles.ToolDetailText.Render(line))
+			}
+		}
+
+	case strings.Contains(name, "bash"):
+		// Show command
+		command := extractJSONField(input, "command")
+		if command != "" {
+			lines = append(lines, m.styles.ToolSummary.Render("Command:"))
+			for _, line := range strings.Split(command, "\n") {
+				lines = append(lines, "  "+line)
+			}
+		}
+
+	default:
+		// Generic JSON display
+		if input != "" {
+			lines = append(lines, m.styles.ToolSummary.Render("Input:"))
+			// Pretty print JSON if possible
+			var prettyJSON map[string]any
+			if err := json.Unmarshal([]byte(input), &prettyJSON); err == nil {
+				for k, v := range prettyJSON {
+					vStr := fmt.Sprintf("%v", v)
+					if len(vStr) > 50 {
+						vStr = vStr[:47] + "..."
+					}
+					lines = append(lines, fmt.Sprintf("  %s: %s", k, vStr))
+				}
+			} else {
+				lines = append(lines, "  "+input)
+			}
+		}
+	}
+
+	return lines
 }
 
 func (m Model) renderModelDialog() string {

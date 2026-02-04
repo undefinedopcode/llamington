@@ -94,7 +94,10 @@ func handleBash(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 
 	command, _ := args["command"].(string)
 	if command == "" {
-		return errorResult("command is required"), nil
+		return paramError("command", args,
+			[]string{"command"},
+			[]string{"cwd", "timeout_ms"},
+			`{"command": "go build ./..."}`), nil
 	}
 
 	// Determine timeout
@@ -184,7 +187,10 @@ func handleGlob(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 
 	pattern, _ := args["pattern"].(string)
 	if pattern == "" {
-		return errorResult("pattern is required"), nil
+		return paramError("pattern", args,
+			[]string{"pattern"},
+			[]string{"path"},
+			`{"pattern": "**/*.go"}`), nil
 	}
 
 	// Auto-prepend **/ for simple filenames without path symbols
@@ -311,7 +317,10 @@ func handleGrep(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 
 	pattern, _ := args["pattern"].(string)
 	if pattern == "" {
-		return errorResult("pattern is required"), nil
+		return paramError("pattern", args,
+			[]string{"pattern"},
+			[]string{"path", "glob", "output_mode"},
+			`{"pattern": "func main", "glob": "*.go"}`), nil
 	}
 
 	// Compile regex
@@ -514,7 +523,10 @@ func handleRead(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 
 	filePath, _ := args["file_path"].(string)
 	if filePath == "" {
-		return errorResult("file_path is required"), nil
+		return paramError("file_path", args,
+			[]string{"file_path"},
+			[]string{"offset", "limit", "line_numbers"},
+			`{"file_path": "src/main.go"}`), nil
 	}
 
 	// Handle relative paths using session CWD
@@ -642,14 +654,18 @@ func handleEdit(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		return errorResult("invalid arguments"), nil
 	}
 
+	editRequired := []string{"file_path", "old_string", "new_string"}
+	editOptional := []string{"replace_all"}
+	editExample := `{"file_path": "main.go", "old_string": "old text", "new_string": "new text"}`
+
 	filePath, _ := args["file_path"].(string)
 	if filePath == "" {
-		return errorResult("file_path is required"), nil
+		return paramError("file_path", args, editRequired, editOptional, editExample), nil
 	}
 
 	oldString, _ := args["old_string"].(string)
 	if oldString == "" {
-		return errorResult("old_string is required"), nil
+		return paramError("old_string", args, editRequired, editOptional, editExample), nil
 	}
 
 	newString, _ := args["new_string"].(string)
@@ -715,13 +731,22 @@ func handleEdit(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		return errorResult(fmt.Sprintf("failed to write file: %v", err)), nil
 	}
 
+	// Run syntax validation
+	var successMsg string
 	if replaceAll && count > 1 {
-		return textResultWithTodoReminder(fmt.Sprintf("Replaced %d occurrences", count)), nil
+		successMsg = fmt.Sprintf("Replaced %d occurrences", count)
+	} else if usedFuzzy {
+		successMsg = "Edit applied successfully (used whitespace-tolerant matching)"
+	} else {
+		successMsg = "Edit applied successfully"
 	}
-	if usedFuzzy {
-		return textResultWithTodoReminder("Edit applied successfully (used whitespace-tolerant matching)"), nil
+
+	// Check for syntax errors
+	if validationErr, err := validateFile(filePath); err == nil && validationErr != "" {
+		return textResultWithTodoReminder(fmt.Sprintf("%s\n\n%s", successMsg, formatValidationError(filePath, validationErr))), nil
 	}
-	return textResultWithTodoReminder("Edit applied successfully"), nil
+
+	return textResultWithTodoReminder(successMsg), nil
 }
 
 // normalizeWhitespace normalizes whitespace in a string for fuzzy matching:
@@ -807,14 +832,17 @@ func handleWrite(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRes
 		return errorResult("invalid arguments"), nil
 	}
 
+	writeRequired := []string{"file_path", "content"}
+	writeExample := `{"file_path": "new_file.go", "content": "package main\n..."}`
+
 	filePath, _ := args["file_path"].(string)
 	if filePath == "" {
-		return errorResult("file_path is required"), nil
+		return paramError("file_path", args, writeRequired, nil, writeExample), nil
 	}
 
 	content, ok := args["content"].(string)
 	if !ok {
-		return errorResult("content is required"), nil
+		return paramError("content", args, writeRequired, nil, writeExample), nil
 	}
 
 	// Handle relative paths using session CWD
@@ -843,10 +871,19 @@ func handleWrite(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRes
 		return errorResult(fmt.Sprintf("failed to write file: %v", err)), nil
 	}
 
+	var successMsg string
 	if isNew {
-		return textResultWithTodoReminder(fmt.Sprintf("Created %s", filePath)), nil
+		successMsg = fmt.Sprintf("Created %s", filePath)
+	} else {
+		successMsg = fmt.Sprintf("Wrote %s", filePath)
 	}
-	return textResultWithTodoReminder(fmt.Sprintf("Wrote %s", filePath)), nil
+
+	// Check for syntax errors
+	if validationErr, err := validateFile(filePath); err == nil && validationErr != "" {
+		return textResultWithTodoReminder(fmt.Sprintf("%s\n\n%s", successMsg, formatValidationError(filePath, validationErr))), nil
+	}
+
+	return textResultWithTodoReminder(successMsg), nil
 }
 
 // --- Todo Tools (simplified for small models) ---
@@ -1039,6 +1076,61 @@ func errorResult(message string) *mcp.CallToolResult {
 			mcp.TextContent{
 				Type: "text",
 				Text: "[ERROR] " + message,
+			},
+		},
+		IsError: true,
+	}
+}
+
+// paramError generates a helpful error message for missing/invalid parameters.
+func paramError(missing string, received map[string]any, required, optional []string, example string) *mcp.CallToolResult {
+	var b strings.Builder
+	b.WriteString(fmt.Sprintf("Missing required parameter: %s\n\n", missing))
+
+	// Show what was received
+	if len(received) > 0 {
+		var keys []string
+		for k := range received {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+
+		b.WriteString("Received: {")
+		for i, k := range keys {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			v := received[k]
+			switch val := v.(type) {
+			case string:
+				// Truncate long strings
+				if len(val) > 40 {
+					val = val[:40] + "..."
+				}
+				b.WriteString(fmt.Sprintf("%q: %q", k, val))
+			default:
+				b.WriteString(fmt.Sprintf("%q: %v", k, v))
+			}
+		}
+		b.WriteString("}\n")
+	} else {
+		b.WriteString("Received: (no parameters)\n")
+	}
+
+	// Show required and optional
+	b.WriteString(fmt.Sprintf("Required: %s\n", strings.Join(required, ", ")))
+	if len(optional) > 0 {
+		b.WriteString(fmt.Sprintf("Optional: %s\n", strings.Join(optional, ", ")))
+	}
+
+	// Show example
+	b.WriteString(fmt.Sprintf("\nExample: %s", example))
+
+	return &mcp.CallToolResult{
+		Content: []mcp.Content{
+			mcp.TextContent{
+				Type: "text",
+				Text: "[ERROR] " + b.String(),
 			},
 		},
 		IsError: true,

@@ -48,6 +48,7 @@ func main() {
 	s.AddTool(readTool(), handleRead)
 	s.AddTool(editTool(), handleEdit)
 	s.AddTool(writeTool(), handleWrite)
+	s.AddTool(insertTool(), handleInsert)
 
 	// Aliases for models trained on other tool-using systems
 	s.AddTool(strReplaceEditorTool(), handleStrReplaceEditor)
@@ -709,7 +710,14 @@ func handleEdit(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 	}
 
 	if count == 0 {
-		return errorResult("old_string not found in file (tried exact and whitespace-tolerant matching). Use acp-tools__read to verify the content."), nil
+		hint := findNearbyContentHint(contentStr, oldString)
+		errMsg := "old_string not found in file (tried exact and whitespace-tolerant matching)."
+		if hint != "" {
+			errMsg += "\n\n" + hint
+		} else {
+			errMsg += " Use acp-tools__read to verify the content."
+		}
+		return errorResult(errMsg), nil
 	}
 
 	if count > 1 && !replaceAll {
@@ -808,6 +816,110 @@ func findFuzzyWhitespaceMatch(content, target string) (string, bool) {
 	return "", false
 }
 
+// findNearbyContentHint searches for content similar to the target and returns
+// a helpful hint showing what's actually in the file near where they might have meant.
+func findNearbyContentHint(content, target string) string {
+	contentLines := strings.Split(content, "\n")
+	targetLines := strings.Split(target, "\n")
+
+	if len(targetLines) == 0 {
+		return ""
+	}
+
+	// Get first non-empty line of target for searching
+	var searchLine string
+	for _, line := range targetLines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed != "" {
+			searchLine = trimmed
+			break
+		}
+	}
+	if searchLine == "" {
+		return ""
+	}
+
+	// Extract key identifiers from the search line (function names, variable names, etc.)
+	// Look for words that might be unique identifiers
+	words := regexp.MustCompile(`\w+`).FindAllString(searchLine, -1)
+
+	// Find lines containing any of the key words
+	type match struct {
+		lineNum int
+		line    string
+		score   int
+	}
+	var matches []match
+
+	for i, line := range contentLines {
+		score := 0
+		lineLower := strings.ToLower(line)
+		for _, word := range words {
+			if len(word) >= 3 { // Only match words of 3+ chars
+				if strings.Contains(lineLower, strings.ToLower(word)) {
+					score++
+				}
+			}
+		}
+		if score > 0 {
+			matches = append(matches, match{lineNum: i + 1, line: line, score: score})
+		}
+	}
+
+	if len(matches) == 0 {
+		return ""
+	}
+
+	// Sort by score descending, take best matches
+	for i := 0; i < len(matches)-1; i++ {
+		for j := i + 1; j < len(matches); j++ {
+			if matches[j].score > matches[i].score {
+				matches[i], matches[j] = matches[j], matches[i]
+			}
+		}
+	}
+
+	// Show top 3 matches with context
+	var hints []string
+	seen := make(map[int]bool)
+
+	for _, m := range matches {
+		if len(hints) >= 3 {
+			break
+		}
+		if seen[m.lineNum] {
+			continue
+		}
+		seen[m.lineNum] = true
+
+		// Show the matching line with a couple lines of context
+		startLine := m.lineNum - 2
+		if startLine < 1 {
+			startLine = 1
+		}
+		endLine := m.lineNum + 2
+		if endLine > len(contentLines) {
+			endLine = len(contentLines)
+		}
+
+		var contextLines []string
+		for i := startLine; i <= endLine; i++ {
+			marker := "  "
+			if i == m.lineNum {
+				marker = "> "
+			}
+			contextLines = append(contextLines, fmt.Sprintf("%s%4d: %s", marker, i, contentLines[i-1]))
+		}
+		hints = append(hints, strings.Join(contextLines, "\n"))
+	}
+
+	if len(hints) == 0 {
+		return ""
+	}
+
+	return fmt.Sprintf("Similar content found at these locations:\n\n%s\n\nUse acp-tools__read with offset/limit to see more context.", strings.Join(hints, "\n\n---\n\n"))
+}
+
 func writeTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "write",
@@ -880,6 +992,148 @@ func handleWrite(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRes
 	} else {
 		successMsg = fmt.Sprintf("Wrote %s", filePath)
 	}
+
+	// Check for syntax errors
+	if validationErr, err := validateFile(filePath); err == nil && validationErr != "" {
+		return textResultWithTodoReminder(fmt.Sprintf("%s\n\n%s", successMsg, formatValidationError(filePath, validationErr))), nil
+	}
+
+	return textResultWithTodoReminder(successMsg), nil
+}
+
+func insertTool() mcp.Tool {
+	return mcp.Tool{
+		Name:        "insert",
+		Description: "Insert content before or after a unique marker line in a file. Easier than edit for adding new functions or code blocks. The marker must appear exactly once in the file.",
+		InputSchema: mcp.ToolInputSchema{
+			Type: "object",
+			Properties: map[string]any{
+				"file_path": map[string]any{
+					"type":        "string",
+					"description": "Path to the file to modify",
+				},
+				"marker": map[string]any{
+					"type":        "string",
+					"description": "Unique line or text to find (must appear exactly once). Tip: use comment markers like '// --- Section Name'",
+				},
+				"position": map[string]any{
+					"type":        "string",
+					"enum":        []string{"before", "after"},
+					"description": "Insert 'before' or 'after' the marker line",
+				},
+				"content": map[string]any{
+					"type":        "string",
+					"description": "Content to insert (will be placed on its own line(s))",
+				},
+			},
+			Required: []string{"file_path", "marker", "position", "content"},
+		},
+	}
+}
+
+func handleInsert(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args, ok := req.Params.Arguments.(map[string]any)
+	if !ok {
+		return errorResult("invalid arguments"), nil
+	}
+
+	insertRequired := []string{"file_path", "marker", "position", "content"}
+	insertExample := `{"file_path": "main.go", "marker": "// --- Section", "position": "before", "content": "func newFunc() {}\n"}`
+
+	filePath, _ := args["file_path"].(string)
+	if filePath == "" {
+		return paramError("file_path", args, insertRequired, nil, insertExample), nil
+	}
+
+	marker, _ := args["marker"].(string)
+	if marker == "" {
+		return paramError("marker", args, insertRequired, nil, insertExample), nil
+	}
+
+	position, _ := args["position"].(string)
+	if position != "before" && position != "after" {
+		return paramError("position", args, insertRequired, nil, insertExample), nil
+	}
+
+	content, _ := args["content"].(string)
+	if content == "" {
+		return paramError("content", args, insertRequired, nil, insertExample), nil
+	}
+
+	// Handle relative paths using session CWD
+	if !filepath.IsAbs(filePath) {
+		if sessionCWD := os.Getenv("ACP_SESSION_CWD"); sessionCWD != "" {
+			filePath = filepath.Join(sessionCWD, filePath)
+		}
+	}
+
+	// Read file contents
+	fileContent, err := os.ReadFile(filePath)
+	if err != nil {
+		return errorResult(fmt.Sprintf("failed to read file: %v", err)), nil
+	}
+
+	lines := strings.Split(string(fileContent), "\n")
+
+	// Find the marker line
+	var markerIndices []int
+	for i, line := range lines {
+		if strings.Contains(line, marker) {
+			markerIndices = append(markerIndices, i)
+		}
+	}
+
+	if len(markerIndices) == 0 {
+		hint := findNearbyContentHint(string(fileContent), marker)
+		errMsg := fmt.Sprintf("marker %q not found in file.", marker)
+		if hint != "" {
+			errMsg += "\n\n" + hint
+		}
+		return errorResult(errMsg), nil
+	}
+
+	if len(markerIndices) > 1 {
+		// Show where the marker appears
+		var locations []string
+		for _, idx := range markerIndices {
+			lineNum := idx + 1
+			preview := lines[idx]
+			if len(preview) > 60 {
+				preview = preview[:60] + "..."
+			}
+			locations = append(locations, fmt.Sprintf("  Line %d: %s", lineNum, preview))
+		}
+		return errorResult(fmt.Sprintf("marker %q found %d times (must be unique):\n%s\n\nUse a more specific marker.",
+			marker, len(markerIndices), strings.Join(locations, "\n"))), nil
+	}
+
+	// Insert content
+	markerIdx := markerIndices[0]
+	var newLines []string
+
+	if position == "before" {
+		newLines = append(newLines, lines[:markerIdx]...)
+		newLines = append(newLines, strings.Split(content, "\n")...)
+		newLines = append(newLines, lines[markerIdx:]...)
+	} else { // after
+		newLines = append(newLines, lines[:markerIdx+1]...)
+		newLines = append(newLines, strings.Split(content, "\n")...)
+		newLines = append(newLines, lines[markerIdx+1:]...)
+	}
+
+	newContent := strings.Join(newLines, "\n")
+
+	// Write back to file (preserve original permissions)
+	info, err := os.Stat(filePath)
+	if err != nil {
+		return errorResult(fmt.Sprintf("failed to stat file: %v", err)), nil
+	}
+
+	if err := os.WriteFile(filePath, []byte(newContent), info.Mode()); err != nil {
+		return errorResult(fmt.Sprintf("failed to write file: %v", err)), nil
+	}
+
+	successMsg := fmt.Sprintf("Inserted %s %q at line %d", position, marker, markerIndices[0]+1)
 
 	// Check for syntax errors
 	if validationErr, err := validateFile(filePath); err == nil && validationErr != "" {

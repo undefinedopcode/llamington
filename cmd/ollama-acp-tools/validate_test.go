@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -199,5 +200,170 @@ func TestParamErrorTruncatesLongStrings(t *testing.T) {
 	}
 	if !strings.Contains(text, "...") {
 		t.Error("expected truncation indicator '...'")
+	}
+}
+
+func TestFindNearbyContentHint(t *testing.T) {
+	content := `package main
+
+func handleFoo() {
+	// do foo stuff
+}
+
+func handleBar() {
+	// do bar stuff
+}
+
+func handleBaz() {
+	// do baz stuff
+}
+`
+	// Looking for handleBar but with wrong content
+	target := `func handleBar() {
+	// wrong content here
+}`
+	hint := findNearbyContentHint(content, target)
+
+	if hint == "" {
+		t.Error("expected to find nearby content hint")
+	}
+	if !strings.Contains(hint, "handleBar") {
+		t.Errorf("hint should mention handleBar, got: %s", hint)
+	}
+	if !strings.Contains(hint, "Similar content found") {
+		t.Errorf("hint should have header, got: %s", hint)
+	}
+}
+
+func TestFindNearbyContentHintNoMatch(t *testing.T) {
+	content := `package main
+
+func main() {
+	fmt.Println("hello")
+}
+`
+	// Looking for something completely unrelated
+	target := "xyzzyNotInFile"
+	hint := findNearbyContentHint(content, target)
+
+	if hint != "" {
+		t.Errorf("expected no hint for unrelated content, got: %s", hint)
+	}
+}
+
+func TestHandleInsert(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	testFile := filepath.Join(tmpDir, "test.go")
+
+	initial := `package main
+
+// --- Marker ---
+
+func main() {
+}
+`
+	if err := os.WriteFile(testFile, []byte(initial), 0644); err != nil {
+		t.Fatalf("failed to write test file: %v", err)
+	}
+
+	// Test insert before marker
+	req := mcp.CallToolRequest{}
+	req.Params.Arguments = map[string]any{
+		"file_path": testFile,
+		"marker":    "// --- Marker ---",
+		"position":  "before",
+		"content":   "// inserted before",
+	}
+
+	result, err := handleInsert(ctx, req)
+	if err != nil {
+		t.Fatalf("handleInsert error: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("expected success, got error: %v", result.Content)
+	}
+
+	content, _ := os.ReadFile(testFile)
+	if !strings.Contains(string(content), "// inserted before\n// --- Marker ---") {
+		t.Errorf("content not inserted before marker: %s", content)
+	}
+}
+
+func TestHandleInsertAfter(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	testFile := filepath.Join(tmpDir, "test.go")
+
+	initial := `package main
+
+// --- Marker ---
+
+func main() {
+}
+`
+	if err := os.WriteFile(testFile, []byte(initial), 0644); err != nil {
+		t.Fatalf("failed to write test file: %v", err)
+	}
+
+	req := mcp.CallToolRequest{}
+	req.Params.Arguments = map[string]any{
+		"file_path": testFile,
+		"marker":    "// --- Marker ---",
+		"position":  "after",
+		"content":   "// inserted after",
+	}
+
+	result, err := handleInsert(ctx, req)
+	if err != nil {
+		t.Fatalf("handleInsert error: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("expected success, got error: %v", result.Content)
+	}
+
+	content, _ := os.ReadFile(testFile)
+	if !strings.Contains(string(content), "// --- Marker ---\n// inserted after") {
+		t.Errorf("content not inserted after marker: %s", content)
+	}
+}
+
+func TestHandleInsertDuplicateMarker(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	testFile := filepath.Join(tmpDir, "test.go")
+
+	// File with duplicate markers
+	initial := `package main
+
+// --- Marker ---
+func foo() {}
+
+// --- Marker ---
+func bar() {}
+`
+	if err := os.WriteFile(testFile, []byte(initial), 0644); err != nil {
+		t.Fatalf("failed to write test file: %v", err)
+	}
+
+	req := mcp.CallToolRequest{}
+	req.Params.Arguments = map[string]any{
+		"file_path": testFile,
+		"marker":    "// --- Marker ---",
+		"position":  "before",
+		"content":   "// should fail",
+	}
+
+	result, err := handleInsert(ctx, req)
+	if err != nil {
+		t.Fatalf("handleInsert error: %v", err)
+	}
+	if !result.IsError {
+		t.Fatal("expected error for duplicate marker")
+	}
+
+	text := result.Content[0].(mcp.TextContent).Text
+	if !strings.Contains(text, "found 2 times") {
+		t.Errorf("error should mention duplicate count, got: %s", text)
 	}
 }

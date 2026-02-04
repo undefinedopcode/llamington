@@ -187,6 +187,28 @@ func (a *Agent) RunStreaming(ctx context.Context, prompt string, callbacks *Agen
 
 		// Execute tool calls
 		for _, call := range resp.ToolCalls {
+			// Check if tool exists before requesting approval
+			toolExists := false
+			for i := range a.tools {
+				if a.tools[i].Name == call.Name {
+					toolExists = true
+					break
+				}
+			}
+			if !toolExists {
+				errMsg := fmt.Sprintf("[ERROR] Unknown tool: %s. Check available tools and try again.", call.Name)
+				a.messages = append(a.messages, Message{
+					Role:       RoleTool,
+					ToolCallID: call.ID,
+					Name:       call.Name,
+					Content:    errMsg,
+				})
+				if callbacks != nil && callbacks.OnToolResult != nil {
+					callbacks.OnToolResult(call, errMsg, true)
+				}
+				continue
+			}
+
 			// Check approval first (sends "pending" status)
 			if callbacks != nil && callbacks.OnApproval != nil {
 				approved, err := callbacks.OnApproval(call)

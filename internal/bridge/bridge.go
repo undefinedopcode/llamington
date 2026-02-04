@@ -212,7 +212,7 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session) error 
 		b.ragManagers[sess.ID] = ragMgr
 		if ragMgr.Enabled() {
 			ragOpts = append(ragOpts, agent.WithRAG(ragMgr.Query, b.ragConfig.MaxFragments))
-			slog.Info("RAG enabled for session", "session", sess.ID, "fragments", ragMgr.Status().FragmentCount)
+			slog.Debug("RAG enabled for session", "session", sess.ID, "fragments", ragMgr.Status().FragmentCount)
 
 			// Add recall tool for explicit RAG lookups
 			recallTool := b.createRecallTool(ragMgr)

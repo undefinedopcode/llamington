@@ -143,7 +143,7 @@ func (m *Manager) Load(ctx context.Context, projectDir string) error {
 	}
 
 	m.fragments = allFragments
-	slog.Info("RAG loaded", "fragments", len(allFragments), "model", m.config.EmbeddingModel)
+	slog.Debug("RAG loaded", "fragments", len(allFragments), "model", m.config.EmbeddingModel)
 	return nil
 }
 

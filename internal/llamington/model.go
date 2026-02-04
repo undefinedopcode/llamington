@@ -474,12 +474,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.client.RespondToRequest(msg.RequestID, resp)
 			return m, m.listenForMessages()
 		}
+		// Calculate max visible based on window height
+		maxVisible := m.height/2 - 8
+		if maxVisible < 8 {
+			maxVisible = 8
+		}
+		if maxVisible > 24 {
+			maxVisible = 24
+		}
 		m.permDialog = &PermissionDialog{
 			RequestID:  msg.RequestID,
 			ToolCall:   msg.Request.ToolCall,
 			Options:    msg.Request.Options,
 			Selected:   0,
-			MaxVisible: 12, // Default content height
+			MaxVisible: maxVisible,
 		}
 		m.permDialog.ContentLines = m.preparePermissionContent()
 
@@ -1996,13 +2004,10 @@ func (m Model) renderStatus() string {
 func (m Model) renderPermissionDialog() string {
 	var b strings.Builder
 
-	// Constrain dialog width
-	maxWidth := m.width - 8
-	if maxWidth > 80 {
-		maxWidth = 80
-	}
-	if maxWidth < 40 {
-		maxWidth = 40
+	// Use most of window width, with some padding
+	maxWidth := m.width - 12
+	if maxWidth < 60 {
+		maxWidth = 60
 	}
 
 	b.WriteString(m.styles.DialogTitle.Render(" Permission Required "))
@@ -2029,14 +2034,9 @@ func (m Model) renderPermissionDialog() string {
 			b.WriteString("\n")
 		}
 
-		// Render visible lines
+		// Render visible lines (already styled, don't truncate - let dialog box handle it)
 		for i := start; i < end; i++ {
-			line := m.permDialog.ContentLines[i]
-			// Truncate long lines
-			if len(line) > maxWidth-4 {
-				line = line[:maxWidth-7] + "..."
-			}
-			b.WriteString(line)
+			b.WriteString(m.permDialog.ContentLines[i])
 			b.WriteString("\n")
 		}
 
@@ -2068,7 +2068,7 @@ func (m Model) renderPermissionDialog() string {
 	}
 	b.WriteString("\n" + m.styles.ToolSummary.Render(helpText))
 
-	return m.styles.DialogBox.MaxWidth(maxWidth).Render(b.String())
+	return m.styles.DialogBox.Width(maxWidth).Render(b.String())
 }
 
 // preparePermissionContent generates the content lines for the permission dialog

@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
 	"github.com/undefinedopcode/ollama-acp/internal/agent"
@@ -168,7 +169,8 @@ func (s *Server) handleInitialize(ctx context.Context, params json.RawMessage) (
 				{Name: "context", Description: "Show token usage and context info"},
 				{Name: "model", Description: "Show or switch model (preserves context)", Args: "[name]"},
 				{Name: "models", Description: "List available Ollama models"},
-				{Name: "rag", Description: "Show RAG status or manage knowledge", Args: "[reload|search <query>]"},
+				{Name: "time", Description: "Display current time"},
+		{Name: "rag", Description: "Show RAG status or manage knowledge", Args: "[reload|search <query>]"},
 			},
 		},
 		AgentInfo: &acp.Implementation{
@@ -519,6 +521,7 @@ func (s *Server) handleSlashCommand(ctx context.Context, sess *session.Session, 
 		// List available commands
 		result = "Available commands:\n"
 		result += "  /help           - List available commands\n"
+		result += "  /time           - Display current time\n"
 		result += "  /clear          - Clear conversation history\n"
 		result += "  /compact        - Compress context by summarizing old messages\n"
 		result += "  /context        - Show token usage and context info\n"
@@ -607,6 +610,10 @@ func (s *Server) handleSlashCommand(ctx context.Context, sess *session.Session, 
 			}
 			result = strings.TrimSuffix(result, "\n")
 		}
+
+	case "time":
+		// Show current time
+		result = fmt.Sprintf("Current time: %s", time.Now().Format(time.RFC3339))
 
 	case "rag":
 		// RAG management commands

@@ -48,6 +48,9 @@ func main() {
 	s.AddTool(readTool(), handleRead)
 	s.AddTool(editTool(), handleEdit)
 	s.AddTool(writeTool(), handleWrite)
+
+	// Aliases for models trained on other tool-using systems
+	s.AddTool(strReplaceEditorTool(), handleStrReplaceEditor)
 	// Todo tools disabled - reasoning models have their own planning
 	// s.AddTool(todoStartTool(), handleTodoStart)
 	// s.AddTool(todoDoneTool(), handleTodoDone)
@@ -884,6 +887,77 @@ func handleWrite(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRes
 	}
 
 	return textResultWithTodoReminder(successMsg), nil
+}
+
+// --- Alias Tools (for models trained on other systems) ---
+
+// strReplaceEditorTool provides compatibility for models trained on Claude Code / Anthropic tool names.
+func strReplaceEditorTool() mcp.Tool {
+	return mcp.Tool{
+		Name:        "str_replace_editor",
+		Description: "Alias for 'edit'. Replace text in a file. Accepts both (path, old_str, new_str) and (file_path, old_string, new_string) parameter styles.",
+		InputSchema: mcp.ToolInputSchema{
+			Type: "object",
+			Properties: map[string]any{
+				"path": map[string]any{
+					"type":        "string",
+					"description": "File path (alias: file_path)",
+				},
+				"file_path": map[string]any{
+					"type":        "string",
+					"description": "File path",
+				},
+				"old_str": map[string]any{
+					"type":        "string",
+					"description": "Text to find (alias: old_string)",
+				},
+				"old_string": map[string]any{
+					"type":        "string",
+					"description": "Text to find",
+				},
+				"new_str": map[string]any{
+					"type":        "string",
+					"description": "Replacement text (alias: new_string)",
+				},
+				"new_string": map[string]any{
+					"type":        "string",
+					"description": "Replacement text",
+				},
+			},
+		},
+	}
+}
+
+// handleStrReplaceEditor translates Claude Code style params to our edit params.
+func handleStrReplaceEditor(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args, ok := req.Params.Arguments.(map[string]any)
+	if !ok {
+		return errorResult("invalid arguments"), nil
+	}
+
+	// Translate params: accept both styles
+	// path -> file_path
+	if _, hasFilePath := args["file_path"]; !hasFilePath {
+		if path, hasPath := args["path"]; hasPath {
+			args["file_path"] = path
+		}
+	}
+	// old_str -> old_string
+	if _, hasOldString := args["old_string"]; !hasOldString {
+		if oldStr, hasOldStr := args["old_str"]; hasOldStr {
+			args["old_string"] = oldStr
+		}
+	}
+	// new_str -> new_string
+	if _, hasNewString := args["new_string"]; !hasNewString {
+		if newStr, hasNewStr := args["new_str"]; hasNewStr {
+			args["new_string"] = newStr
+		}
+	}
+
+	// Update the request and delegate to handleEdit
+	req.Params.Arguments = args
+	return handleEdit(ctx, req)
 }
 
 // --- Todo Tools (simplified for small models) ---

@@ -30,3 +30,12 @@ go test ./...
 - Client capabilities (fs, terminal) are exposed as MCP tools to MCPHost
 - Permission checks use category-based rules (read=auto, write=ask)
 - Each session gets its own MCPHost instance and transcript file
+
+## Optional Validation Tools
+
+Syntax validation runs automatically after edit/write operations.
+Install these for full coverage (validators are skipped if tools aren't found):
+
+- **Python**: `python3` for `.py` files
+- **Node.js**: `node` for `.js` files
+- **TypeScript**: `tsc` for `.ts` files (falls back to `node`)

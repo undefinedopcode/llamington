@@ -609,6 +609,18 @@ func handleRead(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		linesRead++
 	}
 
+	// Count remaining lines to detect truncation
+	truncated := false
+	totalLines := lineNum
+	if linesRead >= limit {
+		for scanner.Scan() {
+			totalLines++
+		}
+		if totalLines > lineNum {
+			truncated = true
+		}
+	}
+
 	if err := scanner.Err(); err != nil {
 		return errorResult(fmt.Sprintf("error reading file: %v", err)), nil
 	}
@@ -620,7 +632,13 @@ func handleRead(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		return textResult("(empty file)"), nil
 	}
 
-	return textResultWithTodoReminder(strings.TrimSuffix(output.String(), "\n")), nil
+	result := strings.TrimSuffix(output.String(), "\n")
+	if truncated {
+		lastLine := offset + linesRead - 1
+		result += fmt.Sprintf("\n\n[WARNING: output truncated. Showing lines %d-%d of %d total. Use offset=%d to continue reading.]", offset, lastLine, totalLines, lastLine+1)
+	}
+
+	return textResultWithTodoReminder(result), nil
 }
 
 func editTool() mcp.Tool {

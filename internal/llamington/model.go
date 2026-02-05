@@ -338,12 +338,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 		case tea.KeyEnter:
+			// Plain Enter sends message; Alt+Enter inserts newline
+			// Note: Shift+Enter detection varies by terminal - Alt+Enter is more reliable
 			if !msg.Alt && !m.pendingPrompt {
 				return m.sendPrompt()
 			}
+			// Alt+Enter (or other modified Enter): insert newline
+			if msg.Alt {
+				m.textarea.InsertString("\n")
+				return m, nil
+			}
 		case tea.KeyTab:
-			// Toggle tool expansion
+			// Toggle tool expansion (last tool only)
 			m.toggleLastToolExpansion()
+			m.viewport.SetContent(m.renderChat())
+		case tea.KeyShiftTab:
+			// Toggle all tool expansions
+			m.toggleAllToolExpansion()
 			m.viewport.SetContent(m.renderChat())
 		case tea.KeyUp:
 			// Navigate history (only when textarea is single line or at top)
@@ -913,6 +924,29 @@ func (m *Model) toggleLastToolExpansion() {
 		if m.messages[i].Role == "tool" && m.messages[i].ToolCall != nil {
 			m.messages[i].ToolCall.Expanded = !m.messages[i].ToolCall.Expanded
 			return
+		}
+	}
+}
+
+// toggleAllToolExpansion toggles all tool calls to expanded or collapsed.
+// If any are collapsed, expand all. If all are expanded, collapse all.
+func (m *Model) toggleAllToolExpansion() {
+	// First pass: check if any tools are collapsed
+	anyCollapsed := false
+	for i := range m.messages {
+		if m.messages[i].Role == "tool" && m.messages[i].ToolCall != nil {
+			if !m.messages[i].ToolCall.Expanded {
+				anyCollapsed = true
+				break
+			}
+		}
+	}
+
+	// Second pass: set all to the target state
+	targetExpanded := anyCollapsed // If any collapsed, expand all; otherwise collapse all
+	for i := range m.messages {
+		if m.messages[i].Role == "tool" && m.messages[i].ToolCall != nil {
+			m.messages[i].ToolCall.Expanded = targetExpanded
 		}
 	}
 }
@@ -2065,6 +2099,33 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 			}
 		}
 
+	case strings.Contains(name, "replace_lines"):
+		// Show diff-like output with syntax highlighting (similar to edit)
+		filePath := extractJSONField(tc.RawInput, "file_path")
+		newStr := extractJSONField(tc.RawInput, "new_content")
+		// Old content comes from the tool output JSON
+		oldStr := extractJSONField(extractMCPText(tc.RawOutput), "old_content")
+		if oldStr != "" || newStr != "" {
+			for _, line := range strings.Split(oldStr, "\n") {
+				if len(line) > wrapWidth-2 {
+					line = line[:wrapWidth-5] + "..."
+				}
+				highlighted := highlightLine(line, filePath, m.themeName)
+				b.WriteString(indent)
+				b.WriteString(m.styles.ToolDiffRemove.Render("- ") + highlighted)
+				b.WriteString("\n")
+			}
+			for _, line := range strings.Split(newStr, "\n") {
+				if len(line) > wrapWidth-2 {
+					line = line[:wrapWidth-5] + "..."
+				}
+				highlighted := highlightLine(line, filePath, m.themeName)
+				b.WriteString(indent)
+				b.WriteString(m.styles.ToolDiffAdd.Render("+ ") + highlighted)
+				b.WriteString("\n")
+			}
+		}
+
 	default:
 		// Generic output
 		if tc.RawOutput != "" && len(tc.RawOutput) < 500 {
@@ -2227,6 +2288,29 @@ func (m Model) preparePermissionContent() []string {
 			lines = append(lines, m.styles.ToolSummary.Render("Command:"))
 			for _, line := range strings.Split(command, "\n") {
 				lines = append(lines, "  "+line)
+			}
+		}
+
+	case strings.Contains(name, "replace_lines"):
+		// Show file, line range, and new content
+		filePath := extractJSONField(input, "file_path")
+		startLine := extractJSONField(input, "start_line")
+		endLine := extractJSONField(input, "end_line")
+		newContent := extractJSONField(input, "new_content")
+
+		if filePath != "" {
+			lines = append(lines, m.styles.ToolSummary.Render("File: "+shortPath(filePath)))
+		}
+		if startLine != "" && endLine != "" {
+			lines = append(lines, m.styles.ToolSummary.Render(fmt.Sprintf("Lines: %s-%s", startLine, endLine)))
+		}
+		lines = append(lines, "")
+
+		if newContent != "" {
+			lines = append(lines, m.styles.ToolSummary.Render("New content:"))
+			for _, line := range strings.Split(newContent, "\n") {
+				highlighted := highlightLine(line, filePath, m.themeName)
+				lines = append(lines, m.styles.ToolDiffAdd.Render("+ ")+highlighted)
 			}
 		}
 

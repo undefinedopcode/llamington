@@ -1302,6 +1302,10 @@ func handleReplaceLines(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 		return errorResult(fmt.Sprintf("end_line %d is beyond end of file (%d lines)", endLine, len(lines))), nil
 	}
 
+	// Capture old content before replacement (for diff display in UI)
+	oldLines := lines[startLine-1 : endLine]
+	oldContent := strings.Join(oldLines, "\n")
+
 	// Build new content: lines before + replacement + lines after
 	oldCount := endLine - startLine + 1
 	var replacementLines []string
@@ -1328,12 +1332,19 @@ func handleReplaceLines(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 
 	successMsg := fmt.Sprintf("Replaced lines %d-%d (%d lines → %d lines)", startLine, endLine, oldCount, len(replacementLines))
 
-	// Check for syntax errors
-	if validationErr, err := validateFile(filePath); err == nil && validationErr != "" {
-		return textResultWithTodoReminder(fmt.Sprintf("%s\n\n%s", successMsg, formatValidationError(filePath, validationErr))), nil
+	// Build JSON output with old content for diff display
+	outputData := map[string]string{
+		"message":     successMsg,
+		"old_content": oldContent,
 	}
 
-	return textResultWithTodoReminder(successMsg), nil
+	// Check for syntax errors
+	if validationErr, err := validateFile(filePath); err == nil && validationErr != "" {
+		outputData["message"] = fmt.Sprintf("%s\n\n%s", successMsg, formatValidationError(filePath, validationErr))
+	}
+
+	outputJSON, _ := json.Marshal(outputData)
+	return textResultWithTodoReminder(string(outputJSON)), nil
 }
 
 func symbolsTool() mcp.Tool {

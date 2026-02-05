@@ -37,38 +37,64 @@ func validateFile(filePath string) (string, error) {
 	return "", nil // No validator for this file type
 }
 
-// validateGo checks Go code using go vet (catches syntax errors and semantic issues like missing imports).
+// validateGo checks Go code using go vet on the containing package.
+// Vetting the package (not a single file) avoids false errors from in-package dependencies.
+// Falls back to vetting the single file if no go.mod is found (e.g. standalone scripts).
 func validateGo(filePath string) (string, error) {
+	pkgDir := filepath.Dir(filePath)
+
+	// Try to vet the package first; fall back to single file if outside a module.
+	cmd := exec.Command("go", "vet", ".")
+	cmd.Dir = pkgDir
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+
+	err := cmd.Run()
+	if err != nil {
+		errMsg := strings.TrimSpace(stderr.String())
+		// If there's no go.mod, fall back to vetting the individual file
+		if strings.Contains(errMsg, "go.mod file not found") {
+			return validateGoFile(filePath)
+		}
+		return cleanGoVetOutput(errMsg, err)
+	}
+	return "", nil
+}
+
+// validateGoFile vets a single Go file (used as fallback outside a module).
+func validateGoFile(filePath string) (string, error) {
 	cmd := exec.Command("go", "vet", filePath)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
 	err := cmd.Run()
 	if err != nil {
-		// go vet returns non-zero on errors
-		errMsg := strings.TrimSpace(stderr.String())
-		if errMsg != "" {
-			// Clean up the output - remove "# command-line-arguments" noise
-			lines := strings.Split(errMsg, "\n")
-			var cleaned []string
-			for _, line := range lines {
-				if strings.HasPrefix(line, "#") {
-					continue
-				}
-				if strings.HasPrefix(line, "vet: ") {
-					line = strings.TrimPrefix(line, "vet: ")
-				}
-				if line != "" {
-					cleaned = append(cleaned, line)
-				}
-			}
-			if len(cleaned) > 0 {
-				return strings.Join(cleaned, "\n"), nil
-			}
-		}
-		return fmt.Sprintf("go vet error: %v", err), nil
+		return cleanGoVetOutput(strings.TrimSpace(stderr.String()), err)
 	}
 	return "", nil
+}
+
+// cleanGoVetOutput strips noise from go vet stderr output.
+func cleanGoVetOutput(errMsg string, err error) (string, error) {
+	if errMsg != "" {
+		lines := strings.Split(errMsg, "\n")
+		var cleaned []string
+		for _, line := range lines {
+			if strings.HasPrefix(line, "#") {
+				continue
+			}
+			if strings.HasPrefix(line, "vet: ") {
+				line = strings.TrimPrefix(line, "vet: ")
+			}
+			if line != "" {
+				cleaned = append(cleaned, line)
+			}
+		}
+		if len(cleaned) > 0 {
+			return strings.Join(cleaned, "\n"), nil
+		}
+	}
+	return fmt.Sprintf("go vet error: %v", err), nil
 }
 
 // validatePython checks Python syntax using py_compile.

@@ -1,6 +1,7 @@
 package llamington
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alecthomas/chroma/v2/formatters"
+	"github.com/alecthomas/chroma/v2/lexers"
+	"github.com/alecthomas/chroma/v2/styles"
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
@@ -973,6 +977,37 @@ func (m *Model) updateMarkdownRenderer() {
 	m.mdRenderer = renderer
 }
 
+// highlightLine applies chroma syntax highlighting to a single line of code.
+// It uses the filename to detect the language and picks a chroma style based
+// on whether the current theme is light or dark. On any error it returns the
+// original code unmodified.
+func highlightLine(code, filename, themeName string) string {
+	lexer := lexers.Match(filename)
+	if lexer == nil {
+		lexer = lexers.Fallback
+	}
+
+	styleName := "monokai"
+	if IsLightTheme(themeName) {
+		styleName = "github"
+	}
+	style := styles.Get(styleName)
+
+	formatter := formatters.Get("terminal256")
+
+	iter, err := lexer.Tokenise(nil, code)
+	if err != nil {
+		return code
+	}
+
+	var buf bytes.Buffer
+	if err := formatter.Format(&buf, style, iter); err != nil {
+		return code
+	}
+
+	return strings.TrimRight(buf.String(), "\n")
+}
+
 // renderMarkdown renders markdown content, falling back to plain text on error.
 func (m Model) renderMarkdown(content string) string {
 	if m.mdRenderer == nil {
@@ -1927,7 +1962,8 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 		}
 
 	case strings.Contains(name, "edit"):
-		// Show diff-like output
+		// Show diff-like output with syntax highlighting
+		filePath := extractJSONField(tc.RawInput, "file_path")
 		oldStr := extractJSONField(tc.RawInput, "old_string")
 		newStr := extractJSONField(tc.RawInput, "new_string")
 		if oldStr != "" || newStr != "" {
@@ -1935,16 +1971,18 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 				if len(line) > wrapWidth-2 {
 					line = line[:wrapWidth-5] + "..."
 				}
+				highlighted := highlightLine(line, filePath, m.themeName)
 				b.WriteString(indent)
-				b.WriteString(m.styles.ToolDiffRemove.Render("- " + line))
+				b.WriteString(m.styles.ToolDiffRemove.Render("- ") + highlighted)
 				b.WriteString("\n")
 			}
 			for _, line := range strings.Split(newStr, "\n") {
 				if len(line) > wrapWidth-2 {
 					line = line[:wrapWidth-5] + "..."
 				}
+				highlighted := highlightLine(line, filePath, m.themeName)
 				b.WriteString(indent)
-				b.WriteString(m.styles.ToolDiffAdd.Render("+ " + line))
+				b.WriteString(m.styles.ToolDiffAdd.Render("+ ") + highlighted)
 				b.WriteString("\n")
 			}
 		}
@@ -2155,12 +2193,14 @@ func (m Model) preparePermissionContent() []string {
 
 		if oldStr != "" {
 			for _, line := range strings.Split(oldStr, "\n") {
-				lines = append(lines, m.styles.ToolDiffRemove.Render("- "+line))
+				highlighted := highlightLine(line, filePath, m.themeName)
+				lines = append(lines, m.styles.ToolDiffRemove.Render("- ")+highlighted)
 			}
 		}
 		if newStr != "" {
 			for _, line := range strings.Split(newStr, "\n") {
-				lines = append(lines, m.styles.ToolDiffAdd.Render("+ "+line))
+				highlighted := highlightLine(line, filePath, m.themeName)
+				lines = append(lines, m.styles.ToolDiffAdd.Render("+ ")+highlighted)
 			}
 		}
 

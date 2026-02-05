@@ -170,6 +170,7 @@ type NewSessionRequest struct {
 	CWD         string      `json:"cwd"`
 	MCPServers  []MCPServer `json:"mcpServers,omitempty"`
 	HiddenTools []string    `json:"hiddenTools,omitempty"`
+	MaxTurns    int         `json:"maxTurns,omitempty"`
 }
 
 // NewSessionResponse returns the created session.

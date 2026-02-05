@@ -69,6 +69,9 @@ type Config struct {
 	// Example: ["acp-tools__edit"] to disable the edit tool
 	HiddenTools []string `json:"hiddenTools,omitempty"`
 
+	// MaxTurns is the maximum number of agent turns per prompt (default: 100)
+	MaxTurns int `json:"maxTurns,omitempty"`
+
 	// selectedIndex tracks the currently active model (runtime only, not persisted)
 	selectedIndex int
 

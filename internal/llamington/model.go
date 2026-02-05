@@ -282,7 +282,7 @@ func (m Model) initializeConnection() tea.Cmd {
 			return ErrorMsg{Err: err}
 		}
 
-		sessionID, err := m.client.NewSession(ctx, m.cwd, m.config.MCPServers, m.config.HiddenTools)
+		sessionID, err := m.client.NewSession(ctx, m.cwd, m.config.MCPServers, m.config.HiddenTools, m.config.MaxTurns)
 		if err != nil {
 			return ErrorMsg{Err: err}
 		}
@@ -1338,7 +1338,7 @@ func (m *Model) switchModel(modelIndex int) tea.Cmd {
 		}
 
 		// Create new session
-		sessionID, err := client.NewSession(ctx, m.cwd, m.config.MCPServers, m.config.HiddenTools)
+		sessionID, err := client.NewSession(ctx, m.cwd, m.config.MCPServers, m.config.HiddenTools, m.config.MaxTurns)
 		if err != nil {
 			client.Close()
 			return ModelSwitchErrorMsg{Err: fmt.Errorf("failed to create session: %w", err)}

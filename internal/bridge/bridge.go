@@ -262,11 +262,16 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session) error 
 	}
 
 	// Create agent
+	maxTurns := sess.MaxTurns
+	if maxTurns <= 0 {
+		maxTurns = 100 // Default
+	}
 	opts := []agent.Option{
 		agent.WithModel(b.model),
 		agent.WithSystemPrompt(buildSystemPrompt(sess.CWD, sess.HiddenTools)),
 		agent.WithTools(tools),
 		agent.WithNumCtx(32768), // Set reasonable context size
+		agent.WithMaxTurns(maxTurns),
 	}
 	opts = append(opts, ragOpts...)
 	a := agent.New(provider, opts...)

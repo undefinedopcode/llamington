@@ -42,7 +42,7 @@ func (m *Manager) NewSession(req *acp.NewSessionRequest) (*Session, error) {
 	defer m.mu.Unlock()
 
 	id := uuid.New().String()
-	session := NewSession(id, req.CWD, req.MCPServers, m.clientCaps, req.HiddenTools)
+	session := NewSession(id, req.CWD, req.MCPServers, m.clientCaps, req.HiddenTools, req.MaxTurns)
 
 	m.sessions[id] = session
 	return session, nil

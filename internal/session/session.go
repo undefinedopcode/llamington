@@ -18,6 +18,7 @@ type Session struct {
 	MCPServers  []acp.MCPServer
 	ClientCaps  *acp.ClientCapabilities
 	HiddenTools []string // Tools to hide from the LLM
+	MaxTurns    int      // Maximum agent turns per prompt
 	CreatedAt   time.Time
 
 	// Agent instance for this session
@@ -35,7 +36,7 @@ type Session struct {
 }
 
 // NewSession creates a new session.
-func NewSession(id string, cwd string, mcpServers []acp.MCPServer, clientCaps *acp.ClientCapabilities, hiddenTools []string) *Session {
+func NewSession(id string, cwd string, mcpServers []acp.MCPServer, clientCaps *acp.ClientCapabilities, hiddenTools []string, maxTurns int) *Session {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Session{
 		ID:          id,
@@ -43,6 +44,7 @@ func NewSession(id string, cwd string, mcpServers []acp.MCPServer, clientCaps *a
 		MCPServers:  mcpServers,
 		ClientCaps:  clientCaps,
 		HiddenTools: hiddenTools,
+		MaxTurns:    maxTurns,
 		CreatedAt:   time.Now(),
 		ctx:         ctx,
 		cancel:      cancel,

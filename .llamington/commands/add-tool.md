@@ -33,7 +33,7 @@ func myTool() mcp.Tool {
 }
 ```
 
-When using the insert tool to add code to `main.go`, use `position: "before"` with the next function's signature as the marker. Do NOT use `position: "after"` with a function signature — that inserts inside the function body.
+When using the insert tool to add code to `main.go`, use `position: "before"` with the next block's opening line as the marker. Do NOT use `position: "after"` with any line that opens a block (func, if, for, switch, struct, etc.) — that inserts inside the block body.
 
 ## Step 3: Implement the handler
 

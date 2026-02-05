@@ -2,9 +2,29 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 )
+
+// marshalJSON encodes v as JSON without HTML escaping.
+// Go's json.Marshal escapes <, >, and & for HTML safety, but this can cause
+// issues when the model sees tool results containing these characters as
+// \u003c, \u003e, \u0026 instead of the actual characters.
+func marshalJSON(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	// Encode adds a trailing newline, remove it for compatibility with Marshal
+	b := buf.Bytes()
+	if len(b) > 0 && b[len(b)-1] == '\n' {
+		b = b[:len(b)-1]
+	}
+	return b, nil
+}
 
 // Role represents the role of a message participant.
 type Role string

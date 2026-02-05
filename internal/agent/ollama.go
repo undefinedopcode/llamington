@@ -93,7 +93,7 @@ type ollamaResponse struct {
 func (p *OllamaProvider) Chat(ctx context.Context, req *ChatRequest) (*ChatResponse, error) {
 	ollamaReq := p.buildRequest(req, false)
 
-	body, err := json.Marshal(ollamaReq)
+	body, err := marshalJSON(ollamaReq)
 	if err != nil {
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}
@@ -127,7 +127,7 @@ func (p *OllamaProvider) Chat(ctx context.Context, req *ChatRequest) (*ChatRespo
 func (p *OllamaProvider) ChatStream(ctx context.Context, req *ChatRequest, cb StreamCallback) (*ChatResponse, error) {
 	ollamaReq := p.buildRequest(req, true)
 
-	body, err := json.Marshal(ollamaReq)
+	body, err := marshalJSON(ollamaReq)
 	if err != nil {
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}

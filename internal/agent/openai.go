@@ -104,7 +104,7 @@ type openaiUsage struct {
 func (p *OpenAIProvider) Chat(ctx context.Context, req *ChatRequest) (*ChatResponse, error) {
 	openaiReq := p.buildRequest(req, false)
 
-	body, err := json.Marshal(openaiReq)
+	body, err := marshalJSON(openaiReq)
 	if err != nil {
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}
@@ -158,7 +158,7 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, req *ChatRequest, cb St
 
 	openaiReq := p.buildRequest(req, true)
 
-	body, err := json.Marshal(openaiReq)
+	body, err := marshalJSON(openaiReq)
 	if err != nil {
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}

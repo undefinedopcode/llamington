@@ -395,6 +395,9 @@ func GetToolKindFromName(name string) acp.ToolKind {
 	if name == "acp-tools__read" {
 		return acp.ToolKindRead
 	}
+	if name == "acp-tools__symbols" {
+		return acp.ToolKindRead
+	}
 	if name == "acp-tools__edit" {
 		return acp.ToolKindEdit
 	}

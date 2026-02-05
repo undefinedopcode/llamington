@@ -18,6 +18,8 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 	gitignore "github.com/sabhiram/go-gitignore"
+
+	"github.com/undefinedopcode/ollama-acp/internal/symbolextractor"
 )
 
 const defaultTimeout = 120 * time.Second
@@ -49,6 +51,7 @@ func main() {
 	s.AddTool(editTool(), handleEdit)
 	s.AddTool(writeTool(), handleWrite)
 	s.AddTool(insertTool(), handleInsert)
+	s.AddTool(symbolsTool(), handleSymbols)
 
 	// Aliases for models trained on other tool-using systems
 	s.AddTool(strReplaceEditorTool(), handleStrReplaceEditor)
@@ -1160,6 +1163,152 @@ func handleInsert(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRe
 	}
 
 	return textResultWithTodoReminder(successMsg), nil
+}
+
+func symbolsTool() mcp.Tool {
+	return mcp.Tool{
+		Name:        "symbols",
+		Description: "Parse a source file and return a structural outline showing functions, classes, structs, and other top-level symbols with their line ranges. Useful for understanding file structure before using insert or edit.",
+		InputSchema: mcp.ToolInputSchema{
+			Type: "object",
+			Properties: map[string]any{
+				"file_path": map[string]any{
+					"type":        "string",
+					"description": "Path to the source file to analyze",
+				},
+				"output_format": map[string]any{
+					"type":        "string",
+					"enum":        []string{"outline", "json"},
+					"description": "Output format (optional, default: 'outline'). 'outline' = compact indented text, 'json' = full symbol tree as JSON",
+				},
+			},
+			Required: []string{"file_path"},
+		},
+	}
+}
+
+func handleSymbols(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args, ok := req.Params.Arguments.(map[string]any)
+	if !ok {
+		return errorResult("invalid arguments"), nil
+	}
+
+	filePath, _ := args["file_path"].(string)
+	if filePath == "" {
+		return paramError("file_path", args,
+			[]string{"file_path"},
+			[]string{"output_format"},
+			`{"file_path": "src/main.go"}`), nil
+	}
+
+	outputFormat := "outline"
+	if fmt, ok := args["output_format"].(string); ok && fmt != "" {
+		outputFormat = fmt
+	}
+
+	// Handle relative paths using session CWD
+	if !filepath.IsAbs(filePath) {
+		if sessionCWD := os.Getenv("ACP_SESSION_CWD"); sessionCWD != "" {
+			filePath = filepath.Join(sessionCWD, filePath)
+		}
+	}
+
+	// Read file content
+	content, err := os.ReadFile(filePath)
+	if err != nil {
+		return errorResult(fmt.Sprintf("failed to read file: %v", err)), nil
+	}
+
+	// Map file extension to language ID
+	langID := extToLanguageID(filePath)
+	if langID == symbolextractor.LangUnknown {
+		return errorResult(fmt.Sprintf("unsupported file type: %s", filepath.Ext(filePath))), nil
+	}
+
+	// Build symbol tree
+	tree, err := symbolextractor.BuildSymbolTree([]rune(string(content)), langID)
+	if err != nil {
+		return errorResult(fmt.Sprintf("failed to parse symbols: %v", err)), nil
+	}
+	if tree == nil {
+		return textResult("No symbols found"), nil
+	}
+
+	// Format output
+	switch outputFormat {
+	case "json":
+		jsonBytes, err := json.MarshalIndent(tree, "", "  ")
+		if err != nil {
+			return errorResult(fmt.Sprintf("failed to serialize symbols: %v", err)), nil
+		}
+		return textResult(string(jsonBytes)), nil
+	default: // "outline"
+		var b strings.Builder
+		formatSymbolOutline(&b, tree, 0)
+		return textResult(strings.TrimSuffix(b.String(), "\n")), nil
+	}
+}
+
+// extToLanguageID maps file extensions to symbolextractor language IDs.
+func extToLanguageID(filePath string) symbolextractor.LanguageID {
+	base := filepath.Base(filePath)
+	ext := strings.ToLower(filepath.Ext(filePath))
+
+	// Check basename for Makefile
+	if base == "Makefile" || base == "makefile" || base == "GNUmakefile" {
+		return symbolextractor.LangMakefile
+	}
+
+	switch ext {
+	case ".go":
+		return symbolextractor.LangGo
+	case ".py":
+		return symbolextractor.LangPython
+	case ".js", ".jsx", ".mjs", ".cjs":
+		return symbolextractor.LangJavaScript
+	case ".ts", ".tsx":
+		return symbolextractor.LangTypeScript
+	case ".tf", ".hcl":
+		return symbolextractor.LangHCL
+	case ".md", ".markdown":
+		return symbolextractor.LangMarkdown
+	default:
+		return symbolextractor.LangUnknown
+	}
+}
+
+// formatSymbolOutline renders a symbol tree as a compact indented outline.
+func formatSymbolOutline(b *strings.Builder, sym *symbolextractor.Symbol, depth int) {
+	indent := strings.Repeat("  ", depth)
+	label := sym.String()
+
+	// Format line range
+	lineRange := ""
+	if sym.Position.Line > 0 {
+		if sym.EndPos.Line > 0 && sym.EndPos.Line != sym.Position.Line {
+			lineRange = fmt.Sprintf("lines %d-%d", sym.Position.Line, sym.EndPos.Line)
+		} else if sym.Position.Line > 0 {
+			lineRange = fmt.Sprintf("line %d", sym.Position.Line)
+		}
+	}
+
+	// Build the line with right-aligned line range
+	if lineRange != "" {
+		// Pad to at least 50 chars for alignment
+		line := indent + label
+		padding := 50 - len(line)
+		if padding < 2 {
+			padding = 2
+		}
+		b.WriteString(fmt.Sprintf("%s%s%s\n", line, strings.Repeat(" ", padding), lineRange))
+	} else {
+		b.WriteString(indent + label + "\n")
+	}
+
+	// Recurse into children
+	for _, child := range sym.Children {
+		formatSymbolOutline(b, child, depth+1)
+	}
 }
 
 // --- Alias Tools (for models trained on other systems) ---

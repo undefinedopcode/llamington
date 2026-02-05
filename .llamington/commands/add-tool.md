@@ -117,6 +117,10 @@ Optionally, add a new case in `getToolSummary()` if the tool has a useful field 
    - The `shortenToolName()` pattern matches the tool name
 4. Report what was added and which files were changed. Do NOT attempt to run llamington or test the tool interactively — that is done manually by the user.
 
+## Tip: Use `symbols` for file structure
+
+Before using the `insert` tool, consider using the `symbols` tool to get a structural outline of the file. This shows where functions, classes, and structs start and end, making it easier to choose the correct insertion point.
+
 ## Checklist
 
 - [ ] Tool definition function in `cmd/ollama-acp-tools/main.go`

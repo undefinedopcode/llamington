@@ -13,7 +13,7 @@ func TestNewSession(t *testing.T) {
 	mcpServers := []acp.MCPServer{{Name: "test-server"}}
 	clientCaps := &acp.ClientCapabilities{Terminal: true}
 
-	sess := NewSession(id, cwd, mcpServers, clientCaps)
+	sess := NewSession(id, cwd, mcpServers, clientCaps, nil)
 
 	if sess.ID != id {
 		t.Errorf("expected ID %q, got %q", id, sess.ID)
@@ -41,7 +41,7 @@ func TestNewSession(t *testing.T) {
 }
 
 func TestSessionContext(t *testing.T) {
-	sess := NewSession("test", "/tmp", nil, nil)
+	sess := NewSession("test", "/tmp", nil, nil, nil)
 
 	ctx := sess.Context()
 	if ctx == nil {
@@ -58,7 +58,7 @@ func TestSessionContext(t *testing.T) {
 }
 
 func TestSessionActivePrompt(t *testing.T) {
-	sess := NewSession("test", "/tmp", nil, nil)
+	sess := NewSession("test", "/tmp", nil, nil, nil)
 
 	// Initially not active
 	if sess.IsActivePrompt() {
@@ -79,7 +79,7 @@ func TestSessionActivePrompt(t *testing.T) {
 }
 
 func TestSessionAgentGetSet(t *testing.T) {
-	sess := NewSession("test", "/tmp", nil, nil)
+	sess := NewSession("test", "/tmp", nil, nil, nil)
 
 	// Initially nil
 	if sess.Agent() != nil {
@@ -91,7 +91,7 @@ func TestSessionAgentGetSet(t *testing.T) {
 }
 
 func TestSessionClose(t *testing.T) {
-	sess := NewSession("test", "/tmp", nil, nil)
+	sess := NewSession("test", "/tmp", nil, nil, nil)
 
 	err := sess.Close()
 	if err != nil {
@@ -249,5 +249,40 @@ func TestManagerNewSessionInheritsCapabilities(t *testing.T) {
 
 	if !sess.ClientCaps.Terminal {
 		t.Error("expected session to inherit Terminal capability")
+	}
+}
+
+func TestNewSessionWithHiddenTools(t *testing.T) {
+	hiddenTools := []string{"acp-tools__edit", "acp-tools__write"}
+	sess := NewSession("test", "/tmp", nil, nil, hiddenTools)
+
+	if len(sess.HiddenTools) != 2 {
+		t.Errorf("expected 2 hidden tools, got %d", len(sess.HiddenTools))
+	}
+
+	if sess.HiddenTools[0] != "acp-tools__edit" {
+		t.Errorf("expected first hidden tool to be 'acp-tools__edit', got %q", sess.HiddenTools[0])
+	}
+}
+
+func TestManagerNewSessionWithHiddenTools(t *testing.T) {
+	mgr := NewManager()
+
+	req := &acp.NewSessionRequest{
+		CWD:         "/tmp",
+		HiddenTools: []string{"acp-tools__edit"},
+	}
+
+	sess, err := mgr.NewSession(req)
+	if err != nil {
+		t.Fatalf("NewSession failed: %v", err)
+	}
+
+	if len(sess.HiddenTools) != 1 {
+		t.Errorf("expected 1 hidden tool, got %d", len(sess.HiddenTools))
+	}
+
+	if sess.HiddenTools[0] != "acp-tools__edit" {
+		t.Errorf("expected hidden tool 'acp-tools__edit', got %q", sess.HiddenTools[0])
 	}
 }

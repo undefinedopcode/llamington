@@ -2,9 +2,11 @@ package bridge
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/agent"
 )
 
 func TestCheckPermissionAutoAllowsReadTools(t *testing.T) {
@@ -229,5 +231,99 @@ func TestMultipleToolsPerSession(t *testing.T) {
 	}
 	if cache["tool-rejected"] {
 		t.Error("expected tool-rejected to be false")
+	}
+}
+
+func TestFilterHiddenToolsEmptyList(t *testing.T) {
+	tools := []agent.Tool{
+		{Name: "acp-tools__read"},
+		{Name: "acp-tools__edit"},
+		{Name: "acp-tools__write"},
+	}
+
+	// Empty hidden list should return all tools
+	filtered := filterHiddenTools(tools, nil)
+	if len(filtered) != 3 {
+		t.Errorf("expected 3 tools, got %d", len(filtered))
+	}
+
+	filtered = filterHiddenTools(tools, []string{})
+	if len(filtered) != 3 {
+		t.Errorf("expected 3 tools with empty slice, got %d", len(filtered))
+	}
+}
+
+func TestFilterHiddenToolsRemovesSpecifiedTools(t *testing.T) {
+	tools := []agent.Tool{
+		{Name: "acp-tools__read"},
+		{Name: "acp-tools__edit"},
+		{Name: "acp-tools__write"},
+		{Name: "acp-tools__bash"},
+	}
+
+	hidden := []string{"acp-tools__edit", "acp-tools__write"}
+	filtered := filterHiddenTools(tools, hidden)
+
+	if len(filtered) != 2 {
+		t.Errorf("expected 2 tools after filtering, got %d", len(filtered))
+	}
+
+	// Check that the correct tools remain
+	foundRead := false
+	foundBash := false
+	for _, tool := range filtered {
+		if tool.Name == "acp-tools__read" {
+			foundRead = true
+		}
+		if tool.Name == "acp-tools__bash" {
+			foundBash = true
+		}
+		if tool.Name == "acp-tools__edit" || tool.Name == "acp-tools__write" {
+			t.Errorf("hidden tool %q should not be in filtered list", tool.Name)
+		}
+	}
+
+	if !foundRead {
+		t.Error("expected acp-tools__read to remain")
+	}
+	if !foundBash {
+		t.Error("expected acp-tools__bash to remain")
+	}
+}
+
+func TestFilterHiddenToolsNonExistentTool(t *testing.T) {
+	tools := []agent.Tool{
+		{Name: "acp-tools__read"},
+		{Name: "acp-tools__edit"},
+	}
+
+	// Hiding a non-existent tool should not cause issues
+	hidden := []string{"acp-tools__nonexistent"}
+	filtered := filterHiddenTools(tools, hidden)
+
+	if len(filtered) != 2 {
+		t.Errorf("expected 2 tools, got %d", len(filtered))
+	}
+}
+
+func TestBuildSystemPromptFiltersHiddenTools(t *testing.T) {
+	// No hidden tools - should include edit
+	prompt := buildSystemPrompt("/tmp", nil)
+	if !strings.Contains(prompt, "acp-tools__edit") {
+		t.Error("expected system prompt to include edit tool when not hidden")
+	}
+
+	// Hide edit - should not include it
+	prompt = buildSystemPrompt("/tmp", []string{"acp-tools__edit"})
+	if strings.Contains(prompt, "acp-tools__edit") {
+		t.Error("expected system prompt to NOT include edit tool when hidden")
+	}
+
+	// Other tools should still be present
+	if !strings.Contains(prompt, "acp-tools__read") {
+		t.Error("expected system prompt to include read tool")
+	}
+	if !strings.Contains(prompt, "acp-tools__insert") {
+		t.Error("expected system prompt to include insert tool")
 	}
 }

@@ -13,11 +13,12 @@ import (
 
 // Session represents an active ACP session.
 type Session struct {
-	ID         string
-	CWD        string
-	MCPServers []acp.MCPServer
-	ClientCaps *acp.ClientCapabilities
-	CreatedAt  time.Time
+	ID          string
+	CWD         string
+	MCPServers  []acp.MCPServer
+	ClientCaps  *acp.ClientCapabilities
+	HiddenTools []string // Tools to hide from the LLM
+	CreatedAt   time.Time
 
 	// Agent instance for this session
 	agent      *agent.Agent
@@ -34,16 +35,17 @@ type Session struct {
 }
 
 // NewSession creates a new session.
-func NewSession(id string, cwd string, mcpServers []acp.MCPServer, clientCaps *acp.ClientCapabilities) *Session {
+func NewSession(id string, cwd string, mcpServers []acp.MCPServer, clientCaps *acp.ClientCapabilities, hiddenTools []string) *Session {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Session{
-		ID:         id,
-		CWD:        cwd,
-		MCPServers: mcpServers,
-		ClientCaps: clientCaps,
-		CreatedAt:  time.Now(),
-		ctx:        ctx,
-		cancel:     cancel,
+		ID:          id,
+		CWD:         cwd,
+		MCPServers:  mcpServers,
+		ClientCaps:  clientCaps,
+		HiddenTools: hiddenTools,
+		CreatedAt:   time.Now(),
+		ctx:         ctx,
+		cancel:      cancel,
 	}
 }
 

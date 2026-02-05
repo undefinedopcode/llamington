@@ -43,9 +43,58 @@ func (b *Bridge) SetRAGConfig(cfg *rag.Config) {
 	b.ragConfig = cfg
 }
 
-// systemPromptTemplate provides guidance for coding-focused tool-using models.
-// Use buildSystemPrompt() to fill in session-specific values.
-const systemPromptTemplate = `You are a coding assistant who responds to user requests and attempts to help the user accomplish their tasks.
+// toolDescriptions maps tool names to their system prompt descriptions.
+var toolDescriptions = map[string]string{
+	"acp-tools__recall":        "Search project knowledge base for conventions, patterns, or documentation. Use when unsure how something works in this codebase.",
+	"acp-tools__bash":          "Run **shell** commands (git, make, npm, go build). Returns JSON {exitCode, stdout, stderr}",
+	"acp-tools__glob":          "Find files by name pattern. Examples: \"**/*.go\", \"src/**/*.ts\"",
+	"acp-tools__grep":          "Search inside files with regex. Args: pattern (required), glob (filter files), path",
+	"acp-tools__read":          "View file contents. Args: file_path, offset, limit",
+	"acp-tools__insert":        "Insert new text in EXISTING file. Args: file_path, content, and EITHER: line (1 based line number to insert BEFORE) OR position and marker.",
+	"acp-tools__replace_lines": "Replace line range in EXISTING file. Args: file_path, new_content, start_line, end_line.",
+	"acp-tools__symbols":       "Get symbol information for EXISTING file. Args: file_path. Use to get exact line ranges for replace_lines and insert.",
+	"acp-tools__edit":          "Replace text in EXISTING file. Args: file_path, old_string (must match file exactly), new_string",
+	"acp-tools__write":         "Create NEW file only. Args: file_path, content",
+}
+
+// toolOrder defines the order tools appear in the system prompt.
+var toolOrder = []string{
+	"acp-tools__recall",
+	"acp-tools__bash",
+	"acp-tools__glob",
+	"acp-tools__grep",
+	"acp-tools__read",
+	"acp-tools__insert",
+	"acp-tools__replace_lines",
+	"acp-tools__symbols",
+	"acp-tools__edit",
+	"acp-tools__write",
+}
+
+// buildSystemPrompt creates the system prompt, filtering out hidden tools.
+func buildSystemPrompt(cwd string, hiddenTools []string) string {
+	if cwd == "" {
+		cwd = "unknown"
+	}
+
+	// Build hidden set for quick lookup
+	hiddenSet := make(map[string]bool, len(hiddenTools))
+	for _, name := range hiddenTools {
+		hiddenSet[name] = true
+	}
+
+	// Build tools section
+	var toolsSection strings.Builder
+	for _, name := range toolOrder {
+		if hiddenSet[name] {
+			continue
+		}
+		if desc, ok := toolDescriptions[name]; ok {
+			toolsSection.WriteString(fmt.Sprintf("- %s: %s\n", name, desc))
+		}
+	}
+
+	return fmt.Sprintf(`You are a coding assistant who responds to user requests and attempts to help the user accomplish their tasks.
 
 Current directory: %s
 
@@ -53,21 +102,14 @@ Current directory: %s
 - Respond by default in plain text unless the users question or request requires the use of tools.
 
 ## Tools
-- acp-tools__recall: Search project knowledge base for conventions, patterns, or documentation. Use when unsure how something works in this codebase.
-- acp-tools__bash: Run **shell** commands (git, make, npm, go build). Returns JSON {exitCode, stdout, stderr}
-- acp-tools__glob: Find files by name pattern. Examples: "**/*.go", "src/**/*.ts"
-- acp-tools__grep: Search inside files with regex. Args: pattern (required), glob (filter files), path
-- acp-tools__read: View file contents. Args: file_path, offset, limit
-- acp-tools__edit: Replace text in EXISTING file. Args: file_path, old_string (must match file exactly), new_string
-- acp-tools__write: Create NEW file only. Args: file_path, content
-
+%s
 ## Tool Rules
 - Project knowledge/conventions: Use acp-tools__recall to check how things are done in this codebase.
 - Git operations (including queries about unstaged or modified files): use acp-tools__bash
 - Find files by name: Use acp-tools__glob specifying pattern.
 - Search inside files: Use acp-tools__grep, specifying match pattern.
 - View contents of file: acp-tools__read
-- Editing existing file: acp-tools__read first to see content, then acp-tools__edit (old_string must match file content exactly)
+- Editing existing file: acp-tools__read first to see content, then use an editing tool (old_string must match file content exactly)
 - Create a new file: use acp-tools__write
 - Always verify correct tool parameters.
 
@@ -84,13 +126,7 @@ Work through tasks WITHOUT asking permission.
 - Invalid parameters or file not found: Adjust and retry with corrected parameters.
 - Other errors: Assess if recoverable. If not, inform the user.
 
-Be concise, but friendly.`
-
-func buildSystemPrompt(cwd string) string {
-	if cwd == "" {
-		cwd = "unknown"
-	}
-	return fmt.Sprintf(systemPromptTemplate, cwd)
+Be concise, but friendly.`, cwd, toolsSection.String())
 }
 
 // supportedTransports lists the MCP transport types we support.
@@ -196,6 +232,7 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session) error 
 		slog.Debug("MCP tool", "name", t.Name)
 	}
 	tools := b.wrapToolsWithPermissions(sess.ID, mcpTools)
+	tools = filterHiddenTools(tools, sess.HiddenTools)
 
 	// Initialize RAG if configured
 	var ragOpts []agent.Option
@@ -227,7 +264,7 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session) error 
 	// Create agent
 	opts := []agent.Option{
 		agent.WithModel(b.model),
-		agent.WithSystemPrompt(buildSystemPrompt(sess.CWD)),
+		agent.WithSystemPrompt(buildSystemPrompt(sess.CWD, sess.HiddenTools)),
 		agent.WithTools(tools),
 		agent.WithNumCtx(32768), // Set reasonable context size
 	}
@@ -258,6 +295,25 @@ func (b *Bridge) wrapToolsWithPermissions(sessionID string, tools []agent.Tool) 
 		_ = toolName // Used in closure
 	}
 	return wrapped
+}
+
+// filterHiddenTools removes tools that are in the hidden list.
+func filterHiddenTools(tools []agent.Tool, hidden []string) []agent.Tool {
+	if len(hidden) == 0 {
+		return tools
+	}
+	hiddenSet := make(map[string]bool, len(hidden))
+	for _, name := range hidden {
+		hiddenSet[name] = true
+	}
+	filtered := make([]agent.Tool, 0, len(tools))
+	for _, t := range tools {
+		if !hiddenSet[t.Name] {
+			filtered = append(filtered, t)
+		}
+	}
+	slog.Debug("filtered hidden tools", "before", len(tools), "after", len(filtered), "hidden", hidden)
+	return filtered
 }
 
 // CleanupSession removes session resources from the bridge.

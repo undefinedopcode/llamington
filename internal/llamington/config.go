@@ -65,6 +65,10 @@ type Config struct {
 	// RAG holds retrieval-augmented generation settings
 	RAG *RAGConfig `json:"rag,omitempty"`
 
+	// HiddenTools is a list of tool names to hide from the LLM
+	// Example: ["acp-tools__edit"] to disable the edit tool
+	HiddenTools []string `json:"hiddenTools,omitempty"`
+
 	// selectedIndex tracks the currently active model (runtime only, not persisted)
 	selectedIndex int
 

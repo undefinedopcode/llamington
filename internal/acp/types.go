@@ -167,8 +167,9 @@ type AuthMethod struct {
 
 // NewSessionRequest creates a new session.
 type NewSessionRequest struct {
-	CWD        string      `json:"cwd"`
-	MCPServers []MCPServer `json:"mcpServers,omitempty"`
+	CWD         string      `json:"cwd"`
+	MCPServers  []MCPServer `json:"mcpServers,omitempty"`
+	HiddenTools []string    `json:"hiddenTools,omitempty"`
 }
 
 // NewSessionResponse returns the created session.

@@ -1038,7 +1038,7 @@ func insertTool() mcp.Tool {
 				"position": map[string]any{
 					"type":        "string",
 					"enum":        []string{"before", "after"},
-					"description": "Insert 'before' or 'after' the marker line",
+					"description": "Insert 'before' or 'after' the marker line. To add a new function/block next to an existing one, use 'before' with the next function's signature as marker — using 'after' with a function signature inserts INSIDE that function's body.",
 				},
 				"content": map[string]any{
 					"type":        "string",

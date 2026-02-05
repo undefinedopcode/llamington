@@ -497,7 +497,7 @@ const (
 func readTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "read",
-		Description: "Read file contents. Returns plain text by default. Use offset/limit to read specific sections of large files.",
+		Description: "Read file contents with line numbers (format: '     1\\tline text'). Use offset/limit to read specific sections of large files.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
@@ -515,7 +515,7 @@ func readTool() mcp.Tool {
 				},
 				"line_numbers": map[string]any{
 					"type":        "boolean",
-					"description": "Prefix each line with line number (default: false)",
+					"description": "Prefix each line with line number (default: true)",
 				},
 			},
 			Required: []string{"file_path"},
@@ -556,8 +556,8 @@ func handleRead(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		limit = int(l)
 	}
 
-	// Get line_numbers option (default: false)
-	showLineNumbers := false
+	// Get line_numbers option (default: true)
+	showLineNumbers := true
 	if ln, ok := args["line_numbers"].(bool); ok {
 		showLineNumbers = ln
 	}

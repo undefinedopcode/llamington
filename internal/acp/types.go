@@ -388,9 +388,12 @@ type PermissionOption struct {
 
 // Standard permission option IDs.
 const (
-	PermissionAllowOnce   = "allow_once"
-	PermissionAllowAlways = "allow_always"
-	PermissionRejectOnce  = "reject_once"
+	PermissionAllowOnce    = "allow_once"
+	PermissionAllowAlways  = "allow_always"
+	PermissionAllowCommand = "allow_command"
+	PermissionAllowPath    = "allow_path"
+	PermissionAllowFolder  = "allow_folder"
+	PermissionRejectOnce   = "reject_once"
 	PermissionRejectAlways = "reject_always"
 )
 

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -158,6 +160,9 @@ type Model struct {
 	// Track if banner has been shown
 	bannerShown bool
 
+	// Custom commands loaded from .llamington/commands/
+	customCommands []CustomCommand
+
 	// Dynamic reasoning RAG (experimental)
 	ragManager        *rag.Manager
 	intentBuffer      *strings.Builder // Accumulates text for sentence detection
@@ -189,6 +194,14 @@ func NewModel(client *Client, handlers *Handlers, config *Config, teaChan chan t
 	// Load input history
 	history := NewHistory(500)
 	history.Load()
+
+	// Load custom commands from ~/.llamington/commands/ and ./.llamington/commands/
+	var globalCmdDir string
+	if homeDir, err := os.UserHomeDir(); err == nil {
+		globalCmdDir = filepath.Join(homeDir, ".llamington", "commands")
+	}
+	projectCmdDir := filepath.Join(cwd, ".llamington", "commands")
+	customCommands := LoadCommands(globalCmdDir, projectCmdDir)
 
 	// Initialize dynamic reasoning RAG if enabled
 	var ragMgr *rag.Manager
@@ -235,6 +248,7 @@ func NewModel(client *Client, handlers *Handlers, config *Config, teaChan chan t
 		styles:         styles,
 		themeName:      themeName,
 		history:        history,
+		customCommands: customCommands,
 		ragManager:     ragMgr,
 		intentBuffer:   &strings.Builder{},
 		intentPatterns: intentPatterns,
@@ -406,6 +420,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.sessionID = msg.SessionID
 		// Add agent-provided commands
 		m.commands = append(m.commands, m.client.Commands()...)
+		// Add custom commands from .llamington/commands/
+		for _, cc := range m.customCommands {
+			m.commands = append(m.commands, acp.SlashCommand{
+				Name:        cc.Name,
+				Description: cc.Description,
+			})
+		}
 		// Add client-side commands that require a connection
 		m.commands = append(m.commands,
 			acp.SlashCommand{
@@ -855,6 +876,28 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 		return true, *m, m.listenForMessages()
 
 	default:
+		// Check if it matches a custom command
+		cmdName := strings.TrimPrefix(cmd, "/")
+		for _, cc := range m.customCommands {
+			if cc.Name == cmdName {
+				// Send the command's markdown content as a normal user prompt
+				m.pendingPrompt = true
+				m.messages = append(m.messages, ChatMessage{
+					Role:      "user",
+					Content:   "/" + cc.Name,
+					Timestamp: time.Now(),
+				})
+				m.viewport.SetContent(m.renderChat())
+				m.viewport.GotoBottom()
+				promptContent := cc.Content
+				return true, *m, func() tea.Msg {
+					if err := m.client.Prompt(context.Background(), m.sessionID, promptContent); err != nil {
+						return ErrorMsg{Err: err}
+					}
+					return nil
+				}
+			}
+		}
 		return false, *m, nil
 	}
 }

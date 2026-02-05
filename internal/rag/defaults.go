@@ -55,10 +55,18 @@ Do NOT use bash sed or awk.
 
 ## Insert new code blocks
 Tool: acp-tools__insert
-Args: file_path, marker, position (before|after), content
-Use this to add new functions or code blocks. Find a unique marker line (like a comment
-"// --- Section") and insert before or after it. Easier than edit for multi-line insertions.
+Args: file_path, content, and EITHER marker+position OR line
+- Marker mode: find a unique line and insert before/after it
+- Line mode: insert before a specific line number (use symbols tool to find line numbers)
+Example: {"file_path": "main.go", "line": 45, "content": "func newFunc() {}\n"}
 Example: {"file_path": "main.go", "marker": "// --- Alias Tools", "position": "before", "content": "func newTool() {}"}
+
+## Replace a range of lines
+Tool: acp-tools__replace_lines
+Args: file_path, start_line, end_line, new_content
+Replace lines start_line through end_line (inclusive, 1-based). Use the symbols tool first
+to find the line range of a function or block, then replace it.
+Example: {"file_path": "main.go", "start_line": 50, "end_line": 80, "new_content": "func rewritten() {\n}\n"}
 
 ## Create a new file
 Tool: acp-tools__write

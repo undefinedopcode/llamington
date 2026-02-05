@@ -1718,6 +1718,10 @@ func shortenToolName(title string) string {
 		return "Glob"
 	case strings.Contains(name, "grep"):
 		return "Grep"
+	case strings.Contains(name, "replace_lines"):
+		return "ReplaceLines"
+	case strings.Contains(name, "insert"):
+		return "Insert"
 	case strings.Contains(name, "symbols"):
 		return "Symbols"
 	case strings.Contains(name, "recall"):
@@ -1787,6 +1791,14 @@ func getToolSummary(tc *ToolCallState) string {
 				pattern = pattern[:37] + "..."
 			}
 			return pattern
+		}
+	case strings.Contains(name, "replace_lines"):
+		if path := extractJSONField(input, "file_path"); path != "" {
+			return shortPath(path)
+		}
+	case strings.Contains(name, "insert"):
+		if path := extractJSONField(input, "file_path"); path != "" {
+			return shortPath(path)
 		}
 	case strings.Contains(name, "symbols"):
 		if path := extractJSONField(input, "file_path"); path != "" {

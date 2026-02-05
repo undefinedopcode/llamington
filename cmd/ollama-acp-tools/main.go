@@ -52,6 +52,7 @@ func main() {
 	s.AddTool(writeTool(), handleWrite)
 	s.AddTool(insertTool(), handleInsert)
 	s.AddTool(symbolsTool(), handleSymbols)
+	s.AddTool(replaceLinesTool(), handleReplaceLines)
 
 	// Aliases for models trained on other tool-using systems
 	s.AddTool(strReplaceEditorTool(), handleStrReplaceEditor)
@@ -1026,13 +1027,17 @@ func handleWrite(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRes
 func insertTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "insert",
-		Description: "Insert content before or after a unique marker line in a file. Easier than edit for adding new functions or code blocks. The marker must appear exactly once in the file.",
+		Description: "Insert content into a file. Two modes: (1) Line mode: insert before a specific line number (use symbols tool to find line numbers). (2) Marker mode: insert before/after a unique marker line. Provide either 'line' or 'marker'+'position', not both.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
 				"file_path": map[string]any{
 					"type":        "string",
 					"description": "Path to the file to modify",
+				},
+				"line": map[string]any{
+					"type":        "integer",
+					"description": "Line number to insert before (1-based). Alternative to marker — provide either line or marker, not both. Use the symbols tool to find line numbers.",
 				},
 				"marker": map[string]any{
 					"type":        "string",
@@ -1048,7 +1053,7 @@ func insertTool() mcp.Tool {
 					"description": "Content to insert (will be placed on its own line(s))",
 				},
 			},
-			Required: []string{"file_path", "marker", "position", "content"},
+			Required: []string{"file_path", "content"},
 		},
 	}
 }
@@ -1059,27 +1064,38 @@ func handleInsert(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRe
 		return errorResult("invalid arguments"), nil
 	}
 
-	insertRequired := []string{"file_path", "marker", "position", "content"}
-	insertExample := `{"file_path": "main.go", "marker": "// --- Section", "position": "before", "content": "func newFunc() {}\n"}`
+	insertRequired := []string{"file_path", "content"}
+	insertOptional := []string{"line", "marker", "position"}
+	insertExample := `{"file_path": "main.go", "line": 45, "content": "func newFunc() {}\n"}`
 
 	filePath, _ := args["file_path"].(string)
 	if filePath == "" {
-		return paramError("file_path", args, insertRequired, nil, insertExample), nil
-	}
-
-	marker, _ := args["marker"].(string)
-	if marker == "" {
-		return paramError("marker", args, insertRequired, nil, insertExample), nil
-	}
-
-	position, _ := args["position"].(string)
-	if position != "before" && position != "after" {
-		return paramError("position", args, insertRequired, nil, insertExample), nil
+		return paramError("file_path", args, insertRequired, insertOptional, insertExample), nil
 	}
 
 	content, _ := args["content"].(string)
 	if content == "" {
-		return paramError("content", args, insertRequired, nil, insertExample), nil
+		return paramError("content", args, insertRequired, insertOptional, insertExample), nil
+	}
+
+	// Extract optional parameters
+	lineNum := 0
+	if line, hasLine := args["line"].(float64); hasLine && line > 0 {
+		lineNum = int(line)
+	}
+	marker, _ := args["marker"].(string)
+	position, _ := args["position"].(string)
+
+	// Validate: must provide either line OR (marker + position), not both
+	if lineNum > 0 && marker != "" {
+		return errorResult("provide either 'line' or 'marker'+'position', not both"), nil
+	}
+	if lineNum <= 0 && marker == "" {
+		return errorResult("provide either 'line' (insert before line number) or 'marker'+'position' (insert relative to marker)"), nil
+	}
+	if marker != "" && position != "before" && position != "after" {
+		return paramError("position", args, insertRequired, insertOptional,
+			`{"file_path": "main.go", "marker": "// --- Section", "position": "before", "content": "func newFunc() {}\n"}`), nil
 	}
 
 	// Handle relative paths using session CWD
@@ -1097,7 +1113,40 @@ func handleInsert(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRe
 
 	lines := strings.Split(string(fileContent), "\n")
 
-	// Find the marker line
+	// Line mode: insert before a specific line number
+	if lineNum > 0 {
+		if lineNum > len(lines)+1 {
+			return errorResult(fmt.Sprintf("line %d is beyond end of file (%d lines)", lineNum, len(lines))), nil
+		}
+		idx := lineNum - 1 // Convert to 0-based
+		var newLines []string
+		newLines = append(newLines, lines[:idx]...)
+		newLines = append(newLines, strings.Split(content, "\n")...)
+		newLines = append(newLines, lines[idx:]...)
+
+		newContent := strings.Join(newLines, "\n")
+
+		// Write back to file (preserve original permissions)
+		info, err := os.Stat(filePath)
+		if err != nil {
+			return errorResult(fmt.Sprintf("failed to stat file: %v", err)), nil
+		}
+
+		if err := os.WriteFile(filePath, []byte(newContent), info.Mode()); err != nil {
+			return errorResult(fmt.Sprintf("failed to write file: %v", err)), nil
+		}
+
+		successMsg := fmt.Sprintf("Inserted at line %d", lineNum)
+
+		// Check for syntax errors
+		if validationErr, err := validateFile(filePath); err == nil && validationErr != "" {
+			return textResultWithTodoReminder(fmt.Sprintf("%s\n\n%s", successMsg, formatValidationError(filePath, validationErr))), nil
+		}
+
+		return textResultWithTodoReminder(successMsg), nil
+	}
+
+	// Marker mode: insert before/after a unique marker line
 	var markerIndices []int
 	for i, line := range lines {
 		if strings.Contains(line, marker) {
@@ -1118,12 +1167,12 @@ func handleInsert(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRe
 		// Show where the marker appears
 		var locations []string
 		for _, idx := range markerIndices {
-			lineNum := idx + 1
+			ln := idx + 1
 			preview := lines[idx]
 			if len(preview) > 60 {
 				preview = preview[:60] + "..."
 			}
-			locations = append(locations, fmt.Sprintf("  Line %d: %s", lineNum, preview))
+			locations = append(locations, fmt.Sprintf("  Line %d: %s", ln, preview))
 		}
 		return errorResult(fmt.Sprintf("marker %q found %d times (must be unique):\n%s\n\nUse a more specific marker.",
 			marker, len(markerIndices), strings.Join(locations, "\n"))), nil
@@ -1156,6 +1205,128 @@ func handleInsert(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRe
 	}
 
 	successMsg := fmt.Sprintf("Inserted %s %q at line %d", position, marker, markerIndices[0]+1)
+
+	// Check for syntax errors
+	if validationErr, err := validateFile(filePath); err == nil && validationErr != "" {
+		return textResultWithTodoReminder(fmt.Sprintf("%s\n\n%s", successMsg, formatValidationError(filePath, validationErr))), nil
+	}
+
+	return textResultWithTodoReminder(successMsg), nil
+}
+
+func replaceLinesTool() mcp.Tool {
+	return mcp.Tool{
+		Name:        "replace_lines",
+		Description: "Replace a range of lines in a file. Use the symbols tool to find line ranges for functions, classes, and other blocks.",
+		InputSchema: mcp.ToolInputSchema{
+			Type: "object",
+			Properties: map[string]any{
+				"file_path": map[string]any{
+					"type":        "string",
+					"description": "Path to the file to modify",
+				},
+				"start_line": map[string]any{
+					"type":        "integer",
+					"description": "First line to replace (1-based, inclusive)",
+				},
+				"end_line": map[string]any{
+					"type":        "integer",
+					"description": "Last line to replace (1-based, inclusive)",
+				},
+				"new_content": map[string]any{
+					"type":        "string",
+					"description": "Replacement content (empty string to delete lines)",
+				},
+			},
+			Required: []string{"file_path", "start_line", "end_line", "new_content"},
+		},
+	}
+}
+
+func handleReplaceLines(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args, ok := req.Params.Arguments.(map[string]any)
+	if !ok {
+		return errorResult("invalid arguments"), nil
+	}
+
+	rlRequired := []string{"file_path", "start_line", "end_line", "new_content"}
+	rlExample := `{"file_path": "main.go", "start_line": 50, "end_line": 80, "new_content": "func rewritten() {\n}\n"}`
+
+	filePath, _ := args["file_path"].(string)
+	if filePath == "" {
+		return paramError("file_path", args, rlRequired, nil, rlExample), nil
+	}
+
+	startLine := 0
+	if sl, ok := args["start_line"].(float64); ok {
+		startLine = int(sl)
+	}
+	if startLine < 1 {
+		return paramError("start_line", args, rlRequired, nil, rlExample), nil
+	}
+
+	endLine := 0
+	if el, ok := args["end_line"].(float64); ok {
+		endLine = int(el)
+	}
+	if endLine < 1 {
+		return paramError("end_line", args, rlRequired, nil, rlExample), nil
+	}
+
+	newContent, hasContent := args["new_content"].(string)
+	if !hasContent {
+		return paramError("new_content", args, rlRequired, nil, rlExample), nil
+	}
+
+	// Validate line range
+	if endLine < startLine {
+		return errorResult(fmt.Sprintf("end_line (%d) must be >= start_line (%d)", endLine, startLine)), nil
+	}
+
+	// Handle relative paths using session CWD
+	if !filepath.IsAbs(filePath) {
+		if sessionCWD := os.Getenv("ACP_SESSION_CWD"); sessionCWD != "" {
+			filePath = filepath.Join(sessionCWD, filePath)
+		}
+	}
+
+	// Read file contents
+	fileContent, err := os.ReadFile(filePath)
+	if err != nil {
+		return errorResult(fmt.Sprintf("failed to read file: %v", err)), nil
+	}
+
+	lines := strings.Split(string(fileContent), "\n")
+
+	if endLine > len(lines) {
+		return errorResult(fmt.Sprintf("end_line %d is beyond end of file (%d lines)", endLine, len(lines))), nil
+	}
+
+	// Build new content: lines before + replacement + lines after
+	oldCount := endLine - startLine + 1
+	var replacementLines []string
+	if newContent != "" {
+		replacementLines = strings.Split(newContent, "\n")
+	}
+
+	var newLines []string
+	newLines = append(newLines, lines[:startLine-1]...)
+	newLines = append(newLines, replacementLines...)
+	newLines = append(newLines, lines[endLine:]...)
+
+	result := strings.Join(newLines, "\n")
+
+	// Write back to file (preserve original permissions)
+	info, err := os.Stat(filePath)
+	if err != nil {
+		return errorResult(fmt.Sprintf("failed to stat file: %v", err)), nil
+	}
+
+	if err := os.WriteFile(filePath, []byte(result), info.Mode()); err != nil {
+		return errorResult(fmt.Sprintf("failed to write file: %v", err)), nil
+	}
+
+	successMsg := fmt.Sprintf("Replaced lines %d-%d (%d lines → %d lines)", startLine, endLine, oldCount, len(replacementLines))
 
 	// Check for syntax errors
 	if validationErr, err := validateFile(filePath); err == nil && validationErr != "" {

@@ -401,6 +401,12 @@ func GetToolKindFromName(name string) acp.ToolKind {
 	if name == "acp-tools__edit" {
 		return acp.ToolKindEdit
 	}
+	if name == "acp-tools__insert" {
+		return acp.ToolKindEdit
+	}
+	if name == "acp-tools__replace_lines" {
+		return acp.ToolKindEdit
+	}
 	if name == "acp-tools__write" {
 		return acp.ToolKindEdit
 	}

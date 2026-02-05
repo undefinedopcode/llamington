@@ -40,6 +40,13 @@ Tool: acp-tools__read
 Args: file_path (required), offset/limit (optional for large files)
 Do NOT use bash cat, head, or tail.
 
+## Understand file structure
+Tool: acp-tools__symbols
+Args: file_path (required), output_format (optional: "outline" or "json")
+Shows a structural outline of a source file: functions, classes, structs, methods, and other
+symbols with their line ranges. Use this before edit or insert to find the right location.
+Supports: Go, Python, JavaScript, TypeScript, HCL/Terraform, Markdown, Makefile.
+
 ## Edit an existing file
 Tool: acp-tools__edit
 Args: file_path, old_string, new_string

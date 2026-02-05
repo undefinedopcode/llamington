@@ -1354,8 +1354,12 @@ func (m *Model) handleSessionUpdate(update acp.SessionUpdate) {
 			tc.RawOutput = string(update.RawOutput)
 		}
 
-		// Auto-expand failed tools and todowrite
+		// Auto-expand failed tools, edit tools, and todowrite
 		if update.Status == acp.ToolStatusFailed {
+			tc.Expanded = true
+		}
+		if strings.Contains(strings.ToLower(update.Title), "edit") ||
+			strings.Contains(strings.ToLower(update.Title), "replace_lines") {
 			tc.Expanded = true
 		}
 		if strings.Contains(strings.ToLower(update.Title), "todo_") {
@@ -1927,9 +1931,7 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 		oldStr := extractJSONField(tc.RawInput, "old_string")
 		newStr := extractJSONField(tc.RawInput, "new_string")
 		if oldStr != "" || newStr != "" {
-			oldWrapped := truncateLines(oldStr, 3)
-			newWrapped := truncateLines(newStr, 3)
-			for _, line := range strings.Split(oldWrapped, "\n") {
+			for _, line := range strings.Split(oldStr, "\n") {
 				if len(line) > wrapWidth-2 {
 					line = line[:wrapWidth-5] + "..."
 				}
@@ -1937,7 +1939,7 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 				b.WriteString(m.styles.ToolDiffRemove.Render("- " + line))
 				b.WriteString("\n")
 			}
-			for _, line := range strings.Split(newWrapped, "\n") {
+			for _, line := range strings.Split(newStr, "\n") {
 				if len(line) > wrapWidth-2 {
 					line = line[:wrapWidth-5] + "..."
 				}

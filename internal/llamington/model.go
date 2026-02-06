@@ -1175,20 +1175,30 @@ func (m Model) updateCommandDialog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if len(m.cmdDialog.Filtered) > 0 {
 			selected := m.cmdDialog.Filtered[m.cmdDialog.Selected]
 			cmd := "/" + selected.Name
-			if selected.Args != "" {
-				// Command needs arguments - insert and let user type
+			if selected.Args != "" && !strings.HasPrefix(selected.Args, "[") {
+				// Command requires arguments - insert and let user type
 				cmd += " "
 				m.textarea.SetValue(cmd)
 				m.textarea.CursorEnd()
 				m.cmdDialog = nil
 				return m, m.listenForMessages()
 			}
-			// No arguments needed - execute immediately
+			// No arguments or optional arguments - execute immediately
 			m.textarea.SetValue(cmd)
 			m.cmdDialog = nil
 			return m.sendPrompt()
 		}
 		m.cmdDialog = nil
+	case tea.KeyTab:
+		// Tab inserts command into textarea for arg entry (useful for optional-arg commands)
+		if len(m.cmdDialog.Filtered) > 0 {
+			selected := m.cmdDialog.Filtered[m.cmdDialog.Selected]
+			cmd := "/" + selected.Name + " "
+			m.textarea.SetValue(cmd)
+			m.textarea.CursorEnd()
+			m.cmdDialog = nil
+			return m, m.listenForMessages()
+		}
 	case tea.KeyEsc:
 		m.cmdDialog = nil
 	case tea.KeyBackspace:
@@ -2422,7 +2432,7 @@ func (m Model) renderCommandDialog() string {
 		}
 	}
 
-	b.WriteString("\n[↑/↓] Select  [Enter] Insert  [Esc] Cancel")
+	b.WriteString("\n[↑/↓] Select  [Enter] Run  [Tab] Insert  [Esc] Cancel")
 
 	return m.styles.DialogBox.Render(b.String())
 }

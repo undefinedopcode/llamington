@@ -11,7 +11,8 @@ import (
 type CustomCommand struct {
 	Name        string // Command name (filename without .md extension)
 	Description string // First # heading line (stripped of # prefix)
-	Content     string // Full markdown file content
+	Args        string // Optional argument hint from "args:" metadata line
+	Content     string // Full markdown file content (with heading and args: line stripped)
 }
 
 // LoadCommands scans globalDir and projectDir for .md files and returns custom commands.
@@ -55,13 +56,54 @@ func loadCommandsFromDir(dir string, commands map[string]CustomCommand) {
 
 		name := strings.TrimSuffix(entry.Name(), ".md")
 		description := extractHeading(string(content))
+		args, cleanContent := parseCommandMeta(string(content))
 
 		commands[name] = CustomCommand{
 			Name:        name,
 			Description: description,
-			Content:     string(content),
+			Args:        args,
+			Content:     cleanContent,
 		}
 	}
+}
+
+// parseCommandMeta extracts optional "args:" metadata from command file content.
+// The args: line must appear immediately after the first # heading (ignoring blank lines).
+// Returns the args value and the content with the args: line removed.
+func parseCommandMeta(content string) (args string, cleanContent string) {
+	lines := strings.Split(content, "\n")
+	argsLineIdx := -1
+	foundHeading := false
+
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if !foundHeading {
+			if strings.HasPrefix(trimmed, "# ") {
+				foundHeading = true
+			}
+			continue
+		}
+		// After heading, skip blank lines
+		if trimmed == "" {
+			continue
+		}
+		// Check if the first non-empty line after heading is args:
+		if strings.HasPrefix(strings.ToLower(trimmed), "args:") {
+			args = strings.TrimSpace(trimmed[len("args:"):])
+			argsLineIdx = i
+		}
+		break
+	}
+
+	if argsLineIdx < 0 {
+		return "", content
+	}
+
+	// Remove the args: line
+	remaining := make([]string, 0, len(lines)-1)
+	remaining = append(remaining, lines[:argsLineIdx]...)
+	remaining = append(remaining, lines[argsLineIdx+1:]...)
+	return args, strings.Join(remaining, "\n")
 }
 
 // extractHeading returns the text of the first # heading in the markdown content.

@@ -452,6 +452,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.commands = append(m.commands, acp.SlashCommand{
 				Name:        cc.Name,
 				Description: cc.Description,
+				Args:        cc.Args,
 			})
 		}
 		// Add client-side commands that require a connection
@@ -907,6 +908,8 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 		cmdName := strings.TrimPrefix(cmd, "/")
 		for _, cc := range m.customCommands {
 			if cc.Name == cmdName {
+				// Extract user-provided arguments after the command name
+				userArgs := strings.TrimSpace(text[len("/"+cc.Name):])
 				// Send the command's markdown content as a normal user prompt
 				m.pendingPrompt = true
 				m.messages = append(m.messages, ChatMessage{
@@ -916,7 +919,8 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 				})
 				m.viewport.SetContent(m.renderChat())
 				m.viewport.GotoBottom()
-				promptContent := cc.Content
+				// Substitute {{args}} placeholders with user-provided arguments
+				promptContent := strings.ReplaceAll(cc.Content, "{{args}}", userArgs)
 				return true, *m, func() tea.Msg {
 					if err := m.client.Prompt(context.Background(), m.sessionID, promptContent); err != nil {
 						return ErrorMsg{Err: err}

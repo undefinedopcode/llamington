@@ -105,6 +105,88 @@ func TestLoadCommands_IgnoresNonMD(t *testing.T) {
 	}
 }
 
+func TestParseCommandMeta(t *testing.T) {
+	tests := []struct {
+		name         string
+		content      string
+		wantArgs     string
+		wantContent  string
+	}{
+		{
+			"no args line",
+			"# My Command\n\nDo something.\n",
+			"",
+			"# My Command\n\nDo something.\n",
+		},
+		{
+			"args line after heading",
+			"# Plan changes\nargs: [description]\n\nPlan: {{args}}\n",
+			"[description]",
+			"# Plan changes\n\nPlan: {{args}}\n",
+		},
+		{
+			"args line with blank line between",
+			"# Plan changes\n\nargs: <task>\n\nDo {{args}}.\n",
+			"<task>",
+			"# Plan changes\n\n\nDo {{args}}.\n",
+		},
+		{
+			"args line case insensitive",
+			"# Cmd\nArgs: [thing]\n\nBody.\n",
+			"[thing]",
+			"# Cmd\n\nBody.\n",
+		},
+		{
+			"non-args line after heading",
+			"# Cmd\nThis is body text.\n",
+			"",
+			"# Cmd\nThis is body text.\n",
+		},
+		{
+			"no heading at all",
+			"Just some text.\nargs: foo\n",
+			"",
+			"Just some text.\nargs: foo\n",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotArgs, gotContent := parseCommandMeta(tt.content)
+			if gotArgs != tt.wantArgs {
+				t.Errorf("args = %q, want %q", gotArgs, tt.wantArgs)
+			}
+			if gotContent != tt.wantContent {
+				t.Errorf("content = %q, want %q", gotContent, tt.wantContent)
+			}
+		})
+	}
+}
+
+func TestLoadCommands_WithArgs(t *testing.T) {
+	dir := t.TempDir()
+	content := "# Plan changes\nargs: [description of change]\n\nPlan the following: {{args}}\n"
+	if err := os.WriteFile(filepath.Join(dir, "plan.md"), []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	commands := LoadCommands(dir, "/nonexistent")
+	if len(commands) != 1 {
+		t.Fatalf("expected 1 command, got %d", len(commands))
+	}
+	if commands[0].Args != "[description of change]" {
+		t.Errorf("expected args '[description of change]', got %q", commands[0].Args)
+	}
+	if commands[0].Description != "Plan changes" {
+		t.Errorf("expected description 'Plan changes', got %q", commands[0].Description)
+	}
+	// Content should have the args: line stripped
+	expectedContent := "# Plan changes\n\nPlan the following: {{args}}\n"
+	if commands[0].Content != expectedContent {
+		t.Errorf("expected content %q, got %q", expectedContent, commands[0].Content)
+	}
+}
+
 func TestExtractHeading(t *testing.T) {
 	tests := []struct {
 		name    string

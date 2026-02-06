@@ -306,7 +306,7 @@ func (m Model) initializeConnection() tea.Cmd {
 				ChunkSize:      m.config.RAG.ChunkSize,
 			}
 		}
-		sessionID, err := m.client.NewSession(ctx, m.cwd, m.config.MCPServers, m.config.HiddenTools, m.config.MaxTurns, ragCfg)
+		sessionID, err := m.client.NewSession(ctx, m.cwd, m.config.MCPServers, m.config.HiddenTools, m.config.MaxTurns, ragCfg, m.config.AllowedBashPrefixes)
 		if err != nil {
 			return ErrorMsg{Err: err}
 		}
@@ -1421,7 +1421,7 @@ func (m *Model) switchModel(modelIndex int) tea.Cmd {
 			}
 		}
 		// Create new session
-		sessionID, err := client.NewSession(ctx, m.cwd, m.config.MCPServers, m.config.HiddenTools, m.config.MaxTurns, switchRagCfg)
+		sessionID, err := client.NewSession(ctx, m.cwd, m.config.MCPServers, m.config.HiddenTools, m.config.MaxTurns, switchRagCfg, m.config.AllowedBashPrefixes)
 		if err != nil {
 			client.Close()
 			return ModelSwitchErrorMsg{Err: fmt.Errorf("failed to create session: %w", err)}

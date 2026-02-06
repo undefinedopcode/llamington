@@ -76,12 +76,19 @@ func NewClient(acpPath string, opts ClientOptions, teaChan chan tea.Msg) (*Clien
 		return nil, fmt.Errorf("stdout pipe: %w", err)
 	}
 
-	// Capture stderr to a log file for debugging
+	// Always redirect stderr to prevent subprocess output from corrupting the TUI.
+	// Use a log file if specified, otherwise discard.
 	stderrLogPath := os.Getenv("OLLAMA_ACP_STDERR_LOG")
 	if stderrLogPath != "" {
 		stderrLog, err := os.OpenFile(stderrLogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 		if err == nil {
 			cmd.Stderr = stderrLog
+		}
+	}
+	if cmd.Stderr == nil {
+		devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+		if err == nil {
+			cmd.Stderr = devNull
 		}
 	}
 
@@ -235,13 +242,14 @@ func (c *Client) Commands() []acp.SlashCommand {
 }
 
 // NewSession creates a new session.
-func (c *Client) NewSession(ctx context.Context, cwd string, mcpServers []acp.MCPServer, hiddenTools []string, maxTurns int, ragConfig *acp.SessionRAGConfig) (string, error) {
+func (c *Client) NewSession(ctx context.Context, cwd string, mcpServers []acp.MCPServer, hiddenTools []string, maxTurns int, ragConfig *acp.SessionRAGConfig, allowedBashPrefixes []string) (string, error) {
 	req := &acp.NewSessionRequest{
-		CWD:         cwd,
-		MCPServers:  mcpServers,
-		HiddenTools: hiddenTools,
-		MaxTurns:    maxTurns,
-		RAG:         ragConfig,
+		CWD:                 cwd,
+		MCPServers:          mcpServers,
+		HiddenTools:         hiddenTools,
+		MaxTurns:            maxTurns,
+		RAG:                 ragConfig,
+		AllowedBashPrefixes: allowedBashPrefixes,
 	}
 
 	resp, err := c.Call(ctx, "session/new", req)

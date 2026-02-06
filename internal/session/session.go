@@ -13,13 +13,14 @@ import (
 
 // Session represents an active ACP session.
 type Session struct {
-	ID          string
-	CWD         string
-	MCPServers  []acp.MCPServer
-	ClientCaps  *acp.ClientCapabilities
-	HiddenTools []string // Tools to hide from the LLM
-	MaxTurns    int      // Maximum agent turns per prompt
-	CreatedAt   time.Time
+	ID                  string
+	CWD                 string
+	MCPServers          []acp.MCPServer
+	ClientCaps          *acp.ClientCapabilities
+	HiddenTools         []string // Tools to hide from the LLM
+	MaxTurns            int      // Maximum agent turns per prompt
+	AllowedBashPrefixes []string // Bash command prefixes to auto-approve
+	CreatedAt           time.Time
 
 	// Agent instance for this session
 	agent      *agent.Agent
@@ -36,18 +37,19 @@ type Session struct {
 }
 
 // NewSession creates a new session.
-func NewSession(id string, cwd string, mcpServers []acp.MCPServer, clientCaps *acp.ClientCapabilities, hiddenTools []string, maxTurns int) *Session {
+func NewSession(id string, cwd string, mcpServers []acp.MCPServer, clientCaps *acp.ClientCapabilities, hiddenTools []string, maxTurns int, allowedBashPrefixes []string) *Session {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Session{
-		ID:          id,
-		CWD:         cwd,
-		MCPServers:  mcpServers,
-		ClientCaps:  clientCaps,
-		HiddenTools: hiddenTools,
-		MaxTurns:    maxTurns,
-		CreatedAt:   time.Now(),
-		ctx:         ctx,
-		cancel:      cancel,
+		ID:                  id,
+		CWD:                 cwd,
+		MCPServers:          mcpServers,
+		ClientCaps:          clientCaps,
+		HiddenTools:         hiddenTools,
+		MaxTurns:            maxTurns,
+		AllowedBashPrefixes: allowedBashPrefixes,
+		CreatedAt:           time.Now(),
+		ctx:                 ctx,
+		cancel:              cancel,
 	}
 }
 

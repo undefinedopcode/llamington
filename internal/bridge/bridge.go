@@ -46,7 +46,7 @@ func (b *Bridge) SetRAGConfig(cfg *rag.Config) {
 // toolDescriptions maps tool names to their system prompt descriptions.
 var toolDescriptions = map[string]string{
 	"acp-tools__recall":        "Search project knowledge base for conventions, patterns, or documentation. Use when unsure how something works in this codebase.",
-	"acp-tools__bash":          "Run **shell** commands (git, make, npm, go build). Returns JSON {exitCode, stdout, stderr}",
+	"bash":                     "Run **shell** commands (git, make, npm, go build). Output is rendered through a virtual terminal for clean text.",
 	"acp-tools__glob":          "Find files by name pattern. Examples: \"**/*.go\", \"src/**/*.ts\"",
 	"acp-tools__grep":          "Search inside files with regex. Args: pattern (required), glob (filter files), path",
 	"acp-tools__read":          "View file contents. Args: file_path, offset, limit",
@@ -60,7 +60,7 @@ var toolDescriptions = map[string]string{
 // toolOrder defines the order tools appear in the system prompt.
 var toolOrder = []string{
 	"acp-tools__recall",
-	"acp-tools__bash",
+	"bash",
 	"acp-tools__glob",
 	"acp-tools__grep",
 	"acp-tools__read",
@@ -105,7 +105,7 @@ Current directory: %s
 %s
 ## Tool Rules
 - Project knowledge/conventions: Use acp-tools__recall to check how things are done in this codebase.
-- Git operations (including queries about unstaged or modified files): use acp-tools__bash
+- Git operations (including queries about unstaged or modified files): use bash
 - Find files by name: Use acp-tools__glob specifying pattern.
 - Search inside files: Use acp-tools__grep, specifying match pattern.
 - View contents of file: acp-tools__read
@@ -233,6 +233,11 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 	}
 	tools := b.wrapToolsWithPermissions(sess.ID, mcpTools)
 	tools = filterHiddenTools(tools, sess.HiddenTools)
+
+	// Add vterm-based bash tool (delegates to client terminal handlers)
+	if sess.ClientCaps != nil && sess.ClientCaps.Terminal {
+		tools = append(tools, b.createBashTool(sess.ID))
+	}
 
 	// Initialize RAG if configured — client settings override server defaults
 	var ragOpts []agent.Option
@@ -459,14 +464,110 @@ func (b *Bridge) createRecallTool(ragMgr *rag.Manager) agent.Tool {
 	}
 }
 
+// createBashTool creates the built-in bash tool that uses vterm via client terminal handlers.
+func (b *Bridge) createBashTool(sessionID string) agent.Tool {
+	return agent.Tool{
+		Name:        "bash",
+		Description: "Execute a shell command and return its output. The command runs in a bash shell with a virtual terminal for clean text output.",
+		Parameters: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"command": {
+					"type": "string",
+					"description": "The shell command to execute"
+				},
+				"cwd": {
+					"type": "string",
+					"description": "Working directory for the command (optional)"
+				},
+				"timeout_ms": {
+					"type": "integer",
+					"description": "Timeout in milliseconds (optional, default 120000)"
+				}
+			},
+			"required": ["command"]
+		}`),
+		Handler: func(ctx context.Context, args map[string]any) (string, error) {
+			command, _ := args["command"].(string)
+			if command == "" {
+				return "Error: command is required", nil
+			}
+
+			// Step 1: Create terminal with bash -c "command"
+			createReq := &acp.TerminalCreateRequest{
+				SessionID: sessionID,
+				Command:   "bash",
+				Args:      []string{"-c", command},
+			}
+			if cwd, ok := args["cwd"].(string); ok && cwd != "" {
+				createReq.CWD = cwd
+			}
+
+			createResp, err := b.handler.Call(ctx, acp.MethodTerminalCreate, createReq)
+			if err != nil {
+				return "", fmt.Errorf("terminal/create: %w", err)
+			}
+			if createResp.Error != nil {
+				return "Error: " + createResp.Error.Message, nil
+			}
+
+			var createResult acp.TerminalCreateResponse
+			if err := createResp.UnmarshalResult(&createResult); err != nil {
+				return "", err
+			}
+			terminalID := createResult.TerminalID
+
+			// Ensure terminal is released even on error
+			defer func() {
+				releaseReq := &acp.TerminalReleaseRequest{
+					SessionID:  sessionID,
+					TerminalID: terminalID,
+				}
+				b.handler.Call(ctx, acp.MethodTerminalRelease, releaseReq)
+			}()
+
+			// Step 2: Wait for command to complete
+			waitReq := &acp.TerminalWaitForExitRequest{
+				SessionID:  sessionID,
+				TerminalID: terminalID,
+			}
+			if timeout, ok := args["timeout_ms"].(float64); ok {
+				timeoutInt := int(timeout)
+				waitReq.TimeoutMS = &timeoutInt
+			}
+
+			waitResp, err := b.handler.Call(ctx, acp.MethodTerminalWaitForExit, waitReq)
+			if err != nil {
+				return "", fmt.Errorf("terminal/wait_for_exit: %w", err)
+			}
+			if waitResp.Error != nil {
+				return "Error: " + waitResp.Error.Message, nil
+			}
+
+			var waitResult acp.TerminalWaitForExitResponse
+			if err := waitResp.UnmarshalResult(&waitResult); err != nil {
+				return "", err
+			}
+
+			// Return output with exit code
+			output := waitResult.Output
+			if waitResult.ExitCode != 0 {
+				output += fmt.Sprintf("\n[Exit code: %d]", waitResult.ExitCode)
+			}
+
+			return output, nil
+		},
+	}
+}
+
 // GetToolKindFromName determines the tool kind based on tool name patterns.
 func GetToolKindFromName(name string) acp.ToolKind {
 	// Built-in recall tool (RAG lookup)
 	if name == "acp-tools__recall" {
 		return acp.ToolKindSearch
 	}
-	// Tools from acp-tools server
-	if name == "acp-tools__bash" {
+	// Bash tools (vterm-based and acp-tools)
+	if name == "bash" || name == "acp-tools__bash" {
 		return acp.ToolKindExecute
 	}
 	if name == "acp-tools__glob" {

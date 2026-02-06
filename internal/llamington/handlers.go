@@ -1,17 +1,16 @@
 package llamington
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/vterm"
 )
 
 // Handlers manages fs and terminal request handlers.
@@ -21,12 +20,8 @@ type Handlers struct {
 }
 
 type terminal struct {
-	id       string
-	cmd      *exec.Cmd
-	output   bytes.Buffer
-	exitCode *int
-	done     chan struct{}
-	mu       sync.Mutex
+	id string
+	vt *vterm.VTerm
 }
 
 // NewHandlers creates a new handlers instance.
@@ -106,35 +101,24 @@ func (h *Handlers) handleTerminalCreate(ctx context.Context, params json.RawMess
 	}
 
 	id := fmt.Sprintf("term-%d", time.Now().UnixNano())
-	cmd := exec.CommandContext(ctx, req.Command, req.Args...)
+
+	var opts []vterm.Option
 	if req.CWD != "" {
-		cmd.Dir = req.CWD
+		opts = append(opts, vterm.WithCWD(req.CWD))
 	}
-	for k, v := range req.Env {
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
-
-	t := &terminal{
-		id:   id,
-		cmd:  cmd,
-		done: make(chan struct{}),
+	if len(req.Env) > 0 {
+		opts = append(opts, vterm.WithEnv(req.Env))
 	}
 
-	cmd.Stdout = &t.output
-	cmd.Stderr = &t.output
-
-	if err := cmd.Start(); err != nil {
+	vt, err := vterm.New(req.Command, req.Args, opts...)
+	if err != nil {
 		return nil, err
 	}
 
-	go func() {
-		cmd.Wait()
-		t.mu.Lock()
-		code := cmd.ProcessState.ExitCode()
-		t.exitCode = &code
-		t.mu.Unlock()
-		close(t.done)
-	}()
+	t := &terminal{
+		id: id,
+		vt: vt,
+	}
 
 	h.terminalsMu.Lock()
 	h.terminals[id] = t
@@ -157,14 +141,9 @@ func (h *Handlers) handleTerminalOutput(ctx context.Context, params json.RawMess
 		return nil, fmt.Errorf("terminal not found: %s", req.TerminalID)
 	}
 
-	t.mu.Lock()
-	output := t.output.String()
-	exitCode := t.exitCode
-	t.mu.Unlock()
-
 	return &acp.TerminalOutputResponse{
-		Output:   output,
-		ExitCode: exitCode,
+		Output:   t.vt.Snapshot(),
+		ExitCode: t.vt.ExitCode(),
 	}, nil
 }
 
@@ -188,23 +167,20 @@ func (h *Handlers) handleTerminalWaitForExit(ctx context.Context, params json.Ra
 	}
 
 	select {
-	case <-t.done:
+	case <-t.vt.Done():
 	case <-time.After(timeout):
 		return nil, fmt.Errorf("timeout waiting for terminal")
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
 
-	t.mu.Lock()
-	output := t.output.String()
 	exitCode := 0
-	if t.exitCode != nil {
-		exitCode = *t.exitCode
+	if ec := t.vt.ExitCode(); ec != nil {
+		exitCode = *ec
 	}
-	t.mu.Unlock()
 
 	return &acp.TerminalWaitForExitResponse{
-		Output:   output,
+		Output:   t.vt.Snapshot(),
 		ExitCode: exitCode,
 	}, nil
 }
@@ -223,11 +199,7 @@ func (h *Handlers) handleTerminalKill(ctx context.Context, params json.RawMessag
 		return nil, fmt.Errorf("terminal not found: %s", req.TerminalID)
 	}
 
-	if t.cmd.Process != nil {
-		t.cmd.Process.Kill()
-	}
-
-	return &acp.TerminalKillResponse{}, nil
+	return &acp.TerminalKillResponse{}, t.vt.Kill()
 }
 
 func (h *Handlers) handleTerminalRelease(ctx context.Context, params json.RawMessage) (any, error) {
@@ -237,7 +209,11 @@ func (h *Handlers) handleTerminalRelease(ctx context.Context, params json.RawMes
 	}
 
 	h.terminalsMu.Lock()
-	delete(h.terminals, req.TerminalID)
+	t, ok := h.terminals[req.TerminalID]
+	if ok {
+		t.vt.Close()
+		delete(h.terminals, req.TerminalID)
+	}
 	h.terminalsMu.Unlock()
 
 	return &acp.TerminalReleaseResponse{}, nil

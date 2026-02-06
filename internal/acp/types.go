@@ -176,11 +176,12 @@ type SessionRAGConfig struct {
 
 // NewSessionRequest creates a new session.
 type NewSessionRequest struct {
-	CWD         string            `json:"cwd"`
-	MCPServers  []MCPServer       `json:"mcpServers,omitempty"`
-	HiddenTools []string          `json:"hiddenTools,omitempty"`
-	MaxTurns    int               `json:"maxTurns,omitempty"`
-	RAG         *SessionRAGConfig `json:"rag,omitempty"`
+	CWD                 string            `json:"cwd"`
+	MCPServers          []MCPServer       `json:"mcpServers,omitempty"`
+	HiddenTools         []string          `json:"hiddenTools,omitempty"`
+	MaxTurns            int               `json:"maxTurns,omitempty"`
+	RAG                 *SessionRAGConfig `json:"rag,omitempty"`
+	AllowedBashPrefixes []string          `json:"allowedBashPrefixes,omitempty"`
 }
 
 // NewSessionResponse returns the created session.

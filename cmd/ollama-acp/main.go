@@ -314,6 +314,20 @@ func (s *Server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 	// Create callbacks for streaming updates
 	callbacks := session.PromptCallbacks{
 		OnToolApproval: func(toolName, toolArgs string) (bool, error) {
+			// Server-side auto-approval for allowed bash commands
+			if toolName == "bash" && len(sess.AllowedBashPrefixes) > 0 {
+				var args struct {
+					Command string `json:"command"`
+				}
+				if err := json.Unmarshal([]byte(toolArgs), &args); err == nil && args.Command != "" {
+					for _, prefix := range sess.AllowedBashPrefixes {
+						if strings.HasPrefix(args.Command, prefix) {
+							return true, nil
+						}
+					}
+				}
+			}
+
 			// Generate ID here first (approval happens before OnToolCall)
 			id := getToolCallID(toolName, toolArgs)
 			// Send pending status before requesting permission

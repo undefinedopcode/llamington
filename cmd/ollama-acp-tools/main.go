@@ -2,12 +2,10 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -21,8 +19,6 @@ import (
 
 	"github.com/undefinedopcode/ollama-acp/internal/symbolextractor"
 )
-
-const defaultTimeout = 120 * time.Second
 
 // Todo represents a task in the todo list.
 type Todo struct {
@@ -44,7 +40,6 @@ func main() {
 	)
 
 	// Register tools
-	s.AddTool(bashTool(), handleBash)
 	s.AddTool(globTool(), handleGlob)
 	s.AddTool(grepTool(), handleGrep)
 	s.AddTool(readTool(), handleRead)
@@ -67,97 +62,6 @@ func main() {
 		fmt.Fprintf(os.Stderr, "server error: %v\n", err)
 		os.Exit(1)
 	}
-}
-
-func bashTool() mcp.Tool {
-	return mcp.Tool{
-		Name:        "bash",
-		Description: "Execute a shell command. Returns JSON with exitCode, stdout, and stderr. Use for: git, make, npm, go build, running tests, etc.",
-		InputSchema: mcp.ToolInputSchema{
-			Type: "object",
-			Properties: map[string]any{
-				"command": map[string]any{
-					"type":        "string",
-					"description": "The shell command to execute (e.g., 'git status', 'go build ./...')",
-				},
-				"cwd": map[string]any{
-					"type":        "string",
-					"description": "Working directory (optional, defaults to session directory)",
-				},
-				"timeout_ms": map[string]any{
-					"type":        "integer",
-					"description": "Timeout in milliseconds (optional, default: 120000 = 2 minutes)",
-				},
-			},
-			Required: []string{"command"},
-		},
-	}
-}
-
-func handleBash(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	args, ok := req.Params.Arguments.(map[string]any)
-	if !ok {
-		return errorResult("invalid arguments"), nil
-	}
-
-	command, _ := args["command"].(string)
-	if command == "" {
-		return paramError("command", args,
-			[]string{"command"},
-			[]string{"cwd", "timeout_ms"},
-			`{"command": "go build ./..."}`), nil
-	}
-
-	// Determine timeout
-	timeout := defaultTimeout
-	if timeoutMS, ok := args["timeout_ms"].(float64); ok && timeoutMS > 0 {
-		timeout = time.Duration(timeoutMS) * time.Millisecond
-	}
-
-	// Create command with timeout
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	cmd := exec.CommandContext(ctx, "bash", "-c", command)
-
-	// Set working directory (prefer explicit cwd, then session CWD)
-	if cwd, ok := args["cwd"].(string); ok && cwd != "" {
-		cmd.Dir = cwd
-	} else if sessionCWD := os.Getenv("ACP_SESSION_CWD"); sessionCWD != "" {
-		cmd.Dir = sessionCWD
-	}
-
-	// Capture output
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	// Run command
-	err := cmd.Run()
-
-	// Check for timeout
-	if ctx.Err() == context.DeadlineExceeded {
-		return errorResult(fmt.Sprintf("command timed out after %v", timeout)), nil
-	}
-
-	// Determine exit code
-	exitCode := 0
-	if err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok {
-			exitCode = exitErr.ExitCode()
-		} else {
-			return errorResult(fmt.Sprintf("failed to execute: %v", err)), nil
-		}
-	}
-
-	// Return structured result as JSON
-	result := map[string]any{
-		"exitCode": exitCode,
-		"stdout":   stdout.String(),
-		"stderr":   stderr.String(),
-	}
-	resultJSON, _ := json.Marshal(result)
-	return textResultWithTodoReminder(string(resultJSON)), nil
 }
 
 func globTool() mcp.Tool {

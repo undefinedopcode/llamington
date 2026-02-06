@@ -25,6 +25,9 @@ type RAGConfig struct {
 
 	// MinSimilarity is the minimum similarity threshold for retrieved fragments
 	MinSimilarity float32 `yaml:"minSimilarity"`
+
+	// ChunkSize is the maximum fragment size in characters before splitting
+	ChunkSize int `yaml:"chunkSize"`
 }
 
 // Config holds application configuration.
@@ -53,6 +56,7 @@ func DefaultConfig() *Config {
 			EmbeddingURL:   "http://localhost:11434/api", // chromem-go appends /embed
 			MaxFragments:   3,
 			MinSimilarity:  0.4,
+			ChunkSize:      2000,
 		},
 	}
 }
@@ -99,6 +103,9 @@ func Load(path string) (*Config, error) {
 		}
 		if cfg.RAG.MinSimilarity == 0 {
 			cfg.RAG.MinSimilarity = defaults.MinSimilarity
+		}
+		if cfg.RAG.ChunkSize == 0 {
+			cfg.RAG.ChunkSize = defaults.ChunkSize
 		}
 	}
 

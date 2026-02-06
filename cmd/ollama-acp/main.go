@@ -90,6 +90,7 @@ func main() {
 			EmbeddingURL:   cfg.RAG.EmbeddingURL,
 			MaxFragments:   cfg.RAG.MaxFragments,
 			MinSimilarity:  cfg.RAG.MinSimilarity,
+			ChunkSize:      cfg.RAG.ChunkSize,
 		}
 		brg.SetRAGConfig(ragCfg)
 	}
@@ -201,8 +202,8 @@ func (s *Server) handleSessionNew(ctx context.Context, params json.RawMessage) (
 		slog.Warn("failed to start transcript", "error", err)
 	}
 
-	// Setup MCPHost for this session
-	if err := s.bridge.SetupSession(ctx, sess); err != nil {
+	// Setup MCPHost for this session (forward client RAG config if provided)
+	if err := s.bridge.SetupSession(ctx, sess, req.RAG); err != nil {
 		s.sessionMgr.CloseSession(sess.ID)
 		return nil, fmt.Errorf("setup session: %w", err)
 	}

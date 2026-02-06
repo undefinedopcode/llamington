@@ -139,7 +139,7 @@ var supportedTransports = map[string]bool{
 }
 
 // SetupSession creates an Agent instance for a session.
-func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session) error {
+func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, clientRAG *acp.SessionRAGConfig) error {
 	// Create MCP manager and connect to servers
 	mcpMgr := agent.NewMCPManager()
 
@@ -234,21 +234,43 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session) error 
 	tools := b.wrapToolsWithPermissions(sess.ID, mcpTools)
 	tools = filterHiddenTools(tools, sess.HiddenTools)
 
-	// Initialize RAG if configured
+	// Initialize RAG if configured — client settings override server defaults
 	var ragOpts []agent.Option
-	slog.Debug("RAG config check", "hasConfig", b.ragConfig != nil)
-	if b.ragConfig != nil {
-		slog.Debug("RAG config", "enabled", b.ragConfig.Enabled, "model", b.ragConfig.EmbeddingModel)
+	effectiveRAG := b.ragConfig
+	if clientRAG != nil {
+		// Client provided RAG config — use it, filling in defaults from server config
+		merged := rag.DefaultConfig()
+		if b.ragConfig != nil {
+			merged = *b.ragConfig
+		}
+		merged.Enabled = clientRAG.Enabled
+		if clientRAG.EmbeddingModel != "" {
+			merged.EmbeddingModel = clientRAG.EmbeddingModel
+		}
+		if clientRAG.MaxFragments > 0 {
+			merged.MaxFragments = clientRAG.MaxFragments
+		}
+		if clientRAG.MinSimilarity > 0 {
+			merged.MinSimilarity = clientRAG.MinSimilarity
+		}
+		if clientRAG.ChunkSize > 0 {
+			merged.ChunkSize = clientRAG.ChunkSize
+		}
+		effectiveRAG = &merged
 	}
-	if b.ragConfig != nil && b.ragConfig.Enabled {
-		ragMgr := rag.NewManager(*b.ragConfig)
+	slog.Debug("RAG config check", "hasConfig", effectiveRAG != nil)
+	if effectiveRAG != nil {
+		slog.Debug("RAG config", "enabled", effectiveRAG.Enabled, "model", effectiveRAG.EmbeddingModel)
+	}
+	if effectiveRAG != nil && effectiveRAG.Enabled {
+		ragMgr := rag.NewManager(*effectiveRAG)
 		if err := ragMgr.Load(ctx, sess.CWD); err != nil {
 			slog.Warn("RAG initialization failed", "error", err)
 		}
 		// Always store the manager so /rag can show status
 		b.ragManagers[sess.ID] = ragMgr
 		if ragMgr.Enabled() {
-			ragOpts = append(ragOpts, agent.WithRAG(ragMgr.Query, b.ragConfig.MaxFragments))
+			ragOpts = append(ragOpts, agent.WithRAG(ragMgr.Query, effectiveRAG.MaxFragments))
 			slog.Debug("RAG enabled for session", "session", sess.ID, "fragments", ragMgr.Status().FragmentCount)
 
 			// Add recall tool for explicit RAG lookups

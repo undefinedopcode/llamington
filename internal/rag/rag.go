@@ -20,7 +20,13 @@ type Config struct {
 	EmbeddingURL   string  `json:"embeddingUrl"`
 	MaxFragments   int     `json:"maxFragments"`
 	MinSimilarity  float32 `json:"minSimilarity"`
+	ChunkSize      int     `json:"chunkSize"`
 }
+
+// DefaultChunkSize is the default maximum fragment size in characters.
+// 2000 chars ≈ 500 tokens, safe for 512-token embedding models like
+// granite-embedding and mxbai-embed-large.
+const DefaultChunkSize = 2000
 
 // DefaultConfig returns sensible defaults for RAG.
 func DefaultConfig() Config {
@@ -30,6 +36,7 @@ func DefaultConfig() Config {
 		EmbeddingURL:   "http://localhost:11434/api",
 		MaxFragments:   3,
 		MinSimilarity:  0.4,
+		ChunkSize:      DefaultChunkSize,
 	}
 }
 
@@ -120,6 +127,13 @@ func (m *Manager) Load(ctx context.Context, projectDir string) error {
 		slog.Debug("RAG: no knowledge fragments found")
 		return nil
 	}
+
+	// Split oversized fragments to fit the embedding model's context window
+	chunkSize := m.config.ChunkSize
+	if chunkSize <= 0 {
+		chunkSize = DefaultChunkSize
+	}
+	allFragments = SplitOversizedFragments(allFragments, chunkSize)
 
 	// Convert to chromem documents
 	docs := make([]chromem.Document, 0, len(allFragments))
@@ -328,6 +342,10 @@ func (m *Manager) Status() Status {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
+	chunkSize := m.config.ChunkSize
+	if chunkSize <= 0 {
+		chunkSize = DefaultChunkSize
+	}
 	status := Status{
 		Enabled:        m.config.Enabled,
 		Functional:     m.enabled && m.collection != nil,
@@ -336,6 +354,7 @@ func (m *Manager) Status() Status {
 		FragmentCount:  len(m.fragments),
 		MaxFragments:   m.config.MaxFragments,
 		MinSimilarity:  m.config.MinSimilarity,
+		ChunkSize:      chunkSize,
 	}
 
 	if m.loadErr != nil {
@@ -354,6 +373,7 @@ type Status struct {
 	FragmentCount  int
 	MaxFragments   int
 	MinSimilarity  float32
+	ChunkSize      int
 	Error          string
 }
 
@@ -379,6 +399,7 @@ func (s Status) FormatStatus() string {
 	sb.WriteString(fmt.Sprintf("Embedding URL: %s\n", s.EmbeddingURL))
 	sb.WriteString(fmt.Sprintf("Fragments: %d\n", s.FragmentCount))
 	sb.WriteString(fmt.Sprintf("Max per query: %d\n", s.MaxFragments))
+	sb.WriteString(fmt.Sprintf("Chunk size: %d chars\n", s.ChunkSize))
 	sb.WriteString(fmt.Sprintf("Min similarity: %.2f", s.MinSimilarity))
 
 	return sb.String()

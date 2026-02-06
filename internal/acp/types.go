@@ -165,12 +165,22 @@ type AuthMethod struct {
 
 // --- Session ---
 
+// SessionRAGConfig holds RAG settings forwarded from the client.
+type SessionRAGConfig struct {
+	Enabled        bool    `json:"enabled"`
+	EmbeddingModel string  `json:"embeddingModel,omitempty"`
+	MaxFragments   int     `json:"maxFragments,omitempty"`
+	MinSimilarity  float32 `json:"minSimilarity,omitempty"`
+	ChunkSize      int     `json:"chunkSize,omitempty"`
+}
+
 // NewSessionRequest creates a new session.
 type NewSessionRequest struct {
-	CWD         string      `json:"cwd"`
-	MCPServers  []MCPServer `json:"mcpServers,omitempty"`
-	HiddenTools []string    `json:"hiddenTools,omitempty"`
-	MaxTurns    int         `json:"maxTurns,omitempty"`
+	CWD         string            `json:"cwd"`
+	MCPServers  []MCPServer       `json:"mcpServers,omitempty"`
+	HiddenTools []string          `json:"hiddenTools,omitempty"`
+	MaxTurns    int               `json:"maxTurns,omitempty"`
+	RAG         *SessionRAGConfig `json:"rag,omitempty"`
 }
 
 // NewSessionResponse returns the created session.

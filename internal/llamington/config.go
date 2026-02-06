@@ -36,6 +36,9 @@ type RAGConfig struct {
 	// MinSimilarity is the minimum similarity threshold for retrieved fragments
 	MinSimilarity float32 `json:"minSimilarity,omitempty"`
 
+	// ChunkSize is the maximum fragment size in characters before splitting
+	ChunkSize int `json:"chunkSize,omitempty"`
+
 	// DynamicReasoning enables RAG lookups based on detected intent statements
 	// in the model's streaming output (experimental)
 	DynamicReasoning bool `json:"dynamicReasoning,omitempty"`
@@ -141,6 +144,7 @@ func DefaultConfig() *Config {
 			EmbeddingModel: "nomic-embed-text",
 			MaxFragments:   3,
 			MinSimilarity:  0.4,
+			ChunkSize:      2000,
 		},
 	}
 }

@@ -222,6 +222,7 @@ func NewModel(client *Client, handlers *Handlers, config *Config, teaChan chan t
 			EmbeddingModel: config.RAG.EmbeddingModel,
 			MaxFragments:   config.RAG.MaxFragments,
 			MinSimilarity:  config.RAG.MinSimilarity,
+			ChunkSize:      config.RAG.ChunkSize,
 		}
 		if ragConfig.EmbeddingModel == "" {
 			ragConfig.EmbeddingModel = "nomic-embed-text"
@@ -294,7 +295,18 @@ func (m Model) initializeConnection() tea.Cmd {
 			return ErrorMsg{Err: err}
 		}
 
-		sessionID, err := m.client.NewSession(ctx, m.cwd, m.config.MCPServers, m.config.HiddenTools, m.config.MaxTurns)
+		// Forward RAG config from llamington settings to the server
+		var ragCfg *acp.SessionRAGConfig
+		if m.config.RAG != nil {
+			ragCfg = &acp.SessionRAGConfig{
+				Enabled:        m.config.RAG.Enabled,
+				EmbeddingModel: m.config.RAG.EmbeddingModel,
+				MaxFragments:   m.config.RAG.MaxFragments,
+				MinSimilarity:  m.config.RAG.MinSimilarity,
+				ChunkSize:      m.config.RAG.ChunkSize,
+			}
+		}
+		sessionID, err := m.client.NewSession(ctx, m.cwd, m.config.MCPServers, m.config.HiddenTools, m.config.MaxTurns, ragCfg)
 		if err != nil {
 			return ErrorMsg{Err: err}
 		}
@@ -1397,8 +1409,19 @@ func (m *Model) switchModel(modelIndex int) tea.Cmd {
 			return ModelSwitchErrorMsg{Err: fmt.Errorf("failed to initialize: %w", err)}
 		}
 
+		// Forward RAG config from llamington settings to the server
+		var switchRagCfg *acp.SessionRAGConfig
+		if m.config.RAG != nil {
+			switchRagCfg = &acp.SessionRAGConfig{
+				Enabled:        m.config.RAG.Enabled,
+				EmbeddingModel: m.config.RAG.EmbeddingModel,
+				MaxFragments:   m.config.RAG.MaxFragments,
+				MinSimilarity:  m.config.RAG.MinSimilarity,
+				ChunkSize:      m.config.RAG.ChunkSize,
+			}
+		}
 		// Create new session
-		sessionID, err := client.NewSession(ctx, m.cwd, m.config.MCPServers, m.config.HiddenTools, m.config.MaxTurns)
+		sessionID, err := client.NewSession(ctx, m.cwd, m.config.MCPServers, m.config.HiddenTools, m.config.MaxTurns, switchRagCfg)
 		if err != nil {
 			client.Close()
 			return ModelSwitchErrorMsg{Err: fmt.Errorf("failed to create session: %w", err)}

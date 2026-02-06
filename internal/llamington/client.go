@@ -235,12 +235,13 @@ func (c *Client) Commands() []acp.SlashCommand {
 }
 
 // NewSession creates a new session.
-func (c *Client) NewSession(ctx context.Context, cwd string, mcpServers []acp.MCPServer, hiddenTools []string, maxTurns int) (string, error) {
+func (c *Client) NewSession(ctx context.Context, cwd string, mcpServers []acp.MCPServer, hiddenTools []string, maxTurns int, ragConfig *acp.SessionRAGConfig) (string, error) {
 	req := &acp.NewSessionRequest{
 		CWD:         cwd,
 		MCPServers:  mcpServers,
 		HiddenTools: hiddenTools,
 		MaxTurns:    maxTurns,
+		RAG:         ragConfig,
 	}
 
 	resp, err := c.Call(ctx, "session/new", req)

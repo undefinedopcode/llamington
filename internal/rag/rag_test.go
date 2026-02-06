@@ -190,6 +190,91 @@ func TestDefaultConfig(t *testing.T) {
 	if cfg.MinSimilarity != 0.4 {
 		t.Errorf("expected MinSimilarity 0.4, got %f", cfg.MinSimilarity)
 	}
+
+	if cfg.ChunkSize != DefaultChunkSize {
+		t.Errorf("expected ChunkSize %d, got %d", DefaultChunkSize, cfg.ChunkSize)
+	}
+}
+
+func TestSplitOversizedFragments_NoSplitNeeded(t *testing.T) {
+	fragments := []Fragment{
+		{ID: "f1", Content: "short content", Section: "Test"},
+	}
+	result := SplitOversizedFragments(fragments, 100)
+	if len(result) != 1 {
+		t.Fatalf("expected 1 fragment, got %d", len(result))
+	}
+	if result[0].ID != "f1" {
+		t.Errorf("expected original ID preserved, got %q", result[0].ID)
+	}
+}
+
+func TestSplitOversizedFragments_SplitsByParagraph(t *testing.T) {
+	content := "First paragraph with some text.\n\nSecond paragraph with more text.\n\nThird paragraph here."
+	fragments := []Fragment{
+		{ID: "f1", Content: content, Section: "Sec", Source: "test.md"},
+	}
+	// Set max to force splits between paragraphs
+	result := SplitOversizedFragments(fragments, 50)
+	if len(result) < 2 {
+		t.Fatalf("expected multiple fragments after split, got %d", len(result))
+	}
+	// All chunks should preserve section and source
+	for _, f := range result {
+		if f.Section != "Sec" {
+			t.Errorf("expected section 'Sec', got %q", f.Section)
+		}
+		if f.Source != "test.md" {
+			t.Errorf("expected source 'test.md', got %q", f.Source)
+		}
+	}
+	// No chunk should exceed the limit
+	for _, f := range result {
+		if len(f.Content) > 50 {
+			t.Errorf("chunk exceeds max size: %d chars", len(f.Content))
+		}
+	}
+}
+
+func TestSplitOversizedFragments_SplitsByLine(t *testing.T) {
+	// A single paragraph with multiple lines — no double newlines to split on
+	content := "line one of content\nline two of content\nline three of content\nline four of content"
+	fragments := []Fragment{
+		{ID: "f1", Content: content, Section: "S"},
+	}
+	result := SplitOversizedFragments(fragments, 45)
+	if len(result) < 2 {
+		t.Fatalf("expected multiple fragments, got %d", len(result))
+	}
+	for _, f := range result {
+		if len(f.Content) > 45 {
+			t.Errorf("chunk exceeds max size: %d chars", len(f.Content))
+		}
+	}
+}
+
+func TestSplitOversizedFragments_ZeroMaxPreservesAll(t *testing.T) {
+	fragments := []Fragment{
+		{ID: "f1", Content: "some content"},
+	}
+	result := SplitOversizedFragments(fragments, 0)
+	if len(result) != 1 {
+		t.Fatalf("expected 1 fragment with maxChars=0, got %d", len(result))
+	}
+}
+
+func TestSplitOversizedFragments_ChunkIDs(t *testing.T) {
+	content := "aaa\n\nbbb\n\nccc"
+	fragments := []Fragment{
+		{ID: "orig", Content: content},
+	}
+	result := SplitOversizedFragments(fragments, 5)
+	for i, f := range result {
+		expected := "orig-chunk" + string(rune('0'+i))
+		if f.ID != expected {
+			t.Errorf("chunk %d: expected ID %q, got %q", i, expected, f.ID)
+		}
+	}
 }
 
 func TestNewManagerDefaults(t *testing.T) {
@@ -210,6 +295,7 @@ func TestStatusFormatting(t *testing.T) {
 		FragmentCount:  5,
 		MaxFragments:   3,
 		MinSimilarity:  0.4,
+		ChunkSize:      2000,
 	}
 
 	formatted := status.FormatStatus()

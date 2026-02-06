@@ -82,6 +82,114 @@ func LoadMarkdownFile(path string) ([]Fragment, error) {
 	return fragments, nil
 }
 
+// SplitOversizedFragments splits any fragment whose content exceeds maxChars
+// into smaller sub-fragments. It splits on paragraph boundaries first, then
+// on line boundaries if a single paragraph is too large.
+func SplitOversizedFragments(fragments []Fragment, maxChars int) []Fragment {
+	if maxChars <= 0 {
+		return fragments
+	}
+	var result []Fragment
+	for _, f := range fragments {
+		if len(f.Content) <= maxChars {
+			result = append(result, f)
+			continue
+		}
+		chunks := splitContent(f.Content, maxChars)
+		for i, chunk := range chunks {
+			result = append(result, Fragment{
+				ID:      fmt.Sprintf("%s-chunk%d", f.ID, i),
+				Content: chunk,
+				Source:  f.Source,
+				Section: f.Section,
+			})
+		}
+	}
+	return result
+}
+
+// splitContent breaks text into chunks of at most maxChars.
+// It tries to split on paragraph boundaries (double newline), then on
+// single newlines, and finally does a hard cut as a last resort.
+func splitContent(text string, maxChars int) []string {
+	if len(text) <= maxChars {
+		return []string{text}
+	}
+
+	var chunks []string
+
+	// First pass: split into paragraphs
+	paragraphs := strings.Split(text, "\n\n")
+	var current strings.Builder
+
+	for _, para := range paragraphs {
+		para = strings.TrimSpace(para)
+		if para == "" {
+			continue
+		}
+
+		// If a single paragraph is too large, split it on line boundaries
+		if len(para) > maxChars {
+			// Flush current buffer first
+			if current.Len() > 0 {
+				chunks = append(chunks, strings.TrimSpace(current.String()))
+				current.Reset()
+			}
+			chunks = append(chunks, splitByLines(para, maxChars)...)
+			continue
+		}
+
+		// Check if adding this paragraph would exceed the limit
+		needed := len(para)
+		if current.Len() > 0 {
+			needed += 2 // for "\n\n" separator
+		}
+		if current.Len()+needed > maxChars {
+			chunks = append(chunks, strings.TrimSpace(current.String()))
+			current.Reset()
+		}
+
+		if current.Len() > 0 {
+			current.WriteString("\n\n")
+		}
+		current.WriteString(para)
+	}
+
+	if current.Len() > 0 {
+		chunks = append(chunks, strings.TrimSpace(current.String()))
+	}
+
+	return chunks
+}
+
+// splitByLines splits text on line boundaries to stay under maxChars.
+func splitByLines(text string, maxChars int) []string {
+	lines := strings.Split(text, "\n")
+	var chunks []string
+	var current strings.Builder
+
+	for _, line := range lines {
+		needed := len(line)
+		if current.Len() > 0 {
+			needed++ // for "\n" separator
+		}
+		if current.Len()+needed > maxChars && current.Len() > 0 {
+			chunks = append(chunks, strings.TrimSpace(current.String()))
+			current.Reset()
+		}
+		if current.Len() > 0 {
+			current.WriteString("\n")
+		}
+		current.WriteString(line)
+	}
+
+	if current.Len() > 0 {
+		chunks = append(chunks, strings.TrimSpace(current.String()))
+	}
+
+	return chunks
+}
+
 // ParseMarkdownString parses markdown content directly (for built-in defaults).
 func ParseMarkdownString(content, source string) []Fragment {
 	var fragments []Fragment

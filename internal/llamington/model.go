@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/alecthomas/chroma/v2/formatters"
@@ -173,6 +174,11 @@ type Model struct {
 	lastIntentLookup  string           // Last intent we looked up (to avoid duplicates)
 	intentPatterns    []*regexp.Regexp // Patterns to detect intent statements
 	pendingIntent     string           // Intent detected, pending RAG lookup
+
+	// Listener guard: ensures only one goroutine reads teaChan at a time.
+	// Without this, every Update() call spawns a new blocking goroutine,
+	// leaking thousands of goroutines over a session and causing GC freezes.
+	listening *atomic.Bool
 }
 
 // NewModel creates a new TUI model.
@@ -256,6 +262,7 @@ func NewModel(client *Client, handlers *Handlers, config *Config, teaChan chan t
 		ragManager:     ragMgr,
 		intentBuffer:   &strings.Builder{},
 		intentPatterns: intentPatterns,
+		listening:      &atomic.Bool{},
 	}
 }
 
@@ -270,8 +277,13 @@ func (m Model) Init() tea.Cmd {
 }
 
 func (m Model) listenForMessages() tea.Cmd {
+	if !m.listening.CompareAndSwap(false, true) {
+		return nil // listener already active
+	}
 	return func() tea.Msg {
-		return <-m.teaChan
+		msg := <-m.teaChan
+		m.listening.Store(false)
+		return msg
 	}
 }
 

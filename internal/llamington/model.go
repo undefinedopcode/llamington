@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -167,6 +168,10 @@ type Model struct {
 
 	// Custom commands loaded from .llamington/commands/
 	customCommands []CustomCommand
+
+	// Status line info
+	gitBranch string
+	turnCount int
 
 	// Dynamic reasoning RAG (experimental)
 	ragManager        *rag.Manager
@@ -457,6 +462,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case ConnectedMsg:
 		m.connected = true
 		m.sessionID = msg.SessionID
+		m.gitBranch = getGitBranch(m.cwd)
 		// Add agent-provided commands
 		m.commands = append(m.commands, m.client.Commands()...)
 		// Add custom commands from .llamington/commands/
@@ -511,6 +517,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case PromptDoneMsg:
 		m.pendingPrompt = false
+		m.turnCount++
 		// Flush any remaining stream buffer
 		if m.streamBuffer.Len() > 0 {
 			m.messages = append(m.messages, ChatMessage{
@@ -688,6 +695,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.sessionID = msg.SessionID
 		m.connected = true
 		m.commands = m.client.Commands() // Refresh commands for new connection
+		m.gitBranch = getGitBranch(m.cwd)
+		m.turnCount = 0
 		// Clear chat history for fresh start
 		m.messages = []ChatMessage{}
 		m.streamBuffer.Reset()
@@ -2378,19 +2387,106 @@ func truncateLines(s string, n int) string {
 }
 
 func (m Model) renderStatus() string {
-	var parts []string
+	// Choose accent: blue when connected, red when disconnected
+	accentStyle := m.styles.StatusAccent
+	if !m.connected {
+		accentStyle = m.styles.ErrorStyle
+	}
 
+	// Left side: ⬢ Connected/Disconnected
+	stateText := "Connected"
+	if !m.connected {
+		stateText = "Disconnected"
+	}
+	leftStr := accentStyle.Render("⬢") + " " + m.styles.StatusLabel.Render(stateText)
+	leftWidth := lipgloss.Width(leftStr)
+
+	// Right info parts (only when connected)
+	gradient := "░▒▓█"
+	var rightParts []string
 	if m.connected {
-		parts = append(parts, "Connected")
-	} else {
-		parts = append(parts, "Disconnected")
+		activeModel := m.config.ActiveModel()
+		if activeModel.Name != "" {
+			rightParts = append(rightParts, activeModel.Name)
+		}
+		if m.gitBranch != "" {
+			rightParts = append(rightParts, m.gitBranch)
+		}
+		if m.turnCount > 0 {
+			rightParts = append(rightParts, fmt.Sprintf("~%d turns", m.turnCount))
+		}
 	}
 
+	rightStr := ""
+	rightWidth := 0
+	if len(rightParts) > 0 {
+		rightStr = m.styles.StatusInfo.Render(strings.Join(rightParts, " | "))
+		rightWidth = lipgloss.Width(rightStr)
+	}
+
+	// Calculate fill: ⬢(1) + space(1) + label + space(1) + fill + space(1) + info + space(1) + gradient(4)
+	usedWidth := leftWidth
+	if rightWidth > 0 {
+		usedWidth += 1 + rightWidth // " " + info
+	}
+	usedWidth += 1 + 4 // " " + gradient
+
+	fillCount := m.width - usedWidth
+	// Narrow terminal: drop right info if fill < 3
+	if fillCount < 3 && rightWidth > 0 {
+		rightStr = ""
+		rightWidth = 0
+		usedWidth = leftWidth + 1 + 4
+		fillCount = m.width - usedWidth
+	}
+	// Still too narrow: drop gradient
+	if fillCount < 3 {
+		gradient = ""
+		usedWidth = leftWidth
+		if rightWidth > 0 {
+			usedWidth += 1 + rightWidth
+		}
+		fillCount = m.width - usedWidth
+	}
+	if fillCount < 0 {
+		fillCount = 0
+	}
+
+	var b strings.Builder
+	b.WriteString(leftStr)
+	if fillCount > 0 {
+		b.WriteString(" ")
+		b.WriteString(accentStyle.Render(strings.Repeat("┄", fillCount)))
+	}
+	if rightStr != "" {
+		b.WriteString(" ")
+		b.WriteString(rightStr)
+	}
+	if gradient != "" {
+		b.WriteString(" ")
+		b.WriteString(accentStyle.Render(gradient))
+	}
+
+	result := b.String()
+
+	// Append error on a new line if present
 	if m.lastError != "" {
-		parts = append(parts, m.styles.ErrorStyle.Render("Error: "+m.lastError))
+		result += "\n" + m.styles.ErrorStyle.Render("Error: "+m.lastError)
 	}
 
-	return m.styles.StatusBar.Width(m.width).Render(strings.Join(parts, " | "))
+	return result
+}
+
+// getGitBranch returns the current git branch for the given directory,
+// or an empty string if not in a git repo or on error.
+func getGitBranch(cwd string) string {
+	cmd := exec.Command("git", "rev-parse", "--abbrev-ref", "HEAD")
+	cmd.Dir = cwd
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
 
 func (m Model) renderPermissionDialog() string {

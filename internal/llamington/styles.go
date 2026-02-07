@@ -40,6 +40,11 @@ type Styles struct {
 	StatusBar   lipgloss.Style
 	ErrorStyle  lipgloss.Style
 	ErrorBox    lipgloss.Style // Error messages with left border
+
+	// Status line (tool-header style)
+	StatusAccent lipgloss.Style // Blue accent for hexagon, fill, gradient
+	StatusLabel  lipgloss.Style // Bold white for connection label
+	StatusInfo   lipgloss.Style // Dimmer for right-side info (model, branch, turns)
 }
 
 // ThemeNames returns all available theme names.
@@ -164,6 +169,14 @@ func DefaultStyles() Styles {
 			Border(lipgloss.ThickBorder(), false, false, false, true).
 			BorderForeground(lipgloss.Color("#FF6B6B")).
 			PaddingLeft(1),
+
+		StatusAccent: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#4169E1")),
+		StatusLabel: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#FFFFFF")).
+			Bold(true),
+		StatusInfo: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#888888")),
 	}
 }
 
@@ -252,6 +265,14 @@ func lightTheme() Styles {
 			Border(lipgloss.ThickBorder(), false, false, false, true).
 			BorderForeground(lipgloss.Color("#CC0000")).
 			PaddingLeft(1),
+
+		StatusAccent: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#0066CC")),
+		StatusLabel: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#333333")).
+			Bold(true),
+		StatusInfo: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#666666")),
 	}
 }
 
@@ -353,6 +374,14 @@ func draculaTheme() Styles {
 			Border(lipgloss.ThickBorder(), false, false, false, true).
 			BorderForeground(lipgloss.Color(red)).
 			PaddingLeft(1),
+
+		StatusAccent: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(purple)),
+		StatusLabel: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(fg)).
+			Bold(true),
+		StatusInfo: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(comment)),
 	}
 }
 
@@ -456,6 +485,14 @@ func solarizedTheme() Styles {
 			Border(lipgloss.ThickBorder(), false, false, false, true).
 			BorderForeground(lipgloss.Color(red)).
 			PaddingLeft(1),
+
+		StatusAccent: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(blue)),
+		StatusLabel: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(base1)).
+			Bold(true),
+		StatusInfo: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(base01)),
 	}
 }
 
@@ -556,6 +593,14 @@ func monokaiTheme() Styles {
 			Border(lipgloss.ThickBorder(), false, false, false, true).
 			BorderForeground(lipgloss.Color(red)).
 			PaddingLeft(1),
+
+		StatusAccent: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(cyan)),
+		StatusLabel: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(fg)).
+			Bold(true),
+		StatusInfo: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(comment)),
 	}
 }
 
@@ -656,6 +701,14 @@ func nordTheme() Styles {
 			Border(lipgloss.ThickBorder(), false, false, false, true).
 			BorderForeground(lipgloss.Color(aurora0)).
 			PaddingLeft(1),
+
+		StatusAccent: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(frost1)),
+		StatusLabel: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(snow2)).
+			Bold(true),
+		StatusInfo: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(polar3)),
 	}
 }
 
@@ -754,6 +807,14 @@ func gruvboxTheme() Styles {
 			Border(lipgloss.ThickBorder(), false, false, false, true).
 			BorderForeground(lipgloss.Color(red)).
 			PaddingLeft(1),
+
+		StatusAccent: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(blue)),
+		StatusLabel: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(fg)).
+			Bold(true),
+		StatusInfo: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(gray)),
 	}
 }
 
@@ -853,6 +914,14 @@ func tokyonightTheme() Styles {
 			Border(lipgloss.ThickBorder(), false, false, false, true).
 			BorderForeground(lipgloss.Color(red)).
 			PaddingLeft(1),
+
+		StatusAccent: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(blue)),
+		StatusLabel: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(fg)).
+			Bold(true),
+		StatusInfo: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(comment)),
 	}
 }
 
@@ -954,6 +1023,14 @@ func catppuccinTheme() Styles {
 			Border(lipgloss.ThickBorder(), false, false, false, true).
 			BorderForeground(lipgloss.Color(red)).
 			PaddingLeft(1),
+
+		StatusAccent: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(blue)),
+		StatusLabel: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(text)).
+			Bold(true),
+		StatusInfo: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(subtext0)),
 	}
 }
 
@@ -1053,6 +1130,14 @@ func onedarkTheme() Styles {
 			Border(lipgloss.ThickBorder(), false, false, false, true).
 			BorderForeground(lipgloss.Color(red)).
 			PaddingLeft(1),
+
+		StatusAccent: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(blue)),
+		StatusLabel: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(fg)).
+			Bold(true),
+		StatusInfo: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(comment)),
 	}
 }
 
@@ -1151,5 +1236,13 @@ func githubDarkTheme() Styles {
 			Border(lipgloss.ThickBorder(), false, false, false, true).
 			BorderForeground(lipgloss.Color(red)).
 			PaddingLeft(1),
+
+		StatusAccent: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(blue)),
+		StatusLabel: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(fg)).
+			Bold(true),
+		StatusInfo: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(muted)),
 	}
 }

@@ -69,7 +69,7 @@ type Config struct {
 	RAG *RAGConfig `json:"rag,omitempty"`
 
 	// HiddenTools is a list of tool names to hide from the LLM
-	// Example: ["acp-tools__edit"] to disable the edit tool
+	// Example: ["edit"] to disable the edit tool
 	HiddenTools []string `json:"hiddenTools,omitempty"`
 
 	// MaxTurns is the maximum number of agent turns per prompt (default: 100)

@@ -91,7 +91,7 @@ In `internal/bridge/bridge.go`, in `GetToolKindFromName()`, add a case for the n
 | `ToolKindFetch` | Fetching external/network data |
 
 ```go
-if name == "acp-tools__my_tool" {
+if name == "my_tool" {
     return acp.ToolKindSearch // or appropriate kind
 }
 ```
@@ -113,7 +113,7 @@ Optionally, add a new case in `getToolSummary()` if the tool has a useful field 
 2. `go test ./...` — must pass
 3. Confirm all touched files are consistent:
    - The tool name in the definition matches the handler registration in `main()`
-   - The `acp-tools__<name>` string in `GetToolKindFromName()` matches the tool name
+   - The `<name>` string in `GetToolKindFromName()` matches the tool name
    - The `shortenToolName()` pattern matches the tool name
 4. Report what was added and which files were changed. Do NOT attempt to run llamington or test the tool interactively — that is done manually by the user.
 

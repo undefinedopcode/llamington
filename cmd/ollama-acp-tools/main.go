@@ -641,9 +641,9 @@ func handleEdit(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		if hint != "" {
 			errMsg += "\n\n" + hint
 		} else {
-			errMsg += " Use acp-tools__read to verify the content."
+			errMsg += " Use read to verify the content."
 		}
-		errMsg += "\n\nTip: For inserting new code, use acp-tools__insert with a unique marker instead."
+		errMsg += "\n\nTip: For inserting new code, use insert with a unique marker instead."
 		return errorResult(errMsg), nil
 	}
 
@@ -844,7 +844,7 @@ func findNearbyContentHint(content, target string) string {
 		return ""
 	}
 
-	return fmt.Sprintf("Similar content found at these locations:\n\n%s\n\nUse acp-tools__read with offset/limit to see more context.", strings.Join(hints, "\n\n---\n\n"))
+	return fmt.Sprintf("Similar content found at these locations:\n\n%s\n\nUse read with offset/limit to see more context.", strings.Join(hints, "\n\n---\n\n"))
 }
 
 func writeTool() mcp.Tool {

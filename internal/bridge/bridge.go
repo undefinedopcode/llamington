@@ -48,33 +48,33 @@ func (b *Bridge) SetRAGConfig(cfg *rag.Config) {
 
 // toolDescriptions maps tool names to their system prompt descriptions.
 var toolDescriptions = map[string]string{
-	"acp-tools__recall":        "Search project knowledge base for conventions, patterns, or documentation. Use when unsure how something works in this codebase.",
-	"bash":                     "Run **shell** commands (git, make, npm, go build). Output is rendered through a virtual terminal for clean text.",
-	"acp-tools__glob":          "Find files by name pattern. Examples: \"**/*.go\", \"src/**/*.ts\"",
-	"acp-tools__grep":          "Search inside files with regex. Args: pattern (required), glob (filter files), path",
-	"acp-tools__read":          "View file contents. Args: file_path, offset, limit",
-	"acp-tools__insert":        "Insert new text in EXISTING file. Args: file_path, content, and EITHER: line (1 based line number to insert BEFORE) OR position and marker.",
-	"acp-tools__replace_lines": "Replace line range in EXISTING file. Args: file_path, new_content, start_line, end_line.",
-	"acp-tools__symbols":       "Get symbol information for EXISTING file. Args: file_path. Use to get exact line ranges for replace_lines and insert.",
-	"acp-tools__edit":          "Replace text in EXISTING file. Args: file_path, old_string (must match file exactly), new_string",
-	"acp-tools__write":         "Create NEW file only. Args: file_path, content",
-	"plan":                     "Create a step-by-step plan for multi-step tasks. Break complex work into concrete, actionable steps.",
-	"plan_update":              "Update the status of a plan step as you work through it.",
-	"plan_status":              "Check current plan progress and remaining steps.",
+	"recall":        "Search project knowledge base for conventions, patterns, or documentation. Use when unsure how something works in this codebase.",
+	"bash":          "Run **shell** commands (git, make, npm, go build). Output is rendered through a virtual terminal for clean text.",
+	"glob":          "Find files by name pattern. Examples: \"**/*.go\", \"src/**/*.ts\"",
+	"grep":          "Search inside files with regex. Args: pattern (required), glob (filter files), path",
+	"read":          "View file contents. Args: file_path, offset, limit",
+	"insert":        "Insert new text in EXISTING file. Args: file_path, content, and EITHER: line (1 based line number to insert BEFORE) OR position and marker.",
+	"replace_lines": "Replace line range in EXISTING file. Args: file_path, new_content, start_line, end_line.",
+	"symbols":       "Get symbol information for EXISTING file. Args: file_path. Use to get exact line ranges for replace_lines and insert.",
+	"edit":          "Replace text in EXISTING file. Args: file_path, old_string (must match file exactly), new_string",
+	"write":         "Create NEW file only. Args: file_path, content",
+	"plan":          "Create a step-by-step plan for multi-step tasks. Break complex work into concrete, actionable steps.",
+	"plan_update":   "Update the status of a plan step as you work through it.",
+	"plan_status":   "Check current plan progress and remaining steps.",
 }
 
 // toolOrder defines the order tools appear in the system prompt.
 var toolOrder = []string{
-	"acp-tools__recall",
+	"recall",
 	"bash",
-	"acp-tools__glob",
-	"acp-tools__grep",
-	"acp-tools__read",
-	"acp-tools__insert",
-	"acp-tools__replace_lines",
-	"acp-tools__symbols",
-	"acp-tools__edit",
-	"acp-tools__write",
+	"glob",
+	"grep",
+	"read",
+	"insert",
+	"replace_lines",
+	"symbols",
+	"edit",
+	"write",
 	"plan",
 	"plan_update",
 	"plan_status",
@@ -113,13 +113,13 @@ Current directory: %s
 ## Tools
 %s
 ## Tool Rules
-- Project knowledge/conventions: Use acp-tools__recall to check how things are done in this codebase.
+- Project knowledge/conventions: Use recall to check how things are done in this codebase.
 - Git operations (including queries about unstaged or modified files): use bash
-- Find files by name: Use acp-tools__glob specifying pattern.
-- Search inside files: Use acp-tools__grep, specifying match pattern.
-- View contents of file: acp-tools__read
-- Editing existing file: acp-tools__read first to see content, then use an editing tool (old_string must match file content exactly)
-- Create a new file: use acp-tools__write
+- Find files by name: Use glob specifying pattern.
+- Search inside files: Use grep, specifying match pattern.
+- View contents of file: read
+- Editing existing file: read first to see content, then use an editing tool (old_string must match file content exactly)
+- Create a new file: use write
 - Always verify correct tool parameters.
 
 ## Planning
@@ -136,7 +136,7 @@ Keep plans concise — each step should be a single concrete action.
 
 ## Workflow for user requested tasks
 1. UNDERSTAND: Restate the task briefly.
-2. DISCOVER: Use recall to check project conventions, then acp-tools_{glob,grep,read} to find and examine relevant files.
+2. DISCOVER: Use recall to check project conventions, then glob, grep, read to find and examine relevant files.
 3. EXECUTE: Make the required changes using appropriate tools (see Tools).
 
 ## Autonomy
@@ -180,6 +180,7 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 			Name:    "acp-tools",
 			Command: toolsPath,
 			Env:     env,
+			Builtin: true,
 		}); err != nil {
 			mcpMgr.Close()
 			return fmt.Errorf("connect acp-tools: %w", err)
@@ -476,7 +477,7 @@ func (b *Bridge) ApproveToolCall(ctx context.Context, sessionID, toolCallID, too
 // createRecallTool creates the built-in recall tool for RAG lookups.
 func (b *Bridge) createRecallTool(ragMgr *rag.Manager) agent.Tool {
 	return agent.Tool{
-		Name:        "acp-tools__recall",
+		Name:        "recall",
 		Description: "Search the project knowledge base for relevant context, conventions, or documentation. Use this when you need guidance on how something works in this codebase, or to check project-specific patterns before making changes.",
 		Parameters: json.RawMessage(`{
 			"type": "object",
@@ -613,35 +614,35 @@ func (b *Bridge) createBashTool(sessionID string) agent.Tool {
 // GetToolKindFromName determines the tool kind based on tool name patterns.
 func GetToolKindFromName(name string) acp.ToolKind {
 	// Built-in recall tool (RAG lookup)
-	if name == "acp-tools__recall" {
+	if name == "recall" {
 		return acp.ToolKindSearch
 	}
-	// Bash tools (vterm-based and acp-tools)
-	if name == "bash" || name == "acp-tools__bash" {
+	// Bash tool (vterm-based)
+	if name == "bash" {
 		return acp.ToolKindExecute
 	}
-	if name == "acp-tools__glob" {
+	if name == "glob" {
 		return acp.ToolKindSearch
 	}
-	if name == "acp-tools__grep" {
+	if name == "grep" {
 		return acp.ToolKindSearch
 	}
-	if name == "acp-tools__read" {
+	if name == "read" {
 		return acp.ToolKindRead
 	}
-	if name == "acp-tools__symbols" {
+	if name == "symbols" {
 		return acp.ToolKindRead
 	}
-	if name == "acp-tools__edit" {
+	if name == "edit" {
 		return acp.ToolKindEdit
 	}
-	if name == "acp-tools__insert" {
+	if name == "insert" {
 		return acp.ToolKindEdit
 	}
-	if name == "acp-tools__replace_lines" {
+	if name == "replace_lines" {
 		return acp.ToolKindEdit
 	}
-	if name == "acp-tools__write" {
+	if name == "write" {
 		return acp.ToolKindEdit
 	}
 	// Plan tools - internal state management
@@ -649,7 +650,7 @@ func GetToolKindFromName(name string) acp.ToolKind {
 		return acp.ToolKindOther
 	}
 	// Todo tools - internal state, auto-allow
-	if strings.HasPrefix(name, "acp-tools__todo_") {
+	if strings.HasPrefix(name, "todo_") {
 		return acp.ToolKindRead
 	}
 	// Kate tools - read operations

@@ -16,6 +16,7 @@ import (
 // MCPServer represents a connected MCP server.
 type MCPServer struct {
 	name      string
+	builtin   bool
 	client    *client.Client
 	transport transport.Interface
 	tools     []mcp.Tool
@@ -29,6 +30,7 @@ type MCPServerConfig struct {
 	Args      []string
 	Env       map[string]string
 	URL       string // For SSE transport
+	Builtin   bool   // If true, tools are not prefixed with server name
 }
 
 // MCPManager manages connections to MCP servers.
@@ -89,6 +91,7 @@ func (m *MCPManager) Connect(ctx context.Context, config MCPServerConfig) error 
 
 	server := &MCPServer{
 		name:      config.Name,
+		builtin:   config.Builtin,
 		client:    c,
 		transport: stdio,
 		tools:     toolsResp.Tools,
@@ -99,7 +102,8 @@ func (m *MCPManager) Connect(ctx context.Context, config MCPServerConfig) error 
 }
 
 // Tools returns all discovered tools as agent.Tool format.
-// Tool names are prefixed with the server name (e.g., "server__toolname").
+// Tool names are prefixed with the server name (e.g., "server__toolname")
+// unless the server is marked as builtin.
 func (m *MCPManager) Tools() []Tool {
 	var tools []Tool
 
@@ -114,8 +118,11 @@ func (m *MCPManager) Tools() []Tool {
 
 // convertTool converts an MCP tool to our agent.Tool format.
 func (m *MCPManager) convertTool(server *MCPServer, mcpTool mcp.Tool) Tool {
-	// Prefix tool name with server name
-	name := server.name + "__" + mcpTool.Name
+	// Prefix tool name with server name (skip for builtin servers)
+	name := mcpTool.Name
+	if !server.builtin {
+		name = server.name + "__" + mcpTool.Name
+	}
 
 	// Convert InputSchema to JSON
 	params, _ := json.Marshal(mcpTool.InputSchema)

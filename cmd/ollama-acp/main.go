@@ -377,7 +377,7 @@ func (s *Server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 			}
 
 			// Handle bash tool specially - parse structured JSON if present
-			if name == "bash" || name == "acp-tools__bash" {
+			if name == "bash" {
 				var bashResult struct {
 					ExitCode int    `json:"exitCode"`
 					Stdout   string `json:"stdout"`

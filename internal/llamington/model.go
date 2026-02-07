@@ -1870,7 +1870,7 @@ func (m Model) renderToolCall(tc *ToolCallState) string {
 
 // shortenToolName converts full tool names to short display names.
 func shortenToolName(title string) string {
-	// Common patterns: "acp-tools__bash" -> "Bash"
+	// Common patterns: "bash" -> "Bash"
 	name := strings.ToLower(title)
 
 	switch {

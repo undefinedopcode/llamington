@@ -29,7 +29,7 @@ Untracked files:
         docs/
 `
 
-	summary, ok := ts.Summarize("acp-tools__bash", output)
+	summary, ok := ts.Summarize("bash", output)
 	if !ok {
 		t.Fatal("expected git status to be detected")
 	}
@@ -67,7 +67,7 @@ index 1234567..abcdefg 100644
 -// old comment
 `
 
-	summary, ok := ts.Summarize("acp-tools__bash", output)
+	summary, ok := ts.Summarize("bash", output)
 	if !ok {
 		t.Fatal("expected git diff to be detected")
 	}
@@ -97,7 +97,7 @@ func TestToolSummarizerFileList(t *testing.T) {
 ./internal/bridge/permissions.go
 `
 
-	summary, ok := ts.Summarize("acp-tools__bash", output)
+	summary, ok := ts.Summarize("bash", output)
 	if !ok {
 		t.Fatal("expected file list to be detected")
 	}
@@ -126,7 +126,7 @@ func TestToolSummarizerGoTest(t *testing.T) {
 FAIL
 `
 
-	summary, ok := ts.Summarize("acp-tools__bash", output)
+	summary, ok := ts.Summarize("bash", output)
 	if !ok {
 		t.Fatal("expected go test to be detected")
 	}
@@ -150,7 +150,7 @@ internal/agent/context.go:10:// ContextManager handles
 internal/bridge/bridge.go:20:type Bridge struct {
 `
 
-	summary, ok := ts.Summarize("acp-tools__bash", output)
+	summary, ok := ts.Summarize("bash", output)
 	if !ok {
 		t.Fatal("expected grep to be detected")
 	}
@@ -169,7 +169,7 @@ func TestToolSummarizerGoBuild(t *testing.T) {
 	ts := NewToolSummarizer()
 
 	// Success case
-	summary, ok := ts.Summarize("acp-tools__bash", "")
+	summary, ok := ts.Summarize("bash", "")
 	if ok && strings.Contains(summary, "succeeded") {
 		t.Logf("Empty output: %s", summary)
 	}
@@ -179,7 +179,7 @@ func TestToolSummarizerGoBuild(t *testing.T) {
 ./main.go:10:5: undefined: foo
 ./main.go:15:10: cannot use x (type int) as string
 `
-	summary, ok = ts.Summarize("acp-tools__bash", output)
+	summary, ok = ts.Summarize("bash", output)
 	if !ok {
 		t.Fatal("expected go build error to be detected")
 	}

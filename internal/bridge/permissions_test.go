@@ -18,7 +18,7 @@ func TestCheckPermissionAutoAllowsReadTools(t *testing.T) {
 	sessionID := "test-session"
 
 	toolCall := acp.ToolCallInfo{
-		Name: "acp-tools__read",
+		Name: "read",
 		Kind: acp.ToolKindRead,
 	}
 
@@ -40,7 +40,7 @@ func TestCheckPermissionAutoAllowsSearchTools(t *testing.T) {
 	sessionID := "test-session"
 
 	toolCall := acp.ToolCallInfo{
-		Name: "acp-tools__grep",
+		Name: "grep",
 		Kind: acp.ToolKindSearch,
 	}
 
@@ -182,7 +182,7 @@ func TestCheckPermissionUsesBlanketRule(t *testing.T) {
 	})
 
 	toolCall := acp.ToolCallInfo{
-		Name: "acp-tools__write",
+		Name: "write",
 		Kind: acp.ToolKindEdit,
 	}
 
@@ -211,7 +211,7 @@ func TestCheckPermissionBlanketReject(t *testing.T) {
 	})
 
 	toolCall := acp.ToolCallInfo{
-		Name: "acp-tools__bash",
+		Name: "bash",
 		Kind: acp.ToolKindExecute,
 	}
 
@@ -372,7 +372,7 @@ func TestFolderRuleCoversAllEditTools(t *testing.T) {
 	})
 
 	// All edit-kind tools should match
-	editTools := []string{"acp-tools__edit", "acp-tools__insert", "acp-tools__replace_lines", "acp-tools__write"}
+	editTools := []string{"edit", "insert", "replace_lines", "write"}
 	for _, toolName := range editTools {
 		toolCall := acp.ToolCallInfo{
 			Name:     toolName,
@@ -694,9 +694,9 @@ func TestIsUnderFolder(t *testing.T) {
 
 func TestFilterHiddenToolsEmptyList(t *testing.T) {
 	tools := []agent.Tool{
-		{Name: "acp-tools__read"},
-		{Name: "acp-tools__edit"},
-		{Name: "acp-tools__write"},
+		{Name: "read"},
+		{Name: "edit"},
+		{Name: "write"},
 	}
 
 	filtered := filterHiddenTools(tools, nil)
@@ -712,13 +712,13 @@ func TestFilterHiddenToolsEmptyList(t *testing.T) {
 
 func TestFilterHiddenToolsRemovesSpecifiedTools(t *testing.T) {
 	tools := []agent.Tool{
-		{Name: "acp-tools__read"},
-		{Name: "acp-tools__edit"},
-		{Name: "acp-tools__write"},
-		{Name: "acp-tools__bash"},
+		{Name: "read"},
+		{Name: "edit"},
+		{Name: "write"},
+		{Name: "bash"},
 	}
 
-	hidden := []string{"acp-tools__edit", "acp-tools__write"}
+	hidden := []string{"edit", "write"}
 	filtered := filterHiddenTools(tools, hidden)
 
 	if len(filtered) != 2 {
@@ -728,32 +728,32 @@ func TestFilterHiddenToolsRemovesSpecifiedTools(t *testing.T) {
 	foundRead := false
 	foundBash := false
 	for _, tool := range filtered {
-		if tool.Name == "acp-tools__read" {
+		if tool.Name == "read" {
 			foundRead = true
 		}
-		if tool.Name == "acp-tools__bash" {
+		if tool.Name == "bash" {
 			foundBash = true
 		}
-		if tool.Name == "acp-tools__edit" || tool.Name == "acp-tools__write" {
+		if tool.Name == "edit" || tool.Name == "write" {
 			t.Errorf("hidden tool %q should not be in filtered list", tool.Name)
 		}
 	}
 
 	if !foundRead {
-		t.Error("expected acp-tools__read to remain")
+		t.Error("expected read to remain")
 	}
 	if !foundBash {
-		t.Error("expected acp-tools__bash to remain")
+		t.Error("expected bash to remain")
 	}
 }
 
 func TestFilterHiddenToolsNonExistentTool(t *testing.T) {
 	tools := []agent.Tool{
-		{Name: "acp-tools__read"},
-		{Name: "acp-tools__edit"},
+		{Name: "read"},
+		{Name: "edit"},
 	}
 
-	hidden := []string{"acp-tools__nonexistent"}
+	hidden := []string{"nonexistent"}
 	filtered := filterHiddenTools(tools, hidden)
 
 	if len(filtered) != 2 {
@@ -762,20 +762,21 @@ func TestFilterHiddenToolsNonExistentTool(t *testing.T) {
 }
 
 func TestBuildSystemPromptFiltersHiddenTools(t *testing.T) {
+	// Use "- edit:" to match the tool listing line format (avoids false matches from descriptions)
 	prompt := buildSystemPrompt("/tmp", nil)
-	if !strings.Contains(prompt, "acp-tools__edit") {
+	if !strings.Contains(prompt, "- edit:") {
 		t.Error("expected system prompt to include edit tool when not hidden")
 	}
 
-	prompt = buildSystemPrompt("/tmp", []string{"acp-tools__edit"})
-	if strings.Contains(prompt, "acp-tools__edit") {
+	prompt = buildSystemPrompt("/tmp", []string{"edit"})
+	if strings.Contains(prompt, "- edit:") {
 		t.Error("expected system prompt to NOT include edit tool when hidden")
 	}
 
-	if !strings.Contains(prompt, "acp-tools__read") {
+	if !strings.Contains(prompt, "- read:") {
 		t.Error("expected system prompt to include read tool")
 	}
-	if !strings.Contains(prompt, "acp-tools__insert") {
+	if !strings.Contains(prompt, "- insert:") {
 		t.Error("expected system prompt to include insert tool")
 	}
 }

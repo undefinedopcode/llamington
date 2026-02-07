@@ -253,15 +253,15 @@ func TestManagerNewSessionInheritsCapabilities(t *testing.T) {
 }
 
 func TestNewSessionWithHiddenTools(t *testing.T) {
-	hiddenTools := []string{"acp-tools__edit", "acp-tools__write"}
+	hiddenTools := []string{"edit", "write"}
 	sess := NewSession("test", "/tmp", nil, nil, hiddenTools, 0, nil)
 
 	if len(sess.HiddenTools) != 2 {
 		t.Errorf("expected 2 hidden tools, got %d", len(sess.HiddenTools))
 	}
 
-	if sess.HiddenTools[0] != "acp-tools__edit" {
-		t.Errorf("expected first hidden tool to be 'acp-tools__edit', got %q", sess.HiddenTools[0])
+	if sess.HiddenTools[0] != "edit" {
+		t.Errorf("expected first hidden tool to be 'edit', got %q", sess.HiddenTools[0])
 	}
 }
 
@@ -270,7 +270,7 @@ func TestManagerNewSessionWithHiddenTools(t *testing.T) {
 
 	req := &acp.NewSessionRequest{
 		CWD:         "/tmp",
-		HiddenTools: []string{"acp-tools__edit"},
+		HiddenTools: []string{"edit"},
 	}
 
 	sess, err := mgr.NewSession(req)
@@ -282,7 +282,7 @@ func TestManagerNewSessionWithHiddenTools(t *testing.T) {
 		t.Errorf("expected 1 hidden tool, got %d", len(sess.HiddenTools))
 	}
 
-	if sess.HiddenTools[0] != "acp-tools__edit" {
-		t.Errorf("expected hidden tool 'acp-tools__edit', got %q", sess.HiddenTools[0])
+	if sess.HiddenTools[0] != "edit" {
+		t.Errorf("expected hidden tool 'edit', got %q", sess.HiddenTools[0])
 	}
 }

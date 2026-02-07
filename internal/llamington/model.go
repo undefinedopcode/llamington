@@ -1789,6 +1789,13 @@ func (m Model) renderToolCall(tc *ToolCallState) string {
 		accentStyle = m.styles.ToolAccentGray
 	}
 
+	// Override accent for non-zero exit codes (handles both JSON and text formats)
+	if tc.RawOutput != "" {
+		if ec := extractExitCode(tc.RawOutput); ec != "" && ec != "0" {
+			accentStyle = m.styles.ToolAccentRed
+		}
+	}
+
 	shortName := shortenToolName(tc.Title)
 	summary := getToolSummary(tc)
 
@@ -2040,6 +2047,57 @@ func extractJSONField(jsonStr, field string) string {
 	return ""
 }
 
+// extractJSONNumber extracts a numeric field value from JSON input.
+func extractJSONNumber(jsonStr, field string) string {
+	for _, sep := range []string{`"` + field + `":`, `"` + field + `": `} {
+		idx := strings.Index(jsonStr, sep)
+		if idx >= 0 {
+			start := idx + len(sep)
+			// skip whitespace
+			for start < len(jsonStr) && jsonStr[start] == ' ' {
+				start++
+			}
+			end := start
+			for end < len(jsonStr) && jsonStr[end] >= '0' && jsonStr[end] <= '9' {
+				end++
+			}
+			if end > start {
+				return jsonStr[start:end]
+			}
+		}
+	}
+	return ""
+}
+
+// extractExitCode extracts exit code from tool output in either format:
+// - Structured JSON: {"exitCode":127,...}
+// - Text suffix: [Exit code: 127]
+func extractExitCode(rawOutput string) string {
+	// Try structured JSON first
+	if ec := extractJSONNumber(rawOutput, "exitCode"); ec != "" {
+		return ec
+	}
+	// Try text pattern [Exit code: N] from MCP text content
+	text := rawOutput
+	if idx := strings.Index(text, `"text":"`); idx >= 0 {
+		// Quick extract from MCP wrapper for pattern matching
+		inner := text[idx:]
+		if ci := strings.Index(inner, "[Exit code: "); ci >= 0 {
+			rest := inner[ci+len("[Exit code: "):]
+			if end := strings.IndexByte(rest, ']'); end > 0 {
+				return rest[:end]
+			}
+		}
+	}
+	if idx := strings.Index(text, "[Exit code: "); idx >= 0 {
+		rest := text[idx+len("[Exit code: "):]
+		if end := strings.IndexByte(rest, ']'); end > 0 {
+			return rest[:end]
+		}
+	}
+	return ""
+}
+
 // extractMCPText extracts text from MCP tool result format [{"type":"text","text":"..."}]
 func extractMCPText(jsonStr string) string {
 	// Look for "text":" pattern (MCP TextContent format)
@@ -2096,19 +2154,15 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 
 	switch {
 	case strings.Contains(name, "bash"):
-		// Show command output - bash returns {"exitCode":0,"stdout":"...","stderr":"..."}
+		// Show command output — bash tool returns plain text with [Exit code: N] suffix
 		if tc.RawOutput != "" {
-			output := extractJSONField(tc.RawOutput, "stdout")
-			stderr := extractJSONField(tc.RawOutput, "stderr")
-			if output == "" && stderr == "" {
-				output = extractMCPText(tc.RawOutput)
-			}
+			output := extractMCPText(tc.RawOutput)
 			if output == "" {
 				output = tc.RawOutput
 			}
-			// Show stderr if present
-			if stderr != "" {
-				output = output + "\n" + m.styles.ToolStderr.Render("stderr: "+stderr)
+			// Don't show raw JSON wrapper as output
+			if output == "" || output == tc.RawOutput && strings.HasPrefix(strings.TrimSpace(output), "{") {
+				break
 			}
 			lines := strings.Split(output, "\n")
 			maxLines := 10
@@ -2120,7 +2174,12 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 					line = line[:wrapWidth-3] + "..."
 				}
 				b.WriteString(indent)
-				b.WriteString(detailStyle.Render(line))
+				// Style exit code lines as errors
+				if strings.HasPrefix(line, "[Exit code: ") {
+					b.WriteString(m.styles.ToolStderr.Render(line))
+				} else {
+					b.WriteString(detailStyle.Render(line))
+				}
 				b.WriteString("\n")
 			}
 		}
@@ -2176,7 +2235,11 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 	case strings.Contains(name, "glob"), strings.Contains(name, "grep"):
 		// Show matched files
 		if tc.RawOutput != "" {
-			lines := strings.Split(tc.RawOutput, "\n")
+			content := extractMCPText(tc.RawOutput)
+			if content == "" {
+				content = tc.RawOutput
+			}
+			lines := strings.Split(content, "\n")
 			maxLines := 8
 			if len(lines) > maxLines {
 				lines = append(lines[:maxLines], fmt.Sprintf("... (%d more)", len(lines)-maxLines))

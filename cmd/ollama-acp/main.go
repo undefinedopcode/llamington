@@ -376,8 +376,8 @@ func (s *Server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 				text = mcpResult.Content[0].Text
 			}
 
-			// Handle bash tool specially - it returns structured JSON
-			if name == "acp-tools__bash" {
+			// Handle bash tool specially - parse structured JSON if present
+			if name == "bash" || name == "acp-tools__bash" {
 				var bashResult struct {
 					ExitCode int    `json:"exitCode"`
 					Stdout   string `json:"stdout"`

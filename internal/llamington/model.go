@@ -1483,6 +1483,9 @@ func (m *Model) handleSessionUpdate(update acp.SessionUpdate) {
 		if strings.Contains(strings.ToLower(update.Title), "todo_") {
 			tc.Expanded = true
 		}
+		if strings.HasPrefix(strings.ToLower(update.Title), "plan") {
+			tc.Expanded = true
+		}
 
 		m.toolCalls[update.ToolCallID] = tc
 
@@ -1848,6 +1851,8 @@ func shortenToolName(title string) string {
 		return "Symbols"
 	case strings.Contains(name, "recall"):
 		return "Recall"
+	case strings.HasPrefix(name, "plan"):
+		return "Plan"
 	default:
 		// Try to extract last part after __ or /
 		if idx := strings.LastIndex(title, "__"); idx >= 0 {
@@ -1933,6 +1938,43 @@ func getToolSummary(tc *ToolCallState) string {
 			}
 			return fmt.Sprintf("%q", query)
 		}
+	case name == "plan":
+		if title := extractJSONField(input, "title"); title != "" {
+			if len(title) > 50 {
+				title = title[:47] + "..."
+			}
+			output := extractMCPText(tc.RawOutput)
+			if output == "" {
+				output = tc.RawOutput
+			}
+			if idx := strings.Index(output, "Progress: "); idx >= 0 {
+				end := strings.Index(output[idx:], "\n")
+				if end < 0 {
+					end = len(output) - idx
+				}
+				return fmt.Sprintf("%s (%s)", title, output[idx+len("Progress: "):idx+end])
+			}
+			return title
+		}
+	case strings.HasPrefix(name, "plan_update"):
+		stepID := extractJSONField(input, "step_id")
+		status := extractJSONField(input, "status")
+		if stepID != "" && status != "" {
+			return fmt.Sprintf("%s → %s", stepID, status)
+		}
+	case strings.HasPrefix(name, "plan_status"):
+		output := extractMCPText(tc.RawOutput)
+		if output == "" {
+			output = tc.RawOutput
+		}
+		if idx := strings.Index(output, "Progress: "); idx >= 0 {
+			end := strings.Index(output[idx:], "\n")
+			if end < 0 {
+				end = len(output) - idx
+			}
+			return output[idx : idx+end]
+		}
+		return "Checking progress"
 	}
 	return ""
 }
@@ -2171,6 +2213,43 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 				highlighted := highlightLine(line, filePath, m.themeName)
 				b.WriteString(indent)
 				b.WriteString(m.styles.ToolDiffAdd.Render("+ ") + highlighted)
+				b.WriteString("\n")
+			}
+		}
+
+	case name == "plan" || strings.HasPrefix(name, "plan_update") || strings.HasPrefix(name, "plan_status"):
+		if tc.RawOutput != "" {
+			content := extractMCPText(tc.RawOutput)
+			if content == "" {
+				content = tc.RawOutput
+			}
+			for _, line := range strings.Split(content, "\n") {
+				trimmed := strings.TrimSpace(line)
+				if trimmed == "" {
+					b.WriteString("\n")
+					continue
+				}
+				b.WriteString(indent)
+				switch {
+				case strings.HasPrefix(trimmed, "✓"):
+					b.WriteString(m.styles.ToolDiffAdd.Render(trimmed))
+				case strings.HasPrefix(trimmed, "→"):
+					b.WriteString(m.styles.ToolNameRunning.Render(trimmed))
+				case strings.HasPrefix(trimmed, "○"):
+					b.WriteString(detailStyle.Render(trimmed))
+				case strings.HasPrefix(trimmed, "–"):
+					b.WriteString(detailStyle.Render(trimmed))
+				case strings.HasPrefix(trimmed, "## Plan:"):
+					b.WriteString(m.styles.ToolNameCompleted.Render(trimmed))
+				case strings.HasPrefix(trimmed, "Progress:"):
+					b.WriteString(m.styles.ToolSummary.Render(trimmed))
+				case strings.HasPrefix(trimmed, "Plan created"):
+					b.WriteString(m.styles.ToolSummary.Render(trimmed))
+				case strings.HasPrefix(trimmed, "Next step:"):
+					b.WriteString(m.styles.ToolNameRunning.Render(trimmed))
+				default:
+					b.WriteString(detailStyle.Render(trimmed))
+				}
 				b.WriteString("\n")
 			}
 		}

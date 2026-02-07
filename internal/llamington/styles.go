@@ -87,7 +87,7 @@ func DefaultStyles() Styles {
 		UserMessage: lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#FFFFFF")),
 		AssistantLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#98FB98")).
+			Foreground(lipgloss.Color("#FFB347")).
 			Bold(true),
 		AssistantMsg: lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#E0E0E0")),
@@ -176,7 +176,7 @@ func lightTheme() Styles {
 		UserMessage: lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#333333")),
 		AssistantLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#228B22")).
+			Foreground(lipgloss.Color("#CC7A00")).
 			Bold(true),
 		AssistantMsg: lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#444444")),
@@ -277,7 +277,7 @@ func draculaTheme() Styles {
 		UserMessage: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(fg)),
 		AssistantLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(green)).
+			Foreground(lipgloss.Color(orange)).
 			Bold(true),
 		AssistantMsg: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(fg)),
@@ -380,7 +380,7 @@ func solarizedTheme() Styles {
 		UserMessage: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(base0)),
 		AssistantLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(green)).
+			Foreground(lipgloss.Color(yellow)).
 			Bold(true),
 		AssistantMsg: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(base0)),
@@ -480,7 +480,7 @@ func monokaiTheme() Styles {
 		UserMessage: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(fg)),
 		AssistantLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(green)).
+			Foreground(lipgloss.Color(orange)).
 			Bold(true),
 		AssistantMsg: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(fg)),
@@ -570,6 +570,7 @@ func nordTheme() Styles {
 	frost1 := "#88c0d0"  // light blue
 	frost3 := "#5e81ac"  // dark blue
 	aurora0 := "#bf616a" // red
+	aurora2 := "#ebcb8b" // yellow
 	aurora3 := "#a3be8c" // green
 
 	return Styles{
@@ -579,7 +580,7 @@ func nordTheme() Styles {
 		UserMessage: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(snow2)),
 		AssistantLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(aurora3)).
+			Foreground(lipgloss.Color(aurora2)).
 			Bold(true),
 		AssistantMsg: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(snow0)),
@@ -677,7 +678,7 @@ func gruvboxTheme() Styles {
 		UserMessage: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(fg)),
 		AssistantLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(green)).
+			Foreground(lipgloss.Color(orange)).
 			Bold(true),
 		AssistantMsg: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(fg)),
@@ -776,7 +777,7 @@ func tokyonightTheme() Styles {
 		UserMessage: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(fg)),
 		AssistantLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(green)).
+			Foreground(lipgloss.Color(orange)).
 			Bold(true),
 		AssistantMsg: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(fg)),
@@ -877,7 +878,7 @@ func catppuccinTheme() Styles {
 		UserMessage: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(text)),
 		AssistantLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(green)).
+			Foreground(lipgloss.Color(peach)).
 			Bold(true),
 		AssistantMsg: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(text)),
@@ -976,7 +977,7 @@ func onedarkTheme() Styles {
 		UserMessage: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(fg)),
 		AssistantLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(green)).
+			Foreground(lipgloss.Color(orange)).
 			Bold(true),
 		AssistantMsg: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(fg)),
@@ -1074,7 +1075,7 @@ func githubDarkTheme() Styles {
 		UserMessage: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(fg)),
 		AssistantLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(green)).
+			Foreground(lipgloss.Color(orange)).
 			Bold(true),
 		AssistantMsg: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(fg)),

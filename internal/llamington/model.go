@@ -1081,8 +1081,8 @@ func (m Model) renderMarkdown(content string) string {
 		return content
 	}
 
-	// Trim trailing newlines that glamour adds
-	return strings.TrimRight(rendered, "\n")
+	// Trim leading/trailing newlines that glamour adds
+	return strings.Trim(rendered, "\n")
 }
 
 func (m Model) updatePermissionDialog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -1620,16 +1620,15 @@ func (m Model) renderChat() string {
 			b.WriteString(msg.Content)
 			currentLine += strings.Count(msg.Content, "\n") + 1
 		case "user":
-			b.WriteString(m.styles.UserLabel.Render("You: "))
+			b.WriteString(m.styles.UserLabel.Render("❱ "))
 			wrapped := wordwrap.String(msg.Content, wrapWidth-5)
 			b.WriteString(m.styles.UserMessage.Render(wrapped))
 			currentLine += strings.Count(wrapped, "\n") + 1
 		case "assistant":
-			b.WriteString(m.styles.AssistantLabel.Render("Llamington: "))
-			b.WriteString("\n")
+			b.WriteString(m.styles.AssistantLabel.UnsetBold().Render("⬢") + " ")
 			rendered := m.renderMarkdown(msg.Content)
 			b.WriteString(rendered)
-			currentLine += strings.Count(rendered, "\n") + 2
+			currentLine += strings.Count(rendered, "\n") + 1
 		case "system":
 			wrapped := wordwrap.String(msg.Content, wrapWidth)
 			b.WriteString(m.styles.SystemMessage.Render(wrapped))
@@ -1668,7 +1667,7 @@ func (m Model) renderChat() string {
 
 	// Show spinner while streaming (content will be rendered when complete)
 	if m.pendingPrompt {
-		b.WriteString(m.styles.AssistantLabel.Render("Llamington: "))
+		b.WriteString(m.styles.AssistantLabel.UnsetBold().Render("⬢") + " ")
 		b.WriteString(m.spinner.View())
 		b.WriteString(" ")
 		b.WriteString(m.styles.SystemMessage.Render("thinking..."))
@@ -1834,7 +1833,7 @@ func (m Model) renderToolCall(tc *ToolCallState) string {
 	}
 
 	var header strings.Builder
-	header.WriteString(accentStyle.Render("■"))
+	header.WriteString(accentStyle.Render("⬢"))
 	header.WriteString(" ")
 	header.WriteString(nameStr)
 	if fillCount > 0 {

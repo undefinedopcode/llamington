@@ -17,16 +17,13 @@ type Styles struct {
 	ReasoningLabel  lipgloss.Style
 	ReasoningText   lipgloss.Style
 
-	// Tool calls - left border style
-	ToolBorderPending   lipgloss.Style
-	ToolBorderRunning   lipgloss.Style
-	ToolBorderCompleted lipgloss.Style
-	ToolBorderFailed    lipgloss.Style
-	ToolNamePending     lipgloss.Style
-	ToolNameRunning     lipgloss.Style
-	ToolNameCompleted   lipgloss.Style
-	ToolNameFailed      lipgloss.Style
-	ToolSummary         lipgloss.Style
+	// Tool calls - horizontal accent line style
+	ToolName        lipgloss.Style // Bright/bold tool name (all statuses)
+	ToolAccentGray  lipgloss.Style // Gray accent for pending/running
+	ToolAccentGreen lipgloss.Style // Green accent for completed
+	ToolAccentRed   lipgloss.Style // Red accent for failed
+	ToolEmphasis    lipgloss.Style // Highlight for plan/todo in-progress items
+	ToolSummary     lipgloss.Style
 	ToolDetailText      lipgloss.Style
 	ToolDiffAdd         lipgloss.Style
 	ToolDiffRemove      lipgloss.Style
@@ -115,39 +112,18 @@ func DefaultStyles() Styles {
 		ReasoningText: lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#87CEEB")), // Sky Blue
 
-		// Tool calls with left border
-		ToolBorderPending: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color("#666666")).
-			PaddingLeft(1),
-		ToolBorderRunning: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color("#666666")).
-			PaddingLeft(1),
-		ToolBorderCompleted: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color("#32CD32")).
-			PaddingLeft(1),
-		ToolBorderFailed: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color("#FF6B6B")).
-			PaddingLeft(1),
-		ToolNamePending: lipgloss.NewStyle().
-			Background(lipgloss.Color("#666666")).
+		// Tool calls with horizontal accent line
+		ToolName: lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#FFFFFF")).
-			Padding(0, 1),
-		ToolNameRunning: lipgloss.NewStyle().
-			Background(lipgloss.Color("#666666")).
-			Foreground(lipgloss.Color("#FFFFFF")).
-			Padding(0, 1),
-		ToolNameCompleted: lipgloss.NewStyle().
-			Background(lipgloss.Color("#32CD32")).
-			Foreground(lipgloss.Color("#000000")).
-			Padding(0, 1),
-		ToolNameFailed: lipgloss.NewStyle().
-			Background(lipgloss.Color("#FF6B6B")).
-			Foreground(lipgloss.Color("#FFFFFF")).
-			Padding(0, 1),
+			Bold(true),
+		ToolAccentGray: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#666666")),
+		ToolAccentGreen: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#32CD32")),
+		ToolAccentRed: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#FF6B6B")),
+		ToolEmphasis: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#AAAAAA")),
 		ToolSummary: lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#888888")),
 		ToolDetailText: lipgloss.NewStyle().
@@ -225,38 +201,17 @@ func lightTheme() Styles {
 		ReasoningText: lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#0066CC")),
 
-		ToolBorderPending: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color("#999999")).
-			PaddingLeft(1),
-		ToolBorderRunning: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color("#999999")).
-			PaddingLeft(1),
-		ToolBorderCompleted: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color("#228B22")).
-			PaddingLeft(1),
-		ToolBorderFailed: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color("#CC0000")).
-			PaddingLeft(1),
-		ToolNamePending: lipgloss.NewStyle().
-			Background(lipgloss.Color("#999999")).
-			Foreground(lipgloss.Color("#FFFFFF")).
-			Padding(0, 1),
-		ToolNameRunning: lipgloss.NewStyle().
-			Background(lipgloss.Color("#999999")).
-			Foreground(lipgloss.Color("#FFFFFF")).
-			Padding(0, 1),
-		ToolNameCompleted: lipgloss.NewStyle().
-			Background(lipgloss.Color("#228B22")).
-			Foreground(lipgloss.Color("#FFFFFF")).
-			Padding(0, 1),
-		ToolNameFailed: lipgloss.NewStyle().
-			Background(lipgloss.Color("#CC0000")).
-			Foreground(lipgloss.Color("#FFFFFF")).
-			Padding(0, 1),
+		ToolName: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#333333")).
+			Bold(true),
+		ToolAccentGray: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#999999")),
+		ToolAccentGreen: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#228B22")),
+		ToolAccentRed: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#CC0000")),
+		ToolEmphasis: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#555555")),
 		ToolSummary: lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#666666")),
 		ToolDetailText: lipgloss.NewStyle().
@@ -347,38 +302,17 @@ func draculaTheme() Styles {
 		ReasoningText: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(cyan)),
 
-		ToolBorderPending: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(comment)).
-			PaddingLeft(1),
-		ToolBorderRunning: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(orange)).
-			PaddingLeft(1),
-		ToolBorderCompleted: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(green)).
-			PaddingLeft(1),
-		ToolBorderFailed: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(red)).
-			PaddingLeft(1),
-		ToolNamePending: lipgloss.NewStyle().
-			Background(lipgloss.Color(comment)).
+		ToolName: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(fg)).
-			Padding(0, 1),
-		ToolNameRunning: lipgloss.NewStyle().
-			Background(lipgloss.Color(orange)).
-			Foreground(lipgloss.Color(bg)).
-			Padding(0, 1),
-		ToolNameCompleted: lipgloss.NewStyle().
-			Background(lipgloss.Color(green)).
-			Foreground(lipgloss.Color(bg)).
-			Padding(0, 1),
-		ToolNameFailed: lipgloss.NewStyle().
-			Background(lipgloss.Color(red)).
-			Foreground(lipgloss.Color(fg)).
-			Padding(0, 1),
+			Bold(true),
+		ToolAccentGray: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(comment)),
+		ToolAccentGreen: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(green)),
+		ToolAccentRed: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(red)),
+		ToolEmphasis: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(orange)),
 		ToolSummary: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(comment)),
 		ToolDetailText: lipgloss.NewStyle().
@@ -471,38 +405,17 @@ func solarizedTheme() Styles {
 		ReasoningText: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(blue)),
 
-		ToolBorderPending: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(base01)).
-			PaddingLeft(1),
-		ToolBorderRunning: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(yellow)).
-			PaddingLeft(1),
-		ToolBorderCompleted: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(green)).
-			PaddingLeft(1),
-		ToolBorderFailed: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(red)).
-			PaddingLeft(1),
-		ToolNamePending: lipgloss.NewStyle().
-			Background(lipgloss.Color(base01)).
+		ToolName: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(base1)).
-			Padding(0, 1),
-		ToolNameRunning: lipgloss.NewStyle().
-			Background(lipgloss.Color(yellow)).
-			Foreground(lipgloss.Color(base03)).
-			Padding(0, 1),
-		ToolNameCompleted: lipgloss.NewStyle().
-			Background(lipgloss.Color(green)).
-			Foreground(lipgloss.Color(base03)).
-			Padding(0, 1),
-		ToolNameFailed: lipgloss.NewStyle().
-			Background(lipgloss.Color(red)).
-			Foreground(lipgloss.Color(base1)).
-			Padding(0, 1),
+			Bold(true),
+		ToolAccentGray: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(base01)),
+		ToolAccentGreen: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(green)),
+		ToolAccentRed: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(red)),
+		ToolEmphasis: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(yellow)),
 		ToolSummary: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(base01)),
 		ToolDetailText: lipgloss.NewStyle().
@@ -592,38 +505,17 @@ func monokaiTheme() Styles {
 		ReasoningText: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(cyan)),
 
-		ToolBorderPending: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(comment)).
-			PaddingLeft(1),
-		ToolBorderRunning: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(orange)).
-			PaddingLeft(1),
-		ToolBorderCompleted: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(green)).
-			PaddingLeft(1),
-		ToolBorderFailed: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(red)).
-			PaddingLeft(1),
-		ToolNamePending: lipgloss.NewStyle().
-			Background(lipgloss.Color(comment)).
+		ToolName: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(fg)).
-			Padding(0, 1),
-		ToolNameRunning: lipgloss.NewStyle().
-			Background(lipgloss.Color(orange)).
-			Foreground(lipgloss.Color(bg)).
-			Padding(0, 1),
-		ToolNameCompleted: lipgloss.NewStyle().
-			Background(lipgloss.Color(green)).
-			Foreground(lipgloss.Color(bg)).
-			Padding(0, 1),
-		ToolNameFailed: lipgloss.NewStyle().
-			Background(lipgloss.Color(red)).
-			Foreground(lipgloss.Color(fg)).
-			Padding(0, 1),
+			Bold(true),
+		ToolAccentGray: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(comment)),
+		ToolAccentGreen: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(green)),
+		ToolAccentRed: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(red)),
+		ToolEmphasis: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(orange)),
 		ToolSummary: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(comment)),
 		ToolDetailText: lipgloss.NewStyle().
@@ -712,38 +604,17 @@ func nordTheme() Styles {
 		ReasoningText: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(frost1)),
 
-		ToolBorderPending: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(polar3)).
-			PaddingLeft(1),
-		ToolBorderRunning: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(frost0)).
-			PaddingLeft(1),
-		ToolBorderCompleted: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(aurora3)).
-			PaddingLeft(1),
-		ToolBorderFailed: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(aurora0)).
-			PaddingLeft(1),
-		ToolNamePending: lipgloss.NewStyle().
-			Background(lipgloss.Color(polar3)).
-			Foreground(lipgloss.Color(snow0)).
-			Padding(0, 1),
-		ToolNameRunning: lipgloss.NewStyle().
-			Background(lipgloss.Color(frost0)).
-			Foreground(lipgloss.Color(polar0)).
-			Padding(0, 1),
-		ToolNameCompleted: lipgloss.NewStyle().
-			Background(lipgloss.Color(aurora3)).
-			Foreground(lipgloss.Color(polar0)).
-			Padding(0, 1),
-		ToolNameFailed: lipgloss.NewStyle().
-			Background(lipgloss.Color(aurora0)).
+		ToolName: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(snow2)).
-			Padding(0, 1),
+			Bold(true),
+		ToolAccentGray: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(polar3)),
+		ToolAccentGreen: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(aurora3)),
+		ToolAccentRed: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(aurora0)),
+		ToolEmphasis: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(frost0)),
 		ToolSummary: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(polar3)),
 		ToolDetailText: lipgloss.NewStyle().
@@ -831,38 +702,17 @@ func gruvboxTheme() Styles {
 		ReasoningText: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(blue)),
 
-		ToolBorderPending: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(gray)).
-			PaddingLeft(1),
-		ToolBorderRunning: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(orange)).
-			PaddingLeft(1),
-		ToolBorderCompleted: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(green)).
-			PaddingLeft(1),
-		ToolBorderFailed: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(red)).
-			PaddingLeft(1),
-		ToolNamePending: lipgloss.NewStyle().
-			Background(lipgloss.Color(gray)).
+		ToolName: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(fg)).
-			Padding(0, 1),
-		ToolNameRunning: lipgloss.NewStyle().
-			Background(lipgloss.Color(orange)).
-			Foreground(lipgloss.Color(bg)).
-			Padding(0, 1),
-		ToolNameCompleted: lipgloss.NewStyle().
-			Background(lipgloss.Color(green)).
-			Foreground(lipgloss.Color(bg)).
-			Padding(0, 1),
-		ToolNameFailed: lipgloss.NewStyle().
-			Background(lipgloss.Color(red)).
-			Foreground(lipgloss.Color(fg)).
-			Padding(0, 1),
+			Bold(true),
+		ToolAccentGray: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(gray)),
+		ToolAccentGreen: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(green)),
+		ToolAccentRed: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(red)),
+		ToolEmphasis: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(orange)),
 		ToolSummary: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(gray)),
 		ToolDetailText: lipgloss.NewStyle().
@@ -951,38 +801,17 @@ func tokyonightTheme() Styles {
 		ReasoningText: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(blue)),
 
-		ToolBorderPending: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(comment)).
-			PaddingLeft(1),
-		ToolBorderRunning: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(orange)).
-			PaddingLeft(1),
-		ToolBorderCompleted: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(green)).
-			PaddingLeft(1),
-		ToolBorderFailed: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(red)).
-			PaddingLeft(1),
-		ToolNamePending: lipgloss.NewStyle().
-			Background(lipgloss.Color(comment)).
+		ToolName: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(fg)).
-			Padding(0, 1),
-		ToolNameRunning: lipgloss.NewStyle().
-			Background(lipgloss.Color(orange)).
-			Foreground(lipgloss.Color(bg)).
-			Padding(0, 1),
-		ToolNameCompleted: lipgloss.NewStyle().
-			Background(lipgloss.Color(green)).
-			Foreground(lipgloss.Color(bg)).
-			Padding(0, 1),
-		ToolNameFailed: lipgloss.NewStyle().
-			Background(lipgloss.Color(red)).
-			Foreground(lipgloss.Color(bg)).
-			Padding(0, 1),
+			Bold(true),
+		ToolAccentGray: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(comment)),
+		ToolAccentGreen: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(green)),
+		ToolAccentRed: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(red)),
+		ToolEmphasis: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(orange)),
 		ToolSummary: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(comment)),
 		ToolDetailText: lipgloss.NewStyle().
@@ -1073,38 +902,17 @@ func catppuccinTheme() Styles {
 		ReasoningText: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(blue)),
 
-		ToolBorderPending: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(surface1)).
-			PaddingLeft(1),
-		ToolBorderRunning: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(peach)).
-			PaddingLeft(1),
-		ToolBorderCompleted: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(green)).
-			PaddingLeft(1),
-		ToolBorderFailed: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(red)).
-			PaddingLeft(1),
-		ToolNamePending: lipgloss.NewStyle().
-			Background(lipgloss.Color(surface1)).
+		ToolName: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(text)).
-			Padding(0, 1),
-		ToolNameRunning: lipgloss.NewStyle().
-			Background(lipgloss.Color(peach)).
-			Foreground(lipgloss.Color(base)).
-			Padding(0, 1),
-		ToolNameCompleted: lipgloss.NewStyle().
-			Background(lipgloss.Color(green)).
-			Foreground(lipgloss.Color(base)).
-			Padding(0, 1),
-		ToolNameFailed: lipgloss.NewStyle().
-			Background(lipgloss.Color(red)).
-			Foreground(lipgloss.Color(base)).
-			Padding(0, 1),
+			Bold(true),
+		ToolAccentGray: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(surface1)),
+		ToolAccentGreen: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(green)),
+		ToolAccentRed: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(red)),
+		ToolEmphasis: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(peach)),
 		ToolSummary: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(subtext0)),
 		ToolDetailText: lipgloss.NewStyle().
@@ -1193,38 +1001,17 @@ func onedarkTheme() Styles {
 		ReasoningText: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(blue)),
 
-		ToolBorderPending: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(comment)).
-			PaddingLeft(1),
-		ToolBorderRunning: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(orange)).
-			PaddingLeft(1),
-		ToolBorderCompleted: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(green)).
-			PaddingLeft(1),
-		ToolBorderFailed: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(red)).
-			PaddingLeft(1),
-		ToolNamePending: lipgloss.NewStyle().
-			Background(lipgloss.Color(comment)).
+		ToolName: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(fg)).
-			Padding(0, 1),
-		ToolNameRunning: lipgloss.NewStyle().
-			Background(lipgloss.Color(orange)).
-			Foreground(lipgloss.Color(bg)).
-			Padding(0, 1),
-		ToolNameCompleted: lipgloss.NewStyle().
-			Background(lipgloss.Color(green)).
-			Foreground(lipgloss.Color(bg)).
-			Padding(0, 1),
-		ToolNameFailed: lipgloss.NewStyle().
-			Background(lipgloss.Color(red)).
-			Foreground(lipgloss.Color(fg)).
-			Padding(0, 1),
+			Bold(true),
+		ToolAccentGray: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(comment)),
+		ToolAccentGreen: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(green)),
+		ToolAccentRed: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(red)),
+		ToolEmphasis: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(orange)),
 		ToolSummary: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(comment)),
 		ToolDetailText: lipgloss.NewStyle().
@@ -1312,38 +1099,17 @@ func githubDarkTheme() Styles {
 		ReasoningText: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(blue)),
 
-		ToolBorderPending: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(muted)).
-			PaddingLeft(1),
-		ToolBorderRunning: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(orange)).
-			PaddingLeft(1),
-		ToolBorderCompleted: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(green)).
-			PaddingLeft(1),
-		ToolBorderFailed: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(red)).
-			PaddingLeft(1),
-		ToolNamePending: lipgloss.NewStyle().
-			Background(lipgloss.Color(muted)).
+		ToolName: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(fg)).
-			Padding(0, 1),
-		ToolNameRunning: lipgloss.NewStyle().
-			Background(lipgloss.Color(orange)).
-			Foreground(lipgloss.Color(bg)).
-			Padding(0, 1),
-		ToolNameCompleted: lipgloss.NewStyle().
-			Background(lipgloss.Color(green)).
-			Foreground(lipgloss.Color(bg)).
-			Padding(0, 1),
-		ToolNameFailed: lipgloss.NewStyle().
-			Background(lipgloss.Color(red)).
-			Foreground(lipgloss.Color(bg)).
-			Padding(0, 1),
+			Bold(true),
+		ToolAccentGray: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(muted)),
+		ToolAccentGreen: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(green)),
+		ToolAccentRed: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(red)),
+		ToolEmphasis: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(orange)),
 		ToolSummary: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(muted)),
 		ToolDetailText: lipgloss.NewStyle().

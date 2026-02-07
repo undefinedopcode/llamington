@@ -1779,47 +1779,87 @@ func (m Model) renderBanner() string {
 }
 
 func (m Model) renderToolCall(tc *ToolCallState) string {
-	var borderStyle, nameStyle lipgloss.Style
-
+	// Select accent style by status
+	var accentStyle lipgloss.Style
 	switch tc.Status {
-	case "pending":
-		borderStyle = m.styles.ToolBorderPending
-		nameStyle = m.styles.ToolNamePending
-	case "in_progress":
-		borderStyle = m.styles.ToolBorderRunning
-		nameStyle = m.styles.ToolNameRunning
 	case "completed":
-		borderStyle = m.styles.ToolBorderCompleted
-		nameStyle = m.styles.ToolNameCompleted
+		accentStyle = m.styles.ToolAccentGreen
 	case "failed":
-		borderStyle = m.styles.ToolBorderFailed
-		nameStyle = m.styles.ToolNameFailed
-	default:
-		borderStyle = m.styles.ToolBorderPending
-		nameStyle = m.styles.ToolNamePending
+		accentStyle = m.styles.ToolAccentRed
+	default: // pending, in_progress
+		accentStyle = m.styles.ToolAccentGray
 	}
 
 	shortName := shortenToolName(tc.Title)
 	summary := getToolSummary(tc)
 
-	var content strings.Builder
+	// Build header: ■ Name ┄┄┄fill┄┄┄ summary ░▒▓█
+	nameStr := m.styles.ToolName.Render(shortName)
+	nameWidth := lipgloss.Width(nameStr)
+	gradient := "░▒▓█"
 
-	// Tool name in inverted style
-	content.WriteString(nameStyle.Render(shortName))
-
-	// Summary text
+	summaryStr := ""
+	summaryWidth := 0
 	if summary != "" {
-		content.WriteString(" ")
-		content.WriteString(m.styles.ToolSummary.Render(summary))
+		summaryStr = m.styles.ToolSummary.Render(summary)
+		summaryWidth = lipgloss.Width(summaryStr)
 	}
 
-	// Expanded content
+	// Calculate fill: ■(1) + space(1) + name + space(1) + fill + space(1) + summary + space(1) + gradient(4)
+	usedWidth := 2 + nameWidth // "■ " + name
+	if summaryWidth > 0 {
+		usedWidth += 1 + summaryWidth // " " + summary
+	}
+	usedWidth += 1 + 4 // " " + gradient
+
+	fillCount := m.width - usedWidth
+	// Narrow terminal: drop summary if fill < 3
+	if fillCount < 3 && summaryWidth > 0 {
+		summaryStr = ""
+		summaryWidth = 0
+		usedWidth = 2 + nameWidth + 1 + 4
+		fillCount = m.width - usedWidth
+	}
+	// Still too narrow: drop gradient
+	if fillCount < 3 {
+		gradient = ""
+		usedWidth = 2 + nameWidth
+		if summaryWidth > 0 {
+			usedWidth += 1 + summaryWidth
+		}
+		fillCount = m.width - usedWidth
+	}
+	if fillCount < 0 {
+		fillCount = 0
+	}
+
+	var header strings.Builder
+	header.WriteString(accentStyle.Render("■"))
+	header.WriteString(" ")
+	header.WriteString(nameStr)
+	if fillCount > 0 {
+		header.WriteString(" ")
+		header.WriteString(accentStyle.Render(strings.Repeat("┄", fillCount)))
+	}
+	if summaryStr != "" {
+		header.WriteString(" ")
+		header.WriteString(summaryStr)
+	}
+	if gradient != "" {
+		header.WriteString(" ")
+		header.WriteString(accentStyle.Render(gradient))
+	}
+
+	var content strings.Builder
+	content.WriteString(header.String())
+
+	// Expanded content (no border wrapper)
 	if tc.Expanded && (tc.Status == "completed" || tc.Status == "failed") {
 		content.WriteString("\n")
 		content.WriteString(m.renderToolDetails(tc))
 	}
 
-	return borderStyle.Render(content.String())
+	return content.String()
 }
 
 // shortenToolName converts full tool names to short display names.
@@ -2046,8 +2086,8 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 	name := strings.ToLower(tc.Title)
 	indent := "  "
 
-	// Width for wrapped content (account for box border and indent)
-	wrapWidth := m.width - 10
+	// Width for wrapped content (account for indent)
+	wrapWidth := m.width - 4
 	if wrapWidth < 20 {
 		wrapWidth = 20
 	}
@@ -2173,13 +2213,13 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 					b.WriteString(detailStyle.Render(line))
 				case strings.HasPrefix(line, "[>]"):
 					// In progress - yellow/highlight
-					b.WriteString(m.styles.ToolNameRunning.Render(line))
+					b.WriteString(m.styles.ToolEmphasis.Render(line))
 				case strings.HasPrefix(line, "[x]"):
 					// Completed - green
 					b.WriteString(m.styles.ToolDiffAdd.Render(line))
 				case strings.HasPrefix(line, "→"):
 					// Prompt - cyan
-					b.WriteString(m.styles.ToolNameRunning.Render(line))
+					b.WriteString(m.styles.ToolEmphasis.Render(line))
 				case strings.HasPrefix(line, "All tasks"):
 					// All done - green
 					b.WriteString(m.styles.ToolDiffAdd.Render(line))
@@ -2234,19 +2274,19 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 				case strings.HasPrefix(trimmed, "✓"):
 					b.WriteString(m.styles.ToolDiffAdd.Render(trimmed))
 				case strings.HasPrefix(trimmed, "→"):
-					b.WriteString(m.styles.ToolNameRunning.Render(trimmed))
+					b.WriteString(m.styles.ToolEmphasis.Render(trimmed))
 				case strings.HasPrefix(trimmed, "○"):
 					b.WriteString(detailStyle.Render(trimmed))
 				case strings.HasPrefix(trimmed, "–"):
 					b.WriteString(detailStyle.Render(trimmed))
 				case strings.HasPrefix(trimmed, "## Plan:"):
-					b.WriteString(m.styles.ToolNameCompleted.Render(trimmed))
+					b.WriteString(m.styles.ToolName.Render(trimmed))
 				case strings.HasPrefix(trimmed, "Progress:"):
 					b.WriteString(m.styles.ToolSummary.Render(trimmed))
 				case strings.HasPrefix(trimmed, "Plan created"):
 					b.WriteString(m.styles.ToolSummary.Render(trimmed))
 				case strings.HasPrefix(trimmed, "Next step:"):
-					b.WriteString(m.styles.ToolNameRunning.Render(trimmed))
+					b.WriteString(m.styles.ToolEmphasis.Render(trimmed))
 				default:
 					b.WriteString(detailStyle.Render(trimmed))
 				}

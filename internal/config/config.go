@@ -38,6 +38,9 @@ type Config struct {
 	// ProviderURL is the base URL for the provider API (for OpenAI-compatible endpoints like LM Studio)
 	ProviderURL string `yaml:"providerUrl"`
 
+	// APIKey is the API key for the provider (for authenticated APIs like Mistral, OpenAI)
+	APIKey string `yaml:"apiKey"`
+
 	// TranscriptDir is the directory for session transcripts
 	TranscriptDir string `yaml:"transcriptDir"`
 

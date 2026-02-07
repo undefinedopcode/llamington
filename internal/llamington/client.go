@@ -50,6 +50,7 @@ type MethodHandler func(ctx context.Context, params json.RawMessage) (any, error
 type ClientOptions struct {
 	Model       string
 	ProviderURL string
+	APIKey      string
 }
 
 // NewClient creates a new ACP client by spawning ollama-acp.
@@ -64,6 +65,10 @@ func NewClient(acpPath string, opts ClientOptions, teaChan chan tea.Msg) (*Clien
 		// Strip /v1 suffix if present (common mistake for Ollama URLs)
 		providerURL := strings.TrimSuffix(opts.ProviderURL, "/v1")
 		args = append(args, "-provider-url", providerURL)
+	}
+
+	if opts.APIKey != "" {
+		args = append(args, "-api-key", opts.APIKey)
 	}
 
 	cmd := exec.Command(acpPath, args...)

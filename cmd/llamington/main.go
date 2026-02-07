@@ -20,6 +20,9 @@ func main() {
 	acpPath := flag.String("acp", "", "path to ollama-acp binary")
 	flag.Parse()
 
+	// Load .env file for API keys and other env vars
+	llamington.LoadEnvFile("~/.llamington/.env")
+
 	// Load config
 	cfg, err := llamington.LoadConfig(*configPath)
 	if err != nil {
@@ -65,6 +68,7 @@ func main() {
 	clientOpts := llamington.ClientOptions{
 		Model:       activeModel.Model,
 		ProviderURL: activeModel.ProviderURL,
+		APIKey:      activeModel.ResolveAPIKey(),
 	}
 	client, err := llamington.NewClient(acpBinary, clientOpts, teaChan)
 	if err != nil {

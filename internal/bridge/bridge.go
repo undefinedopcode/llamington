@@ -24,18 +24,20 @@ type Bridge struct {
 	permManager *PermissionManager
 	model       string
 	providerURL string
+	apiKey      string
 	ragConfig   *rag.Config
 	ragManagers map[string]*rag.Manager // sessionID -> RAGManager
 	planner     *planner.Planner
 }
 
 // NewBridge creates a new bridge.
-func NewBridge(handler *transport.Handler, model, providerURL string) *Bridge {
+func NewBridge(handler *transport.Handler, model, providerURL, apiKey string) *Bridge {
 	return &Bridge{
 		handler:     handler,
 		permManager: NewPermissionManager(handler),
 		model:       model,
 		providerURL: providerURL,
+		apiKey:      apiKey,
 		ragManagers: make(map[string]*rag.Manager),
 		planner:     planner.NewPlanner(),
 	}
@@ -229,15 +231,23 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 	// Create provider based on URL
 	var provider agent.Provider
 	providerURL := b.providerURL
+
+	// Default URL based on model prefix
 	if providerURL == "" {
-		providerURL = "http://localhost:11434"
+		if strings.HasPrefix(b.model, "mistral:") {
+			providerURL = "https://api.mistral.ai"
+		} else {
+			providerURL = "http://localhost:11434"
+		}
 	}
 
 	// Detect provider type from model prefix or URL
 	if strings.HasPrefix(b.model, "openai:") ||
+		strings.HasPrefix(b.model, "mistral:") ||
 		strings.Contains(providerURL, "openai.com") ||
+		strings.Contains(providerURL, "mistral.ai") ||
 		strings.Contains(providerURL, "/v1") {
-		provider = agent.NewOpenAIProvider(providerURL, "")
+		provider = agent.NewOpenAIProvider(providerURL, b.apiKey)
 	} else {
 		provider = agent.NewOllamaProvider(providerURL)
 	}
@@ -682,12 +692,18 @@ func (b *Bridge) createSessionConfig(sess *session.Session) (string, error) {
 func (b *Bridge) ListModels() ([]string, error) {
 	providerURL := b.providerURL
 	if providerURL == "" {
-		providerURL = "http://localhost:11434"
+		if strings.HasPrefix(b.model, "mistral:") {
+			providerURL = "https://api.mistral.ai"
+		} else {
+			providerURL = "http://localhost:11434"
+		}
 	}
 
 	// Detect provider type
 	isOpenAI := strings.HasPrefix(b.model, "openai:") ||
+		strings.HasPrefix(b.model, "mistral:") ||
 		strings.Contains(providerURL, "openai.com") ||
+		strings.Contains(providerURL, "mistral.ai") ||
 		strings.Contains(providerURL, "/v1")
 
 	if isOpenAI {
@@ -732,12 +748,20 @@ func (b *Bridge) listOllamaModels(baseURL string) ([]string, error) {
 func (b *Bridge) listOpenAIModels(baseURL string) ([]string, error) {
 	// Normalize URL - ensure it ends with /v1/models
 	baseURL = strings.TrimSuffix(baseURL, "/")
-	url := baseURL + "/v1/models"
+	modelsURL := baseURL + "/v1/models"
 	if strings.HasSuffix(baseURL, "/v1") {
-		url = baseURL + "/models"
+		modelsURL = baseURL + "/models"
 	}
 
-	resp, err := http.Get(url)
+	req, err := http.NewRequest("GET", modelsURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create request: %w", err)
+	}
+	if b.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+b.apiKey)
+	}
+
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("connect to OpenAI-compatible API at %s: %w", baseURL, err)
 	}

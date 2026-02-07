@@ -20,6 +20,27 @@ type ModelConfig struct {
 
 	// ProviderURL is the base URL for this model's provider (optional)
 	ProviderURL string `json:"providerUrl,omitempty"`
+
+	// APIKey is the API key for this model's provider (optional)
+	APIKey string `json:"apiKey,omitempty"`
+}
+
+// ResolveAPIKey returns the API key to use for this model.
+// If APIKey is set, it is returned directly. Otherwise, falls back to
+// environment variables based on model prefix: MISTRAL_API_KEY for mistral:,
+// OPENAI_API_KEY for openai:.
+func (m ModelConfig) ResolveAPIKey() string {
+	if m.APIKey != "" {
+		return m.APIKey
+	}
+	switch {
+	case strings.HasPrefix(m.Model, "mistral:"):
+		return os.Getenv("MISTRAL_API_KEY")
+	case strings.HasPrefix(m.Model, "openai:"):
+		return os.Getenv("OPENAI_API_KEY")
+	default:
+		return ""
+	}
 }
 
 // RAGConfig holds RAG-specific configuration.

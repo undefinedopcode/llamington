@@ -12,6 +12,7 @@ import (
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
 	"github.com/undefinedopcode/ollama-acp/internal/agent"
+	"github.com/undefinedopcode/ollama-acp/internal/planner"
 	"github.com/undefinedopcode/ollama-acp/internal/rag"
 	"github.com/undefinedopcode/ollama-acp/internal/session"
 	"github.com/undefinedopcode/ollama-acp/internal/transport"
@@ -25,6 +26,7 @@ type Bridge struct {
 	providerURL string
 	ragConfig   *rag.Config
 	ragManagers map[string]*rag.Manager // sessionID -> RAGManager
+	planner     *planner.Planner
 }
 
 // NewBridge creates a new bridge.
@@ -35,6 +37,7 @@ func NewBridge(handler *transport.Handler, model, providerURL string) *Bridge {
 		model:       model,
 		providerURL: providerURL,
 		ragManagers: make(map[string]*rag.Manager),
+		planner:     planner.NewPlanner(),
 	}
 }
 
@@ -55,6 +58,9 @@ var toolDescriptions = map[string]string{
 	"acp-tools__symbols":       "Get symbol information for EXISTING file. Args: file_path. Use to get exact line ranges for replace_lines and insert.",
 	"acp-tools__edit":          "Replace text in EXISTING file. Args: file_path, old_string (must match file exactly), new_string",
 	"acp-tools__write":         "Create NEW file only. Args: file_path, content",
+	"plan":                     "Create a step-by-step plan for multi-step tasks. Break complex work into concrete, actionable steps.",
+	"plan_update":              "Update the status of a plan step as you work through it.",
+	"plan_status":              "Check current plan progress and remaining steps.",
 }
 
 // toolOrder defines the order tools appear in the system prompt.
@@ -69,6 +75,9 @@ var toolOrder = []string{
 	"acp-tools__symbols",
 	"acp-tools__edit",
 	"acp-tools__write",
+	"plan",
+	"plan_update",
+	"plan_status",
 }
 
 // buildSystemPrompt creates the system prompt, filtering out hidden tools.
@@ -112,6 +121,18 @@ Current directory: %s
 - Editing existing file: acp-tools__read first to see content, then use an editing tool (old_string must match file content exactly)
 - Create a new file: use acp-tools__write
 - Always verify correct tool parameters.
+
+## Planning
+
+For tasks that require more than 2 steps, ALWAYS create a plan first using the ` + "`plan`" + ` tool before starting work. This helps you stay organized and ensures nothing is missed.
+
+Planning workflow:
+1. Analyze the task and create a plan with ` + "`plan`" + `
+2. Set each step to "in_progress" before starting it with ` + "`plan_update`" + `
+3. Set each step to "completed" after finishing it with ` + "`plan_update`" + `
+4. Use ` + "`plan_status`" + ` to review progress if you lose track
+
+Keep plans concise — each step should be a single concrete action.
 
 ## Workflow for user requested tasks
 1. UNDERSTAND: Restate the task briefly.
@@ -239,6 +260,10 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 		tools = append(tools, b.createBashTool(sess.ID))
 	}
 
+	// Add planning tools
+	plannerTools := b.planner.Tools(sess.ID)
+	tools = append(tools, plannerTools...)
+
 	// Initialize RAG if configured — client settings override server defaults
 	var ragOpts []agent.Option
 	effectiveRAG := b.ragConfig
@@ -285,6 +310,27 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 		} else {
 			status := ragMgr.Status()
 			slog.Warn("RAG not functional", "error", status.Error)
+		}
+	}
+
+	// Wrap non-plan tools to inject plan reminders after each tool result
+	planToolNames := map[string]bool{"plan": true, "plan_update": true, "plan_status": true}
+	for i, tool := range tools {
+		if planToolNames[tool.Name] {
+			continue
+		}
+		originalHandler := tool.Handler
+		sessionID := sess.ID
+		tools[i].Handler = func(ctx context.Context, args map[string]any) (string, error) {
+			result, err := originalHandler(ctx, args)
+			if err != nil {
+				return result, err
+			}
+			// Append plan reminder if there's an active plan
+			if plan := b.planner.GetPlan(sessionID); plan != nil && !plan.IsComplete() {
+				result += "\n\n---\n[Plan reminder: " + b.planner.FormatBrief(plan) + "]"
+			}
+			return result, nil
 		}
 	}
 
@@ -352,6 +398,7 @@ func filterHiddenTools(tools []agent.Tool, hidden []string) []agent.Tool {
 func (b *Bridge) CleanupSession(sessionID string) {
 	b.permManager.ClearSession(sessionID)
 	delete(b.ragManagers, sessionID)
+	b.planner.RemoveSession(sessionID)
 }
 
 // RAGManager returns the RAG manager for a session, or nil if not enabled.
@@ -498,6 +545,9 @@ func (b *Bridge) createBashTool(sessionID string) agent.Tool {
 				SessionID: sessionID,
 				Command:   "bash",
 				Args:      []string{"-c", command},
+				Env: map[string]string{
+					"GIT_PAGER": "cat",
+				},
 			}
 			if cwd, ok := args["cwd"].(string); ok && cwd != "" {
 				createReq.CWD = cwd
@@ -593,6 +643,10 @@ func GetToolKindFromName(name string) acp.ToolKind {
 	}
 	if name == "acp-tools__write" {
 		return acp.ToolKindEdit
+	}
+	// Plan tools - internal state management
+	if name == "plan" || name == "plan_update" || name == "plan_status" {
+		return acp.ToolKindOther
 	}
 	// Todo tools - internal state, auto-allow
 	if strings.HasPrefix(name, "acp-tools__todo_") {

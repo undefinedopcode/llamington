@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -486,6 +487,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				Description: "Resume a previous session",
 			},
 		)
+		// Sort commands alphabetically
+		sort.Slice(m.commands, func(i, j int) bool {
+			return m.commands[i].Name < m.commands[j].Name
+		})
 		// Banner already shown on WindowSizeMsg
 		m.viewport.SetContent(m.renderChat())
 		m.viewport.GotoBottom()
@@ -697,6 +702,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.sessionID = msg.SessionID
 		m.connected = true
 		m.commands = m.client.Commands() // Refresh commands for new connection
+		// Re-add client-side commands
+		m.commands = append(m.commands,
+			acp.SlashCommand{Name: "theme", Description: "Change UI theme", Args: "<name>"},
+			acp.SlashCommand{Name: "exit", Description: "Quit llamington"},
+			acp.SlashCommand{Name: "prompt", Description: "Edit system prompt"},
+			acp.SlashCommand{Name: "resume", Description: "Resume a previous session"},
+		)
+		for _, cc := range m.customCommands {
+			m.commands = append(m.commands, acp.SlashCommand{
+				Name: cc.Name, Description: cc.Description, Args: cc.Args,
+			})
+		}
+		sort.Slice(m.commands, func(i, j int) bool {
+			return m.commands[i].Name < m.commands[j].Name
+		})
 		m.gitBranch = getGitBranch(m.cwd)
 		m.turnCount = 0
 		// Clear chat history for fresh start
@@ -806,14 +826,25 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 		// Build help text from all commands
 		var helpText strings.Builder
 		helpText.WriteString("Available commands:\n")
+		// First pass: find max command+args width for alignment
+		maxWidth := 0
+		for _, c := range m.commands {
+			w := len(c.Name) + 3 // "  /" prefix
+			if c.Args != "" {
+				w += 1 + len(c.Args)
+			}
+			if w > maxWidth {
+				maxWidth = w
+			}
+		}
+		padTo := maxWidth + 2 // gap before "- "
 		for _, c := range m.commands {
 			line := fmt.Sprintf("  /%s", c.Name)
 			if c.Args != "" {
 				line += " " + c.Args
 			}
 			if c.Description != "" {
-				// Pad to align descriptions
-				for len(line) < 20 {
+				for len(line) < padTo {
 					line += " "
 				}
 				line += "- " + c.Description
@@ -2729,6 +2760,18 @@ func (m Model) renderCommandDialog() string {
 		b.WriteString(m.styles.SystemMessage.Render("  No matching commands"))
 		b.WriteString("\n")
 	} else {
+		// First pass: find max command+args width for alignment
+		maxWidth := 0
+		for _, cmd := range m.cmdDialog.Filtered {
+			w := len(cmd.Name) + 1 // "/" prefix
+			if cmd.Args != "" {
+				w += 1 + len(cmd.Args)
+			}
+			if w > maxWidth {
+				maxWidth = w
+			}
+		}
+		padTo := maxWidth + 2 // gap before "- "
 		for i, cmd := range m.cmdDialog.Filtered {
 			cursor := "  "
 			style := m.styles.OptionItem
@@ -2742,7 +2785,10 @@ func (m Model) renderCommandDialog() string {
 				label += " " + cmd.Args
 			}
 			if cmd.Description != "" {
-				label += " - " + cmd.Description
+				for len(label) < padTo {
+					label += " "
+				}
+				label += "- " + cmd.Description
 			}
 
 			b.WriteString(style.Render(fmt.Sprintf("%s%s", cursor, label)))

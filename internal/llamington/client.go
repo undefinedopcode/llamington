@@ -273,7 +273,8 @@ func (c *Client) NewSession(ctx context.Context, cwd string, mcpServers []acp.MC
 }
 
 // Prompt sends a prompt to the session.
-func (c *Client) Prompt(ctx context.Context, sessionID, text string) error {
+// Returns the stop reason on success.
+func (c *Client) Prompt(ctx context.Context, sessionID, text string) (string, error) {
 	req := &acp.PromptRequest{
 		SessionID: sessionID,
 		Prompt: []acp.ContentBlock{
@@ -283,19 +284,18 @@ func (c *Client) Prompt(ctx context.Context, sessionID, text string) error {
 
 	resp, err := c.Call(ctx, "session/prompt", req)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if resp.Error != nil {
-		return resp.Error
+		return "", resp.Error
 	}
 
 	var promptResp acp.PromptResponse
 	if err := resp.UnmarshalResult(&promptResp); err != nil {
-		return err
+		return "", err
 	}
 
-	c.teaChan <- PromptDoneMsg{StopReason: string(promptResp.StopReason)}
-	return nil
+	return string(promptResp.StopReason), nil
 }
 
 // Cancel cancels the current prompt.

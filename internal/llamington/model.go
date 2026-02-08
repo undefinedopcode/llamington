@@ -778,10 +778,11 @@ func (m Model) sendPrompt() (tea.Model, tea.Cmd) {
 	m.viewport.GotoBottom()
 
 	return m, func() tea.Msg {
-		if err := m.client.Prompt(context.Background(), m.sessionID, text); err != nil {
+		stopReason, err := m.client.Prompt(context.Background(), m.sessionID, text)
+		if err != nil {
 			return ErrorMsg{Err: err}
 		}
-		return nil
+		return PromptDoneMsg{StopReason: stopReason}
 	}
 }
 
@@ -943,10 +944,11 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 				// Substitute {{args}} placeholders with user-provided arguments
 				promptContent := strings.ReplaceAll(cc.Content, "{{args}}", userArgs)
 				return true, *m, func() tea.Msg {
-					if err := m.client.Prompt(context.Background(), m.sessionID, promptContent); err != nil {
+					stopReason, err := m.client.Prompt(context.Background(), m.sessionID, promptContent)
+					if err != nil {
 						return ErrorMsg{Err: err}
 					}
-					return nil
+					return PromptDoneMsg{StopReason: stopReason}
 				}
 			}
 		}

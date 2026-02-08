@@ -314,6 +314,9 @@ type SessionUpdate struct {
 	Status     ToolStatus      `json:"status,omitempty"`
 	RawInput   json.RawMessage `json:"rawInput,omitempty"`
 	RawOutput  json.RawMessage `json:"rawOutput,omitempty"`
+	// Context info fields (for context_info updates)
+	EstimatedTokens int `json:"estimatedTokens,omitempty"`
+	MaxTokens       int `json:"maxTokens,omitempty"`
 }
 
 // ToolCallContent wraps content for tool call updates.
@@ -329,6 +332,7 @@ const (
 	UpdateTypeAgentMessage      = "agent_message"
 	UpdateTypeAgentMessageChunk = "agent_message_chunk"
 	UpdateTypeCommandOutput     = "command_output"
+	UpdateTypeContextInfo       = "context_info"
 )
 
 // ToolCallUpdate sent when a tool is called.

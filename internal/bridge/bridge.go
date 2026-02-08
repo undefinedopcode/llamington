@@ -486,6 +486,15 @@ func (b *Bridge) SendMessageChunk(ctx context.Context, sessionID string, chunk s
 	})
 }
 
+// SendContextInfo sends context usage information to the client.
+func (b *Bridge) SendContextInfo(ctx context.Context, sessionID string, estimatedTokens, maxTokens int) error {
+	return b.SendUpdate(ctx, sessionID, acp.SessionUpdate{
+		SessionUpdate:   acp.UpdateTypeContextInfo,
+		EstimatedTokens: estimatedTokens,
+		MaxTokens:       maxTokens,
+	})
+}
+
 // SendCommandOutput sends slash command output to the client.
 func (b *Bridge) SendCommandOutput(ctx context.Context, sessionID string, output string) error {
 	return b.SendUpdate(ctx, sessionID, acp.SessionUpdate{

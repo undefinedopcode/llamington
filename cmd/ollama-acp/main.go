@@ -458,6 +458,12 @@ func (s *Server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 		// Still return a response with the stop reason
 	}
 
+	// Send context usage info after prompt completes
+	if a := sess.Agent(); a != nil {
+		info := a.ContextInfo()
+		s.bridge.SendContextInfo(ctx, sess.ID, info.EstimatedTokens, info.MaxTokens)
+	}
+
 	resp := &acp.PromptResponse{
 		StopReason: stopReason,
 	}

@@ -170,8 +170,10 @@ type Model struct {
 	customCommands []CustomCommand
 
 	// Status line info
-	gitBranch string
-	turnCount int
+	gitBranch       string
+	turnCount       int
+	contextTokens   int // Estimated tokens used
+	contextMaxTokens int // Max context size
 
 	// Dynamic reasoning RAG (experimental)
 	ragManager        *rag.Manager
@@ -1538,6 +1540,10 @@ func (m *Model) handleSessionUpdate(update acp.SessionUpdate) {
 				})
 			}
 		}
+
+	case acp.UpdateTypeContextInfo:
+		m.contextTokens = update.EstimatedTokens
+		m.contextMaxTokens = update.MaxTokens
 	}
 }
 
@@ -2415,6 +2421,10 @@ func (m Model) renderStatus() string {
 		}
 		if m.gitBranch != "" {
 			rightParts = append(rightParts, m.gitBranch)
+		}
+		if m.contextMaxTokens > 0 && m.contextTokens > 0 {
+			pct := float64(m.contextTokens) / float64(m.contextMaxTokens) * 100
+			rightParts = append(rightParts, fmt.Sprintf("ctx %.0f%%", pct))
 		}
 		if m.turnCount > 0 {
 			rightParts = append(rightParts, fmt.Sprintf("~%d turns", m.turnCount))

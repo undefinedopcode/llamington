@@ -114,4 +114,5 @@ type AgentCallbacks struct {
 	OnChunk            func(chunk string)
 	OnApproval         func(call ToolCall) (bool, error)
 	OnContextTruncated func(result TruncateResult)
+	OnCompacted        func(summary string, tokensBefore, tokensAfter int)
 }

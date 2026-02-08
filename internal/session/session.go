@@ -117,6 +117,7 @@ type PromptCallbacks struct {
 	OnToolResult   func(name, args, result string, isError bool)
 	OnChunk        func(chunk string)
 	OnToolApproval func(toolName, toolArgs string) (bool, error)
+	OnCompacted    func(summary string, tokensBefore, tokensAfter int)
 }
 
 // Prompt processes a user prompt through the Agent.
@@ -173,6 +174,10 @@ func (s *Session) Prompt(ctx context.Context, text string, callbacks PromptCallb
 			"tokens_after", result.TokensAfter,
 			"summary", result.Summary,
 		)
+	}
+
+	if callbacks.OnCompacted != nil {
+		agentCallbacks.OnCompacted = callbacks.OnCompacted
 	}
 
 	response, err := a.Run(promptCtx, text, agentCallbacks)

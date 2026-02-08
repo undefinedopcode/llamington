@@ -449,6 +449,17 @@ func (s *Server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 		OnChunk: func(chunk string) {
 			s.bridge.SendMessageChunk(ctx, sess.ID, chunk)
 		},
+		OnCompacted: func(summary string, tokensBefore, tokensAfter int) {
+			// Refresh TUI status bar token count
+			if a := sess.Agent(); a != nil {
+				info := a.ContextInfo()
+				s.bridge.SendContextInfo(ctx, sess.ID, info.EstimatedTokens, info.MaxTokens)
+			}
+			// Notify user
+			s.bridge.SendCommandOutput(ctx, sess.ID,
+				fmt.Sprintf("[Auto-compact] Conversation history summarized to save context space. (%d → %d tokens)",
+					tokensBefore, tokensAfter))
+		},
 	}
 
 	// Process prompt
@@ -575,16 +586,19 @@ func (s *Server) handleSlashCommand(ctx context.Context, sess *session.Session, 
 		}
 
 	case "compact":
-		// Compress context by summarizing old messages
-		if agent := sess.Agent(); agent != nil {
-			before := agent.ContextInfo()
-			summary := agent.CompactHistory()
-			after := agent.ContextInfo()
-			if summary != "" {
-				result = fmt.Sprintf("Context compacted.\nBefore: %d messages, ~%d tokens\nAfter: %d messages, ~%d tokens\nSummary: %s",
+		// Compress context using LLM-powered summarization
+		if a := sess.Agent(); a != nil {
+			before := a.ContextInfo()
+			summary, err := a.CompactHistoryWithContext(ctx)
+			after := a.ContextInfo()
+			if err != nil {
+				result = fmt.Sprintf("Compaction failed: %v", err)
+			} else if summary != "" {
+				result = fmt.Sprintf("Context compacted (LLM-powered).\nBefore: %d messages, ~%d tokens\nAfter: %d messages, ~%d tokens",
 					before.MessageCount, before.EstimatedTokens,
-					after.MessageCount, after.EstimatedTokens,
-					summary)
+					after.MessageCount, after.EstimatedTokens)
+				// Send updated context info
+				s.bridge.SendContextInfo(ctx, sess.ID, after.EstimatedTokens, after.MaxTokens)
 			} else {
 				result = "Nothing to compact (conversation too short)."
 			}

@@ -261,6 +261,20 @@ func (a *Agent) RunStreaming(ctx context.Context, prompt string, callbacks *Agen
 			})
 		}
 
+		// Auto-compact if context is getting full
+		if a.shouldAutoCompact() {
+			beforeInfo := a.ContextInfo()
+			summary, err := a.CompactWithLLM(ctx)
+			if err != nil {
+				slog.Warn("auto-compact failed, will rely on TruncateMessages", "error", err)
+			} else if summary != "" {
+				afterInfo := a.ContextInfo()
+				if callbacks != nil && callbacks.OnCompacted != nil {
+					callbacks.OnCompacted(summary, beforeInfo.EstimatedTokens, afterInfo.EstimatedTokens)
+				}
+			}
+		}
+
 		// Continue loop to get model's response to tool results
 	}
 
@@ -385,6 +399,228 @@ func (a *Agent) ContextInfo() ContextInfo {
 	}
 
 	return info
+}
+
+// shouldAutoCompact returns true if context is filling up and should be compacted.
+// Uses 70% threshold, below the 75% TruncateMessages threshold, so LLM compaction fires first.
+func (a *Agent) shouldAutoCompact() bool {
+	if a.contextManager == nil || a.numCtx == 0 {
+		return false
+	}
+	if len(a.messages) < 10 {
+		return false
+	}
+	tokens := a.contextManager.TotalTokens(a.messages, a.tools)
+	return float64(tokens) > float64(a.numCtx)*0.70
+}
+
+// CompactWithLLM uses the model itself to summarize old messages.
+// Returns the summary text, or empty string if nothing was compacted.
+func (a *Agent) CompactWithLLM(ctx context.Context) (string, error) {
+	if len(a.messages) < 8 {
+		return "", nil
+	}
+
+	// Separate system prompt
+	var systemMsg *Message
+	workingMessages := a.messages
+	if len(a.messages) > 0 && a.messages[0].Role == RoleSystem {
+		systemMsg = &a.messages[0]
+		workingMessages = a.messages[1:]
+	}
+
+	if len(workingMessages) < 6 {
+		return "", nil
+	}
+
+	// Determine which messages to keep (recent) vs summarize (old)
+	keepCount := a.findKeepBoundary(workingMessages)
+	if keepCount >= len(workingMessages) {
+		return "", nil // Nothing to summarize
+	}
+
+	toSummarize := workingMessages[:len(workingMessages)-keepCount]
+	toKeep := workingMessages[len(workingMessages)-keepCount:]
+
+	if len(toSummarize) == 0 {
+		return "", nil
+	}
+
+	// Build the compaction prompt
+	compactionPrompt := a.buildCompactionPrompt(toSummarize)
+
+	// Call the LLM to summarize (no tools, no streaming)
+	req := &ChatRequest{
+		Model: a.model,
+		Messages: []Message{
+			{
+				Role:    RoleUser,
+				Content: compactionPrompt,
+			},
+		},
+	}
+	if a.numCtx > 0 {
+		req.NumCtx = &a.numCtx
+	}
+
+	resp, err := a.provider.Chat(ctx, req)
+	if err != nil {
+		return "", fmt.Errorf("compaction LLM call: %w", err)
+	}
+
+	summary := strings.TrimSpace(resp.Content)
+	if summary == "" {
+		return "", fmt.Errorf("compaction returned empty summary")
+	}
+
+	// Build new message list: system + summary (as user) + ack (as assistant) + kept messages
+	var newMessages []Message
+	if systemMsg != nil {
+		newMessages = append(newMessages, *systemMsg)
+	}
+
+	newMessages = append(newMessages, Message{
+		Role:    RoleUser,
+		Content: "[Conversation summary]\n" + summary + "\n\n[Continue from here. The above is a summary of our earlier conversation.]",
+	})
+	newMessages = append(newMessages, Message{
+		Role:    RoleAssistant,
+		Content: "Understood, I have the context from our earlier conversation. I'll continue from here.",
+	})
+	newMessages = append(newMessages, toKeep...)
+
+	a.messages = newMessages
+	return summary, nil
+}
+
+// findKeepBoundary determines how many messages to keep from the end.
+// Walks backwards keeping complete tool call chains, at least 6 messages,
+// up to ~30% of context tokens.
+func (a *Agent) findKeepBoundary(messages []Message) int {
+	if len(messages) <= 6 {
+		return len(messages)
+	}
+
+	targetTokens := 0
+	if a.contextManager != nil && a.numCtx > 0 {
+		targetTokens = int(float64(a.numCtx) * 0.30)
+	}
+
+	kept := 0
+	keptTokens := 0
+
+	for i := len(messages) - 1; i >= 0; i-- {
+		msg := messages[i]
+		msgTokens := 0
+		if a.contextManager != nil {
+			msgTokens = a.contextManager.EstimateMessageTokens(msg)
+		} else {
+			msgTokens = len(msg.Content) / 4
+		}
+
+		// If this is a tool result, include back to the assistant that triggered it
+		if msg.Role == RoleTool && i > 0 {
+			chainStart := i
+			for j := i - 1; j >= 0; j-- {
+				if messages[j].Role == RoleAssistant && len(messages[j].ToolCalls) > 0 {
+					chainStart = j
+					break
+				}
+				if messages[j].Role == RoleUser {
+					break
+				}
+			}
+			// Count tokens for the whole chain
+			chainTokens := 0
+			for k := chainStart; k <= i; k++ {
+				if a.contextManager != nil {
+					chainTokens += a.contextManager.EstimateMessageTokens(messages[k])
+				} else {
+					chainTokens += len(messages[k].Content) / 4
+				}
+			}
+			kept += (i - chainStart + 1)
+			keptTokens += chainTokens
+			i = chainStart // Loop will decrement to chainStart-1
+		} else {
+			kept++
+			keptTokens += msgTokens
+		}
+
+		// Stop once we've kept enough
+		if kept >= 6 && targetTokens > 0 && keptTokens >= targetTokens {
+			break
+		}
+	}
+
+	if kept > len(messages) {
+		return len(messages)
+	}
+	return kept
+}
+
+// buildCompactionPrompt formats messages for the summarizer LLM.
+func (a *Agent) buildCompactionPrompt(messages []Message) string {
+	var sb strings.Builder
+	sb.WriteString("Summarize the following conversation between a user and an AI coding assistant. ")
+	sb.WriteString("Produce a structured summary with these sections:\n\n")
+	sb.WriteString("1. **Topics discussed**: What subjects were covered\n")
+	sb.WriteString("2. **Files modified**: List any files that were created, edited, or read\n")
+	sb.WriteString("3. **Key decisions**: Important choices or conclusions reached\n")
+	sb.WriteString("4. **Current state**: Where things stand at the end of this segment\n")
+	sb.WriteString("5. **Unresolved items**: Anything left open or pending\n\n")
+	sb.WriteString("Be concise but preserve technical details (file paths, function names, error messages).\n\n")
+	sb.WriteString("---\n\n")
+
+	for _, msg := range messages {
+		switch msg.Role {
+		case RoleUser:
+			sb.WriteString("**User**: ")
+			sb.WriteString(msg.Content)
+			sb.WriteString("\n\n")
+		case RoleAssistant:
+			sb.WriteString("**Assistant**: ")
+			if msg.Content != "" {
+				sb.WriteString(msg.Content)
+			}
+			if len(msg.ToolCalls) > 0 {
+				sb.WriteString(" [Called tools: ")
+				for i, tc := range msg.ToolCalls {
+					if i > 0 {
+						sb.WriteString(", ")
+					}
+					sb.WriteString(tc.Name)
+				}
+				sb.WriteString("]")
+			}
+			sb.WriteString("\n\n")
+		case RoleTool:
+			content := msg.Content
+			if len(content) > 500 {
+				content = content[:500] + "... [truncated]"
+			}
+			sb.WriteString(fmt.Sprintf("**Tool result** (%s): %s\n\n", msg.Name, content))
+		}
+	}
+
+	return sb.String()
+}
+
+// CompactHistoryWithContext uses LLM compaction with fallback to extractive summary.
+func (a *Agent) CompactHistoryWithContext(ctx context.Context) (string, error) {
+	summary, err := a.CompactWithLLM(ctx)
+	if err != nil {
+		slog.Warn("LLM compaction failed, falling back to extractive summary", "error", err)
+		fallback := a.CompactHistory()
+		if fallback == "" {
+			return "", fmt.Errorf("compaction failed: %w", err)
+		}
+		return fallback, nil
+	}
+	if summary == "" {
+		return "", nil
+	}
+	return summary, nil
 }
 
 // CompactHistory summarizes old messages to reduce context size.

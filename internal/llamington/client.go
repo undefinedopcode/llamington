@@ -51,6 +51,7 @@ type ClientOptions struct {
 	Model       string
 	ProviderURL string
 	APIKey      string
+	ContextSize int
 }
 
 // NewClient creates a new ACP client by spawning ollama-acp.
@@ -69,6 +70,10 @@ func NewClient(acpPath string, opts ClientOptions, teaChan chan tea.Msg) (*Clien
 
 	if opts.APIKey != "" {
 		args = append(args, "-api-key", opts.APIKey)
+	}
+
+	if opts.ContextSize > 0 {
+		args = append(args, "-context-size", fmt.Sprintf("%d", opts.ContextSize))
 	}
 
 	cmd := exec.Command(acpPath, args...)

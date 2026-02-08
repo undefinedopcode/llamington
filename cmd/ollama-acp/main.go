@@ -45,6 +45,7 @@ func main() {
 	model := flag.String("model", "", "Model override (e.g., ollama:llama3.1 or openai:model-name)")
 	providerURL := flag.String("provider-url", "", "Provider API URL (for OpenAI-compatible endpoints like LM Studio)")
 	apiKey := flag.String("api-key", "", "API key for authenticated providers (Mistral, OpenAI)")
+	contextSize := flag.Int("context-size", 0, "Context window size in tokens (0 = auto-detect)")
 	flag.Parse()
 
 	// Load configuration
@@ -63,6 +64,9 @@ func main() {
 	}
 	if *apiKey != "" {
 		cfg.APIKey = *apiKey
+	}
+	if *contextSize > 0 {
+		cfg.ContextSize = *contextSize
 	}
 
 	// Create transcript logger
@@ -84,7 +88,12 @@ func main() {
 	defer sessionMgr.CloseAll()
 
 	// Create bridge
-	brg := bridge.NewBridge(handler, cfg.Model, cfg.ProviderURL, cfg.APIKey)
+	brg := bridge.NewBridge(handler, bridge.BridgeConfig{
+		Model:       cfg.Model,
+		ProviderURL: cfg.ProviderURL,
+		APIKey:      cfg.APIKey,
+		ContextSize: cfg.ContextSize,
+	})
 
 	// Configure RAG if enabled
 	if cfg.RAG != nil {

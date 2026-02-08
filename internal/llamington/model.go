@@ -1397,6 +1397,7 @@ func (m *Model) switchModel(modelIndex int) tea.Cmd {
 			Model:       newModel.Model,
 			ProviderURL: newModel.ProviderURL,
 			APIKey:      newModel.ResolveAPIKey(),
+			ContextSize: newModel.ContextSize,
 		}
 
 		newClient, err := NewClient(m.acpPath, opts, m.teaChan)

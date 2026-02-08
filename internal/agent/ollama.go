@@ -314,6 +314,42 @@ func (p *OllamaProvider) parseResponse(resp *ollamaResponse) *ChatResponse {
 	return result
 }
 
+// GetModelContextSize queries Ollama's /api/show to get the model's context window size.
+// Returns 0 if the information is unavailable.
+func (p *OllamaProvider) GetModelContextSize(model string) int {
+	model = strings.TrimPrefix(model, "ollama:")
+
+	reqBody, _ := json.Marshal(map[string]string{"model": model})
+	resp, err := p.client.Post(p.baseURL+"/api/show", "application/json", bytes.NewReader(reqBody))
+	if err != nil {
+		return 0
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return 0
+	}
+
+	var result struct {
+		ModelInfo map[string]json.RawMessage `json:"model_info"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return 0
+	}
+
+	// Context length is stored as "<architecture>.context_length"
+	for key, val := range result.ModelInfo {
+		if strings.HasSuffix(key, ".context_length") {
+			var n int
+			if json.Unmarshal(val, &n) == nil && n > 0 {
+				return n
+			}
+		}
+	}
+
+	return 0
+}
+
 func (p *OllamaProvider) convertToolCall(tc ollamaToolCall) ToolCall {
 	args, _ := json.Marshal(tc.Function.Arguments)
 	id := tc.ID

@@ -69,6 +69,7 @@ func main() {
 		Model:       activeModel.Model,
 		ProviderURL: activeModel.ProviderURL,
 		APIKey:      activeModel.ResolveAPIKey(),
+		ContextSize: activeModel.ContextSize,
 	}
 	client, err := llamington.NewClient(acpBinary, clientOpts, teaChan)
 	if err != nil {

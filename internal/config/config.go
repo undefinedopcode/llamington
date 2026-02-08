@@ -41,6 +41,10 @@ type Config struct {
 	// APIKey is the API key for the provider (for authenticated APIs like Mistral, OpenAI)
 	APIKey string `yaml:"apiKey"`
 
+	// ContextSize overrides the model's context window size (in tokens).
+	// If 0, auto-detected from the provider or defaults to 32768.
+	ContextSize int `yaml:"contextSize"`
+
 	// TranscriptDir is the directory for session transcripts
 	TranscriptDir string `yaml:"transcriptDir"`
 

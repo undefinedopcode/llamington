@@ -18,6 +18,14 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/transport"
 )
 
+// BridgeConfig holds configuration for creating a Bridge.
+type BridgeConfig struct {
+	Model       string
+	ProviderURL string
+	APIKey      string
+	ContextSize int // 0 = auto-detect
+}
+
 // Bridge connects ACP client capabilities to the Agent.
 type Bridge struct {
 	handler     *transport.Handler
@@ -25,19 +33,21 @@ type Bridge struct {
 	model       string
 	providerURL string
 	apiKey      string
+	contextSize int
 	ragConfig   *rag.Config
 	ragManagers map[string]*rag.Manager // sessionID -> RAGManager
 	planner     *planner.Planner
 }
 
 // NewBridge creates a new bridge.
-func NewBridge(handler *transport.Handler, model, providerURL, apiKey string) *Bridge {
+func NewBridge(handler *transport.Handler, cfg BridgeConfig) *Bridge {
 	return &Bridge{
 		handler:     handler,
 		permManager: NewPermissionManager(handler),
-		model:       model,
-		providerURL: providerURL,
-		apiKey:      apiKey,
+		model:       cfg.Model,
+		providerURL: cfg.ProviderURL,
+		apiKey:      cfg.APIKey,
+		contextSize: cfg.ContextSize,
 		ragManagers: make(map[string]*rag.Manager),
 		planner:     planner.NewPlanner(),
 	}
@@ -350,11 +360,26 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 	if maxTurns <= 0 {
 		maxTurns = 100 // Default
 	}
+
+	// Resolve context size: explicit config > auto-detect > default
+	ctxSize := b.contextSize
+	if ctxSize <= 0 {
+		if ollamaP, ok := provider.(*agent.OllamaProvider); ok {
+			if detected := ollamaP.GetModelContextSize(b.model); detected > 0 {
+				ctxSize = detected
+				slog.Info("auto-detected context size", "model", b.model, "context_size", ctxSize)
+			}
+		}
+	}
+	if ctxSize <= 0 {
+		ctxSize = 32768
+	}
+
 	opts := []agent.Option{
 		agent.WithModel(b.model),
 		agent.WithSystemPrompt(buildSystemPrompt(sess.CWD, sess.HiddenTools)),
 		agent.WithTools(tools),
-		agent.WithNumCtx(32768), // Set reasonable context size
+		agent.WithNumCtx(ctxSize),
 		agent.WithMaxTurns(maxTurns),
 	}
 	opts = append(opts, ragOpts...)

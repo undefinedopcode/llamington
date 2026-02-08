@@ -23,6 +23,10 @@ type ModelConfig struct {
 
 	// APIKey is the API key for this model's provider (optional)
 	APIKey string `json:"apiKey,omitempty"`
+
+	// ContextSize overrides the model's context window size (in tokens).
+	// If 0, auto-detected from the provider (Ollama) or defaults to 32768.
+	ContextSize int `json:"contextSize,omitempty"`
 }
 
 // ResolveAPIKey returns the API key to use for this model.

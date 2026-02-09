@@ -248,9 +248,16 @@ func (s *Server) handleSessionLoadContext(ctx context.Context, params json.RawMe
 		return nil, fmt.Errorf("session has no agent")
 	}
 
-	// Convert messages to agent format
+	// Convert messages to agent format.
+	// Tool results must follow an assistant message that contains matching
+	// ToolCalls entries, otherwise providers like Ollama reject the sequence.
+	// The transcript stores tool calls as separate "tool" messages without
+	// this pairing, so we reconstruct it here by grouping consecutive tool
+	// messages and synthesizing an assistant message with ToolCalls.
 	var agentMessages []agent.Message
-	for _, msg := range req.Messages {
+	toolCounter := 0
+	for i := 0; i < len(req.Messages); i++ {
+		msg := req.Messages[i]
 		switch msg.Role {
 		case "user":
 			agentMessages = append(agentMessages, agent.Message{
@@ -258,17 +265,50 @@ func (s *Server) handleSessionLoadContext(ctx context.Context, params json.RawMe
 				Content: msg.Content,
 			})
 		case "assistant":
+			// Check if the next messages are tool calls — if so, fold them
+			// into this assistant message's ToolCalls and emit tool results.
+			var toolCalls []agent.ToolCall
+			var toolResults []agent.Message
+			for i+1 < len(req.Messages) && req.Messages[i+1].Role == "tool" {
+				i++
+				tmsg := req.Messages[i]
+				toolCounter++
+				callID := fmt.Sprintf("restored_%d", toolCounter)
+				toolCalls = append(toolCalls, agent.ToolCall{
+					ID:   callID,
+					Name: tmsg.ToolName,
+					Args: json.RawMessage(tmsg.ToolInput),
+				})
+				toolResults = append(toolResults, agent.Message{
+					Role:       agent.RoleTool,
+					ToolCallID: callID,
+					Name:       tmsg.ToolName,
+					Content:    tmsg.ToolOutput,
+				})
+			}
 			agentMessages = append(agentMessages, agent.Message{
-				Role:    agent.RoleAssistant,
-				Content: msg.Content,
+				Role:      agent.RoleAssistant,
+				Content:   msg.Content,
+				ToolCalls: toolCalls,
 			})
+			agentMessages = append(agentMessages, toolResults...)
 		case "tool":
-			// For tool messages, we add both the assistant tool call and the tool result
-			// This is a simplified version - we just add the result
+			// Tool message not preceded by an assistant message — synthesize one.
+			toolCounter++
+			callID := fmt.Sprintf("restored_%d", toolCounter)
 			agentMessages = append(agentMessages, agent.Message{
-				Role:    agent.RoleTool,
-				Name:    msg.ToolName,
-				Content: msg.ToolOutput,
+				Role: agent.RoleAssistant,
+				ToolCalls: []agent.ToolCall{{
+					ID:   callID,
+					Name: msg.ToolName,
+					Args: json.RawMessage(msg.ToolInput),
+				}},
+			})
+			agentMessages = append(agentMessages, agent.Message{
+				Role:       agent.RoleTool,
+				ToolCallID: callID,
+				Name:       msg.ToolName,
+				Content:    msg.ToolOutput,
 			})
 		}
 	}

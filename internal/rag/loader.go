@@ -190,6 +190,27 @@ func splitByLines(text string, maxChars int) []string {
 	return chunks
 }
 
+// LoadMarkdownDir loads all .md files from a directory into fragments.
+func LoadMarkdownDir(dir string) ([]Fragment, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var all []Fragment
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".md") {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		fragments, err := LoadMarkdownFile(path)
+		if err != nil {
+			continue // skip unreadable files
+		}
+		all = append(all, fragments...)
+	}
+	return all, nil
+}
+
 // ParseMarkdownString parses markdown content directly (for built-in defaults).
 func ParseMarkdownString(content, source string) []Fragment {
 	var fragments []Fragment

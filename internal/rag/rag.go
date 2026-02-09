@@ -123,6 +123,15 @@ func (m *Manager) Load(ctx context.Context, projectDir string) error {
 		}
 	}
 
+	// 4. Load project-level RAG documents from .llamington/RAG/
+	if projectDir != "" {
+		ragDir := filepath.Join(projectDir, ".llamington", "RAG")
+		if fragments, err := LoadMarkdownDir(ragDir); err == nil && len(fragments) > 0 {
+			slog.Debug("RAG: loaded project documents", "dir", ragDir, "fragments", len(fragments))
+			allFragments = append(allFragments, fragments...)
+		}
+	}
+
 	if len(allFragments) == 0 {
 		slog.Debug("RAG: no knowledge fragments found")
 		return nil

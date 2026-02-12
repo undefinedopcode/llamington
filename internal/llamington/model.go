@@ -2325,6 +2325,16 @@ func extractMCPText(jsonStr string) string {
 	return ""
 }
 
+// extractLineRange extracts a "(lines N-M)" range from an edit tool output message.
+// Returns the range string (e.g. "lines 42-45") or empty if not found.
+func extractLineRange(output string) string {
+	re := regexp.MustCompile(`\(lines \d+-\d+\)`)
+	if m := re.FindString(output); m != "" {
+		return m[1 : len(m)-1] // strip parens
+	}
+	return ""
+}
+
 // unescapeJSON unescapes JSON escape sequences including Unicode.
 func unescapeJSON(s string) string {
 	// Try using strconv.Unquote for proper JSON string unescaping
@@ -2402,6 +2412,15 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 		filePath := extractJSONField(tc.RawInput, "file_path")
 		oldStr := extractJSONField(tc.RawInput, "old_string")
 		newStr := extractJSONField(tc.RawInput, "new_string")
+		// Extract line range from tool output (e.g. "(lines 42-45)")
+		if tc.RawOutput != "" {
+			outputText := extractMCPText(tc.RawOutput)
+			if lineRange := extractLineRange(outputText); lineRange != "" {
+				b.WriteString(indent)
+				b.WriteString(detailStyle.Render(lineRange))
+				b.WriteString("\n")
+			}
+		}
 		diffWidth := wrapWidth - len(indent)
 		if oldStr != "" || newStr != "" {
 			for _, line := range strings.Split(oldStr, "\n") {

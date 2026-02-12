@@ -651,6 +651,12 @@ func handleEdit(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		return errorResult(fmt.Sprintf("old_string appears %d times in file. Use replace_all=true or provide more surrounding context to make it unique.", count)), nil
 	}
 
+	// Find the line number of the match before replacing
+	matchLine := 0
+	if idx := strings.Index(contentStr, oldString); idx >= 0 {
+		matchLine = strings.Count(contentStr[:idx], "\n") + 1
+	}
+
 	// Perform replacement
 	var newContent string
 	if replaceAll {
@@ -671,12 +677,17 @@ func handleEdit(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 
 	// Run syntax validation
 	var successMsg string
+	lineInfo := ""
+	if matchLine > 0 {
+		endLine := matchLine + strings.Count(newString, "\n")
+		lineInfo = fmt.Sprintf(" (lines %d-%d)", matchLine, endLine)
+	}
 	if replaceAll && count > 1 {
 		successMsg = fmt.Sprintf("Replaced %d occurrences", count)
 	} else if usedFuzzy {
-		successMsg = "Edit applied successfully (used whitespace-tolerant matching)"
+		successMsg = "Edit applied successfully" + lineInfo + " (used whitespace-tolerant matching)"
 	} else {
-		successMsg = "Edit applied successfully"
+		successMsg = "Edit applied successfully" + lineInfo
 	}
 
 	// Check for syntax errors

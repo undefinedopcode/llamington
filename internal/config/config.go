@@ -45,6 +45,11 @@ type Config struct {
 	// If 0, auto-detected from the provider or defaults to 32768.
 	ContextSize int `yaml:"contextSize"`
 
+	// ModelContextSizes provides per-model context size overrides (in tokens).
+	// Keys are model names (e.g. "glm-5:cloud"), values are context sizes.
+	// These take precedence over auto-detection but not the global ContextSize.
+	ModelContextSizes map[string]int `yaml:"modelContextSizes"`
+
 	// TranscriptDir is the directory for session transcripts
 	TranscriptDir string `yaml:"transcriptDir"`
 

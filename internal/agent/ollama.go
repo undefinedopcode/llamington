@@ -314,6 +314,10 @@ func (p *OllamaProvider) parseResponse(resp *ollamaResponse) *ChatResponse {
 	return result
 }
 
+// cloudDefaultContext is the default context size for cloud-hosted models
+// whose model_info doesn't include context_length.
+const cloudDefaultContext = 131072
+
 // GetModelContextSize queries Ollama's /api/show to get the model's context window size.
 // Returns 0 if the information is unavailable.
 func (p *OllamaProvider) GetModelContextSize(model string) int {
@@ -331,7 +335,8 @@ func (p *OllamaProvider) GetModelContextSize(model string) int {
 	}
 
 	var result struct {
-		ModelInfo map[string]json.RawMessage `json:"model_info"`
+		ModelInfo   map[string]json.RawMessage `json:"model_info"`
+		RemoteModel string                     `json:"remote_model"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return 0
@@ -345,6 +350,12 @@ func (p *OllamaProvider) GetModelContextSize(model string) int {
 				return n
 			}
 		}
+	}
+
+	// Cloud-hosted models may not populate model_info; use a sensible default
+	if result.RemoteModel != "" {
+		slog.Debug("cloud model missing context_length, using default", "model", model, "default", cloudDefaultContext)
+		return cloudDefaultContext
 	}
 
 	return 0

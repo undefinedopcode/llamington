@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
@@ -38,13 +39,19 @@ type PermissionManager struct {
 	// Rules are checked in order; first match wins.
 	rules   map[string][]PermissionRule
 	rulesMu sync.RWMutex
+
+	// Session working directories: sessionID -> cwd
+	// Used to normalize commands that prefix with "cd {cwd} && "
+	sessionCWD   map[string]string
+	sessionCWDMu sync.RWMutex
 }
 
 // NewPermissionManager creates a new permission manager.
 func NewPermissionManager(handler *transport.Handler) *PermissionManager {
 	return &PermissionManager{
-		handler: handler,
-		rules:   make(map[string][]PermissionRule),
+		handler:     handler,
+		rules:       make(map[string][]PermissionRule),
+		sessionCWD:  make(map[string]string),
 	}
 }
 
@@ -76,6 +83,11 @@ func (pm *PermissionManager) findMatchingRule(sessionID string, toolCall acp.Too
 		return nil
 	}
 
+	// Get session CWD for command normalization
+	pm.sessionCWDMu.RLock()
+	cwd := pm.sessionCWD[sessionID]
+	pm.sessionCWDMu.RUnlock()
+
 	for i := range rules {
 		r := &rules[i]
 		if r.Kind != toolCall.Kind {
@@ -87,7 +99,8 @@ func (pm *PermissionManager) findMatchingRule(sessionID string, toolCall acp.Too
 			return r
 		case MatchCommand:
 			cmd := extractCommand(toolCall.RawInput)
-			if cmd == r.Pattern {
+			normalized := normalizeCommand(cmd, cwd)
+			if normalized == r.Pattern {
 				return r
 			}
 		case MatchPath:
@@ -121,18 +134,20 @@ func isUnderFolder(filePath, folderPath string) bool {
 }
 
 // buildOptions generates context-aware permission options based on the tool kind and arguments.
-func buildOptions(toolCall acp.ToolCallInfo) []acp.PermissionOption {
+// The cwd is used to normalize commands that may have a "cd {cwd} && " prefix.
+func buildOptions(toolCall acp.ToolCallInfo, cwd string) []acp.PermissionOption {
 	switch toolCall.Kind {
 	case acp.ToolKindExecute:
 		cmd := extractCommand(toolCall.RawInput)
+		normalized := normalizeCommand(cmd, cwd)
 		opts := []acp.PermissionOption{
 			{ID: acp.PermissionAllowOnce, Label: "Allow once", Description: "Allow this operation once"},
 		}
-		if cmd != "" {
+		if normalized != "" {
 			opts = append(opts, acp.PermissionOption{
 				ID:          acp.PermissionAllowCommand,
 				Label:       "Allow this command",
-				Description: fmt.Sprintf("Allow %q for the session", cmd),
+				Description: fmt.Sprintf("Allow %q for the session", normalized),
 			})
 		}
 		opts = append(opts,
@@ -228,12 +243,83 @@ func extractPath(rawInput string) string {
 	return ""
 }
 
+// normalizeCommand strips a redundant "cd {cwd} && " prefix from a command.
+// Models sometimes prefix commands with "cd {projectRoot} && {command}", but if
+// the cd is to the project root (cwd), this is equivalent to just "{command}".
+func normalizeCommand(cmd, cwd string) string {
+	if cmd == "" || cwd == "" {
+		return cmd
+	}
+
+	// Clean the cwd to ensure consistent comparison
+	cleanCWD := filepath.Clean(cwd)
+
+	// Try unquoted form: "cd /path && rest"
+	prefix := "cd " + cleanCWD + " && "
+	if rest, ok := strings.CutPrefix(cmd, prefix); ok {
+		return rest
+	}
+
+	// Try single-quoted form: "cd '/path' && rest" (for paths with spaces)
+	prefix = "cd '" + cleanCWD + "' && "
+	if rest, ok := strings.CutPrefix(cmd, prefix); ok {
+		return rest
+	}
+
+	// Try double-quoted form: "cd \"/path\" && rest" (for paths with spaces)
+	prefix = "cd \"" + cleanCWD + "\" && "
+	if rest, ok := strings.CutPrefix(cmd, prefix); ok {
+		return rest
+	}
+
+	// Try with trailing slash variants
+	if strings.HasSuffix(cleanCWD, "/") {
+		// Already has trailing slash, try without
+		cwdNoSlash := strings.TrimSuffix(cleanCWD, "/")
+		prefix = "cd " + cwdNoSlash + " && "
+		if rest, ok := strings.CutPrefix(cmd, prefix); ok {
+			return rest
+		}
+		prefix = "cd '" + cwdNoSlash + "' && "
+		if rest, ok := strings.CutPrefix(cmd, prefix); ok {
+			return rest
+		}
+		prefix = "cd \"" + cwdNoSlash + "\" && "
+		if rest, ok := strings.CutPrefix(cmd, prefix); ok {
+			return rest
+		}
+	} else {
+		// No trailing slash, try with one
+		cwdWithSlash := cleanCWD + "/"
+		prefix = "cd " + cwdWithSlash + " && "
+		if rest, ok := strings.CutPrefix(cmd, prefix); ok {
+			return rest
+		}
+		prefix = "cd '" + cwdWithSlash + "' && "
+		if rest, ok := strings.CutPrefix(cmd, prefix); ok {
+			return rest
+		}
+		prefix = "cd \"" + cwdWithSlash + "\" && "
+		if rest, ok := strings.CutPrefix(cmd, prefix); ok {
+			return rest
+		}
+	}
+
+	// No matching cd prefix found
+	return cmd
+}
+
 // requestPermission asks the client for permission.
 func (pm *PermissionManager) requestPermission(ctx context.Context, sessionID string, toolCall acp.ToolCallInfo) (bool, error) {
+	// Get session CWD for command normalization
+	pm.sessionCWDMu.RLock()
+	cwd := pm.sessionCWD[sessionID]
+	pm.sessionCWDMu.RUnlock()
+
 	req := &acp.RequestPermissionRequest{
 		SessionID: sessionID,
 		ToolCall:  toolCall,
-		Options:   buildOptions(toolCall),
+		Options:   buildOptions(toolCall, cwd),
 	}
 
 	resp, err := pm.handler.Call(ctx, acp.MethodSessionRequestPermission, req)
@@ -279,11 +365,12 @@ func (pm *PermissionManager) requestPermission(ctx context.Context, sessionID st
 		})
 	case acp.PermissionAllowCommand:
 		cmd := extractCommand(toolCall.RawInput)
-		if cmd != "" {
+		normalized := normalizeCommand(cmd, cwd)
+		if normalized != "" {
 			pm.cacheRule(sessionID, PermissionRule{
 				Kind:      toolCall.Kind,
 				MatchType: MatchCommand,
-				Pattern:   cmd,
+				Pattern:   normalized,
 				Allowed:   true,
 			})
 		}
@@ -319,9 +406,27 @@ func (pm *PermissionManager) cacheRule(sessionID string, rule PermissionRule) {
 	pm.rules[sessionID] = append(pm.rules[sessionID], rule)
 }
 
+// SetSessionCWD sets the working directory for a session.
+// This is used to normalize commands that prefix with "cd {cwd} && ".
+func (pm *PermissionManager) SetSessionCWD(sessionID, cwd string) {
+	pm.sessionCWDMu.Lock()
+	defer pm.sessionCWDMu.Unlock()
+	pm.sessionCWD[sessionID] = cwd
+}
+
+// getSessionCWD returns the working directory for a session.
+// Caller must hold sessionCWDMu (at least RLock).
+func (pm *PermissionManager) getSessionCWD(sessionID string) string {
+	return pm.sessionCWD[sessionID]
+}
+
 // ClearSession removes cached permissions for a session.
 func (pm *PermissionManager) ClearSession(sessionID string) {
 	pm.rulesMu.Lock()
 	defer pm.rulesMu.Unlock()
 	delete(pm.rules, sessionID)
+
+	pm.sessionCWDMu.Lock()
+	defer pm.sessionCWDMu.Unlock()
+	delete(pm.sessionCWD, sessionID)
 }

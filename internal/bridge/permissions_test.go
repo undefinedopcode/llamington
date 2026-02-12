@@ -477,7 +477,7 @@ func TestBuildOptionsForBash(t *testing.T) {
 		RawInput: `{"command":"python3 -m game.main"}`,
 	}
 
-	opts := buildOptions(toolCall)
+	opts := buildOptions(toolCall, "")
 
 	if len(opts) != 5 {
 		t.Fatalf("expected 5 options for bash, got %d", len(opts))
@@ -508,7 +508,7 @@ func TestBuildOptionsForBashNoCommand(t *testing.T) {
 		RawInput: `{}`,
 	}
 
-	opts := buildOptions(toolCall)
+	opts := buildOptions(toolCall, "")
 
 	// Without a command, should skip "allow this command"
 	if len(opts) != 4 {
@@ -534,7 +534,7 @@ func TestBuildOptionsForEdit(t *testing.T) {
 		RawInput: `{"file_path":"/src/main.py"}`,
 	}
 
-	opts := buildOptions(toolCall)
+	opts := buildOptions(toolCall, "")
 
 	if len(opts) != 6 {
 		t.Fatalf("expected 6 options for edit, got %d", len(opts))
@@ -571,7 +571,7 @@ func TestBuildOptionsForEditNoPath(t *testing.T) {
 		RawInput: `{}`,
 	}
 
-	opts := buildOptions(toolCall)
+	opts := buildOptions(toolCall, "")
 
 	// Without a path, should skip file and folder options
 	if len(opts) != 4 {
@@ -596,7 +596,7 @@ func TestBuildOptionsForOtherTools(t *testing.T) {
 		Kind: acp.ToolKindFetch,
 	}
 
-	opts := buildOptions(toolCall)
+	opts := buildOptions(toolCall, "")
 
 	if len(opts) != 4 {
 		t.Fatalf("expected 4 options for fetch, got %d", len(opts))
@@ -690,6 +690,150 @@ func TestIsUnderFolder(t *testing.T) {
 	}
 }
 
+
+// --- normalizeCommand tests ---
+
+func TestNormalizeCommand(t *testing.T) {
+	tests := []struct {
+		name     string
+		cmd      string
+		cwd      string
+		expected string
+	}{
+		{"exact match unquoted", "cd /project && ls", "/project", "ls"},
+		{"exact match single quoted", "cd '/project' && ls", "/project", "ls"},
+		{"exact match double quoted", "cd \"/project\" && ls", "/project", "ls"},
+		{"different dir unquoted", "cd /other && ls", "/project", "cd /other && ls"},
+		{"different dir quoted", "cd '/other' && ls", "/project", "cd '/other' && ls"},
+		{"no cd prefix", "ls -la", "/project", "ls -la"},
+		{"empty cwd", "cd /project && ls", "", "cd /project && ls"},
+		{"empty cmd", "", "/project", ""},
+		{"cwd with spaces single quoted", "cd '/path/with spaces' && ls", "/path/with spaces", "ls"},
+		{"cwd with spaces double quoted", "cd \"/path/with spaces\" && ls", "/path/with spaces", "ls"},
+		{"trailing slash in cwd", "cd /project && ls", "/project/", "ls"},
+		{"trailing slash in cmd", "cd /project/ && ls", "/project", "ls"},
+		{"subdir cd should not match", "cd /project/subdir && ls", "/project", "cd /project/subdir && ls"},
+		{"complex command after cd", "cd /project && npm run build -- --watch", "/project", "npm run build -- --watch"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := normalizeCommand(tt.cmd, tt.cwd)
+			if result != tt.expected {
+				t.Errorf("normalizeCommand(%q, %q) = %q, want %q", tt.cmd, tt.cwd, result, tt.expected)
+			}
+		})
+	}
+}
+
+func TestNormalizeCommandCleansPaths(t *testing.T) {
+	// Test that path cleaning works for cwd (handles . suffix)
+	tests := []struct {
+		cmd      string
+		cwd      string
+		expected string
+	}{
+		{"cd /project && ls", "/project/.", "ls"}, // . should be cleaned in cwd
+		{"cd /home/user/project && ls", "/home/user/project", "ls"},
+	}
+
+	for _, tt := range tests {
+		result := normalizeCommand(tt.cmd, tt.cwd)
+		if result != tt.expected {
+			t.Errorf("normalizeCommand(%q, %q) = %q, want %q", tt.cmd, tt.cwd, result, tt.expected)
+		}
+	}
+}
+
+// --- command matching with normalization tests ---
+
+func TestFindMatchingRuleCommandWithCDPrefix(t *testing.T) {
+	pm := &PermissionManager{
+		rules:      make(map[string][]PermissionRule),
+		sessionCWD: make(map[string]string),
+	}
+
+	sessionID := "test-session"
+	pm.SetSessionCWD(sessionID, "/home/user/project")
+
+	// Cache a rule for "ls -la" (without cd prefix)
+	pm.cacheRule(sessionID, PermissionRule{
+		Kind:      acp.ToolKindExecute,
+		MatchType: MatchCommand,
+		Pattern:   "ls -la",
+		Allowed:   true,
+	})
+
+	// Should match when command has "cd {cwd} && " prefix
+	pm.rulesMu.RLock()
+	rule := pm.findMatchingRule(sessionID, acp.ToolCallInfo{
+		Kind:     acp.ToolKindExecute,
+		RawInput: `{"command":"cd /home/user/project && ls -la"}`,
+	})
+	pm.rulesMu.RUnlock()
+
+	if rule == nil {
+		t.Fatal("expected matching rule for command with cd prefix")
+	}
+	if !rule.Allowed {
+		t.Error("expected rule to be allowed")
+	}
+}
+
+func TestFindMatchingRuleCommandWithQuotedCDPrefix(t *testing.T) {
+	pm := &PermissionManager{
+		rules:      make(map[string][]PermissionRule),
+		sessionCWD: make(map[string]string),
+	}
+
+	sessionID := "test-session"
+	pm.SetSessionCWD(sessionID, "/home/user/my project") // path with space
+
+	// Cache a rule for "ls -la" (without cd prefix)
+	pm.cacheRule(sessionID, PermissionRule{
+		Kind:      acp.ToolKindExecute,
+		MatchType: MatchCommand,
+		Pattern:   "ls -la",
+		Allowed:   true,
+	})
+
+	// Should match when command has quoted cd prefix
+	pm.rulesMu.RLock()
+	rule := pm.findMatchingRule(sessionID, acp.ToolCallInfo{
+		Kind:     acp.ToolKindExecute,
+		RawInput: `{"command":"cd '/home/user/my project' && ls -la"}`,
+	})
+	pm.rulesMu.RUnlock()
+
+	if rule == nil {
+		t.Fatal("expected matching rule for command with quoted cd prefix")
+	}
+	if !rule.Allowed {
+		t.Error("expected rule to be allowed")
+	}
+}
+
+func TestBuildOptionsNormalizesCommand(t *testing.T) {
+	toolCall := acp.ToolCallInfo{
+		Kind:     acp.ToolKindExecute,
+		RawInput: `{"command":"cd /project && npm test"}`,
+	}
+
+	opts := buildOptions(toolCall, "/project")
+
+	if len(opts) != 5 {
+		t.Fatalf("expected 5 options, got %d", len(opts))
+	}
+
+	// The "Allow this command" option should show the normalized command
+	if !strings.Contains(opts[1].Description, "npm test") {
+		t.Errorf("expected normalized command 'npm test' in description, got %q", opts[1].Description)
+	}
+	// Should NOT contain the cd prefix
+	if strings.Contains(opts[1].Description, "cd /project") {
+		t.Errorf("description should not contain cd prefix, got %q", opts[1].Description)
+	}
+}
 // --- Existing bridge tests ---
 
 func TestFilterHiddenToolsEmptyList(t *testing.T) {

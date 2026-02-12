@@ -89,10 +89,11 @@ func main() {
 
 	// Create bridge
 	brg := bridge.NewBridge(handler, bridge.BridgeConfig{
-		Model:       cfg.Model,
-		ProviderURL: cfg.ProviderURL,
-		APIKey:      cfg.APIKey,
-		ContextSize: cfg.ContextSize,
+		Model:             cfg.Model,
+		ProviderURL:       cfg.ProviderURL,
+		APIKey:            cfg.APIKey,
+		ContextSize:       cfg.ContextSize,
+		ModelContextSizes: cfg.ModelContextSizes,
 	})
 
 	// Configure RAG if enabled

@@ -27,6 +27,8 @@ type Styles struct {
 	ToolDetailText      lipgloss.Style
 	ToolDiffAdd         lipgloss.Style
 	ToolDiffRemove      lipgloss.Style
+	ToolDiffAddBg       string // Hex color for diff add background (for syntax highlighting)
+	ToolDiffRemoveBg    string // Hex color for diff remove background (for syntax highlighting)
 	ToolStderr          lipgloss.Style
 
 	// Permission dialog
@@ -137,6 +139,8 @@ func DefaultStyles() Styles {
 			Foreground(lipgloss.Color("#32CD32")),
 		ToolDiffRemove: lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#FF6B6B")),
+		ToolDiffAddBg:    "#2d4a2d",
+		ToolDiffRemoveBg: "#4a2d2d",
 		ToolStderr: lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#FF6B6B")),
 
@@ -233,6 +237,8 @@ func lightTheme() Styles {
 			Foreground(lipgloss.Color("#228B22")),
 		ToolDiffRemove: lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#CC0000")),
+		ToolDiffAddBg:    "#e6ffec",
+		ToolDiffRemoveBg: "#ffebe9",
 		ToolStderr: lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#CC0000")),
 
@@ -342,6 +348,8 @@ func draculaTheme() Styles {
 			Foreground(lipgloss.Color(green)),
 		ToolDiffRemove: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(red)),
+		ToolDiffAddBg:    "#2d4a3d",
+		ToolDiffRemoveBg: "#4a2d3d",
 		ToolStderr: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(red)),
 
@@ -453,6 +461,8 @@ func solarizedTheme() Styles {
 			Foreground(lipgloss.Color(green)),
 		ToolDiffRemove: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(red)),
+		ToolDiffAddBg:    "#e2f0d4",
+		ToolDiffRemoveBg: "#f0d4d4",
 		ToolStderr: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(red)),
 
@@ -561,6 +571,8 @@ func monokaiTheme() Styles {
 			Foreground(lipgloss.Color(green)),
 		ToolDiffRemove: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(red)),
+		ToolDiffAddBg:    "#3d5a3d",
+		ToolDiffRemoveBg: "#5a3d3d",
 		ToolStderr: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(red)),
 
@@ -669,6 +681,8 @@ func nordTheme() Styles {
 			Foreground(lipgloss.Color(aurora3)),
 		ToolDiffRemove: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(aurora0)),
+		ToolDiffAddBg:    "#3d5a4a",
+		ToolDiffRemoveBg: "#5a3d4a",
 		ToolStderr: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(aurora0)),
 
@@ -775,6 +789,8 @@ func gruvboxTheme() Styles {
 			Foreground(lipgloss.Color(green)),
 		ToolDiffRemove: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(red)),
+		ToolDiffAddBg:    "#4a5a2d",
+		ToolDiffRemoveBg: "#5a2d2d",
 		ToolStderr: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(red)),
 
@@ -882,6 +898,8 @@ func tokyonightTheme() Styles {
 			Foreground(lipgloss.Color(green)),
 		ToolDiffRemove: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(red)),
+		ToolDiffAddBg:    "#2d4a3d",
+		ToolDiffRemoveBg: "#4a2d3d",
 		ToolStderr: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(red)),
 
@@ -991,6 +1009,8 @@ func catppuccinTheme() Styles {
 			Foreground(lipgloss.Color(green)),
 		ToolDiffRemove: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(red)),
+		ToolDiffAddBg:    "#3d4a3d",
+		ToolDiffRemoveBg: "#4a3d3d",
 		ToolStderr: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(red)),
 
@@ -1098,6 +1118,8 @@ func onedarkTheme() Styles {
 			Foreground(lipgloss.Color(green)),
 		ToolDiffRemove: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(red)),
+		ToolDiffAddBg:    "#3d4a3d",
+		ToolDiffRemoveBg: "#4a3d3d",
 		ToolStderr: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(red)),
 
@@ -1204,6 +1226,8 @@ func githubDarkTheme() Styles {
 			Foreground(lipgloss.Color(green)),
 		ToolDiffRemove: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(red)),
+		ToolDiffAddBg:    "#2d4a2d",
+		ToolDiffRemoveBg: "#4a2d2d",
 		ToolStderr: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(red)),
 

@@ -1088,6 +1088,15 @@ func (m *Model) updateMarkdownRenderer() {
 // on whether the current theme is light or dark. On any error it returns the
 // original code unmodified.
 func highlightLine(code, filename, themeName string) string {
+	return highlightLineWithBackground(code, filename, themeName, "", 0)
+}
+
+// highlightLineWithBackground applies chroma syntax highlighting with a forced background color.
+// The background color should be a hex color like "#2d4a2d". This post-processes the chroma
+// output to inject the background after every ANSI reset, ensuring the background persists
+// through syntax highlighting segments. If padWidth > 0, the line is right-padded with spaces
+// so the background extends to the given visible width.
+func highlightLineWithBackground(code, filename, themeName, bgColor string, padWidth int) string {
 	lexer := lexers.Match(filename)
 	if lexer == nil {
 		lexer = lexers.Fallback
@@ -1111,7 +1120,137 @@ func highlightLine(code, filename, themeName string) string {
 		return code
 	}
 
-	return strings.TrimRight(buf.String(), "\n")
+	result := strings.TrimRight(buf.String(), "\n")
+
+	// If no background color specified, return as-is
+	if bgColor == "" {
+		return result
+	}
+
+	// Convert hex color to ANSI 256 background code
+	bgAnsi := hexToAnsiBackground(bgColor)
+	if bgAnsi == "" {
+		return result
+	}
+
+	// Post-process: inject background after every reset and at the start
+	result = injectBackgroundAfterResets(result, bgAnsi)
+
+	// Pad with spaces so background extends to the right margin
+	if padWidth > 0 {
+		visLen := ansiVisibleLen(result)
+		if visLen < padWidth {
+			result += strings.Repeat(" ", padWidth-visLen)
+		}
+	}
+
+	// Ensure background is terminated with a reset
+	return result + "\x1b[0m"
+}
+
+// hexToAnsiBackground converts a hex color like "#2d4a2d" to a 24-bit true-color
+// ANSI background sequence. Returns an empty string if the color cannot be parsed.
+func hexToAnsiBackground(hexColor string) string {
+	r, g, b := parseHexColor(hexColor)
+	if r < 0 {
+		return ""
+	}
+	return fmt.Sprintf("\x1b[48;2;%d;%d;%dm", r, g, b)
+}
+
+// parseHexColor parses a hex color string like "#2d4a2d" into RGB values.
+func parseHexColor(hexColor string) (r, g, b int) {
+	if len(hexColor) != 7 || hexColor[0] != '#' {
+		return -1, -1, -1
+	}
+
+	hexToInt := func(h string) int {
+		var v int
+		for _, c := range h {
+			v <<= 4
+			switch {
+			case c >= '0' && c <= '9':
+				v += int(c - '0')
+			case c >= 'a' && c <= 'f':
+				v += int(c-'a') + 10
+			case c >= 'A' && c <= 'F':
+				v += int(c-'A') + 10
+			default:
+				return -1
+			}
+		}
+		return v
+	}
+
+	r = hexToInt(hexColor[1:3])
+	g = hexToInt(hexColor[3:5])
+	b = hexToInt(hexColor[5:7])
+
+	if r < 0 || g < 0 || b < 0 {
+		return -1, -1, -1
+	}
+
+	return r, g, b
+}
+
+// injectBackgroundAfterResets processes ANSI-escaped text to inject a background color
+// after every reset sequence and at the start of the string.
+func injectBackgroundAfterResets(text, bgAnsi string) string {
+	if bgAnsi == "" || text == "" {
+		return text
+	}
+
+	// Reset sequence
+	reset := "\x1b[0m"
+
+	var result strings.Builder
+
+	// Check if text starts with ANSI escape
+	startsWithEscape := strings.HasPrefix(text, "\x1b[")
+
+	// If text doesn't start with an escape, prepend the background
+	if !startsWithEscape {
+		result.WriteString(bgAnsi)
+	}
+
+	// Replace all resets with reset + background
+	idx := 0
+	for {
+		resetPos := strings.Index(text[idx:], reset)
+		if resetPos < 0 {
+			// No more resets, append the rest
+			result.WriteString(text[idx:])
+			break
+		}
+
+		// Write up to and including the reset
+		result.WriteString(text[idx : idx+resetPos+len(reset)])
+		// Inject background color
+		result.WriteString(bgAnsi)
+		idx += resetPos + len(reset)
+	}
+
+	return result.String()
+}
+
+// ansiVisibleLen returns the visible length of a string, ignoring ANSI escape sequences.
+func ansiVisibleLen(s string) int {
+	n := 0
+	inEscape := false
+	for _, r := range s {
+		if inEscape {
+			if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') {
+				inEscape = false
+			}
+			continue
+		}
+		if r == '\x1b' {
+			inEscape = true
+			continue
+		}
+		n++
+	}
+	return n
 }
 
 // renderMarkdown renders markdown content, falling back to plain text on error.
@@ -2235,27 +2374,28 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 		}
 
 	case strings.Contains(name, "edit"):
-		// Show diff-like output with syntax highlighting
+		// Show diff-like output with syntax highlighting and background
 		filePath := extractJSONField(tc.RawInput, "file_path")
 		oldStr := extractJSONField(tc.RawInput, "old_string")
 		newStr := extractJSONField(tc.RawInput, "new_string")
+		diffWidth := wrapWidth - len(indent)
 		if oldStr != "" || newStr != "" {
 			for _, line := range strings.Split(oldStr, "\n") {
-				if len(line) > wrapWidth-2 {
-					line = line[:wrapWidth-5] + "..."
+				if len(line) > diffWidth-2 {
+					line = line[:diffWidth-5] + "..."
 				}
-				highlighted := highlightLine(line, filePath, m.themeName)
+				highlighted := highlightLineWithBackground("- "+line, filePath, m.themeName, m.styles.ToolDiffRemoveBg, diffWidth)
 				b.WriteString(indent)
-				b.WriteString(m.styles.ToolDiffRemove.Render("- ") + highlighted)
+				b.WriteString(highlighted)
 				b.WriteString("\n")
 			}
 			for _, line := range strings.Split(newStr, "\n") {
-				if len(line) > wrapWidth-2 {
-					line = line[:wrapWidth-5] + "..."
+				if len(line) > diffWidth-2 {
+					line = line[:diffWidth-5] + "..."
 				}
-				highlighted := highlightLine(line, filePath, m.themeName)
+				highlighted := highlightLineWithBackground("+ "+line, filePath, m.themeName, m.styles.ToolDiffAddBg, diffWidth)
 				b.WriteString(indent)
-				b.WriteString(m.styles.ToolDiffAdd.Render("+ ") + highlighted)
+				b.WriteString(highlighted)
 				b.WriteString("\n")
 			}
 		}
@@ -2348,23 +2488,24 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 		newStr := extractJSONField(tc.RawInput, "new_content")
 		// Old content comes from the tool output JSON
 		oldStr := extractJSONField(extractMCPText(tc.RawOutput), "old_content")
+		diffWidth := wrapWidth - len(indent)
 		if oldStr != "" || newStr != "" {
 			for _, line := range strings.Split(oldStr, "\n") {
-				if len(line) > wrapWidth-2 {
-					line = line[:wrapWidth-5] + "..."
+				if len(line) > diffWidth-2 {
+					line = line[:diffWidth-5] + "..."
 				}
-				highlighted := highlightLine(line, filePath, m.themeName)
+				highlighted := highlightLineWithBackground("- "+line, filePath, m.themeName, m.styles.ToolDiffRemoveBg, diffWidth)
 				b.WriteString(indent)
-				b.WriteString(m.styles.ToolDiffRemove.Render("- ") + highlighted)
+				b.WriteString(highlighted)
 				b.WriteString("\n")
 			}
 			for _, line := range strings.Split(newStr, "\n") {
-				if len(line) > wrapWidth-2 {
-					line = line[:wrapWidth-5] + "..."
+				if len(line) > diffWidth-2 {
+					line = line[:diffWidth-5] + "..."
 				}
-				highlighted := highlightLine(line, filePath, m.themeName)
+				highlighted := highlightLineWithBackground("+ "+line, filePath, m.themeName, m.styles.ToolDiffAddBg, diffWidth)
 				b.WriteString(indent)
-				b.WriteString(m.styles.ToolDiffAdd.Render("+ ") + highlighted)
+				b.WriteString(highlighted)
 				b.WriteString("\n")
 			}
 		}
@@ -2626,13 +2767,13 @@ func (m Model) preparePermissionContent() []string {
 		if oldStr != "" {
 			for _, line := range strings.Split(oldStr, "\n") {
 				highlighted := highlightLine(line, filePath, m.themeName)
-				lines = append(lines, m.styles.ToolDiffRemove.Render("- ")+highlighted)
+				lines = append(lines, m.styles.ToolDiffRemove.Render("- "+highlighted))
 			}
 		}
 		if newStr != "" {
 			for _, line := range strings.Split(newStr, "\n") {
 				highlighted := highlightLine(line, filePath, m.themeName)
-				lines = append(lines, m.styles.ToolDiffAdd.Render("+ ")+highlighted)
+				lines = append(lines, m.styles.ToolDiffAdd.Render("+ "+highlighted))
 			}
 		}
 
@@ -2681,7 +2822,7 @@ func (m Model) preparePermissionContent() []string {
 			lines = append(lines, m.styles.ToolSummary.Render("New content:"))
 			for _, line := range strings.Split(newContent, "\n") {
 				highlighted := highlightLine(line, filePath, m.themeName)
-				lines = append(lines, m.styles.ToolDiffAdd.Render("+ ")+highlighted)
+				lines = append(lines, m.styles.ToolDiffAdd.Render("+ "+highlighted))
 			}
 		}
 

@@ -2325,14 +2325,16 @@ func extractMCPText(jsonStr string) string {
 	return ""
 }
 
-// extractLineRange extracts a "(lines N-M)" range from an edit tool output message.
-// Returns the range string (e.g. "lines 42-45") or empty if not found.
-func extractLineRange(output string) string {
-	re := regexp.MustCompile(`\(lines \d+-\d+\)`)
-	if m := re.FindString(output); m != "" {
-		return m[1 : len(m)-1] // strip parens
+// extractStartLine extracts the start line number from "(lines N-M)" in edit tool output.
+// Returns the start line number, or 0 if not found.
+func extractStartLine(output string) int {
+	re := regexp.MustCompile(`\(lines (\d+)-\d+\)`)
+	if m := re.FindStringSubmatch(output); len(m) > 1 {
+		if n, err := strconv.Atoi(m[1]); err == nil {
+			return n
+		}
 	}
-	return ""
+	return 0
 }
 
 // unescapeJSON unescapes JSON escape sequences including Unicode.
@@ -2412,34 +2414,53 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 		filePath := extractJSONField(tc.RawInput, "file_path")
 		oldStr := extractJSONField(tc.RawInput, "old_string")
 		newStr := extractJSONField(tc.RawInput, "new_string")
-		// Extract line range from tool output (e.g. "(lines 42-45)")
+		// Extract start line number from tool output (e.g. "(lines 42-45)")
+		startLine := 0
 		if tc.RawOutput != "" {
 			outputText := extractMCPText(tc.RawOutput)
-			if lineRange := extractLineRange(outputText); lineRange != "" {
-				b.WriteString(indent)
-				b.WriteString(detailStyle.Render(lineRange))
-				b.WriteString("\n")
-			}
+			startLine = extractStartLine(outputText)
 		}
 		diffWidth := wrapWidth - len(indent)
+		// Calculate gutter width for line numbers
+		gutterWidth := 0
+		if startLine > 0 {
+			oldLines := strings.Split(oldStr, "\n")
+			newLines := strings.Split(newStr, "\n")
+			maxLineNum := startLine + len(oldLines) - 1
+			endNew := startLine + len(newLines) - 1
+			if endNew > maxLineNum {
+				maxLineNum = endNew
+			}
+			gutterWidth = len(fmt.Sprintf("%d", maxLineNum)) + 1 // +1 for separator
+			diffWidth -= gutterWidth
+		}
+		gutterStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#666666"))
 		if oldStr != "" || newStr != "" {
-			for _, line := range strings.Split(oldStr, "\n") {
+			for i, line := range strings.Split(oldStr, "\n") {
 				line = expandTabs(line, 4)
 				if len(line) > diffWidth-2 {
 					line = line[:diffWidth-5] + "..."
 				}
 				highlighted := highlightLineWithBackground("- "+line, filePath, m.themeName, m.styles.ToolDiffRemoveBg, diffWidth)
 				b.WriteString(indent)
+				if startLine > 0 {
+					lineNum := fmt.Sprintf("%*d ", gutterWidth-1, startLine+i)
+					b.WriteString(gutterStyle.Render(lineNum))
+				}
 				b.WriteString(highlighted)
 				b.WriteString("\n")
 			}
-			for _, line := range strings.Split(newStr, "\n") {
+			for i, line := range strings.Split(newStr, "\n") {
 				line = expandTabs(line, 4)
 				if len(line) > diffWidth-2 {
 					line = line[:diffWidth-5] + "..."
 				}
 				highlighted := highlightLineWithBackground("+ "+line, filePath, m.themeName, m.styles.ToolDiffAddBg, diffWidth)
 				b.WriteString(indent)
+				if startLine > 0 {
+					lineNum := fmt.Sprintf("%*d ", gutterWidth-1, startLine+i)
+					b.WriteString(gutterStyle.Render(lineNum))
+				}
 				b.WriteString(highlighted)
 				b.WriteString("\n")
 			}
@@ -2533,25 +2554,52 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 		newStr := extractJSONField(tc.RawInput, "new_content")
 		// Old content comes from the tool output JSON
 		oldStr := extractJSONField(extractMCPText(tc.RawOutput), "old_content")
+		// Get start line from input args
+		rlStartLine := 0
+		if s := extractJSONNumber(tc.RawInput, "start_line"); s != "" {
+			rlStartLine, _ = strconv.Atoi(s)
+		}
 		diffWidth := wrapWidth - len(indent)
+		// Calculate gutter width for line numbers
+		rlGutterWidth := 0
+		if rlStartLine > 0 {
+			oldLines := strings.Split(oldStr, "\n")
+			newLines := strings.Split(newStr, "\n")
+			maxLineNum := rlStartLine + len(oldLines) - 1
+			endNew := rlStartLine + len(newLines) - 1
+			if endNew > maxLineNum {
+				maxLineNum = endNew
+			}
+			rlGutterWidth = len(fmt.Sprintf("%d", maxLineNum)) + 1
+			diffWidth -= rlGutterWidth
+		}
+		rlGutterStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#666666"))
 		if oldStr != "" || newStr != "" {
-			for _, line := range strings.Split(oldStr, "\n") {
+			for i, line := range strings.Split(oldStr, "\n") {
 				line = expandTabs(line, 4)
 				if len(line) > diffWidth-2 {
 					line = line[:diffWidth-5] + "..."
 				}
 				highlighted := highlightLineWithBackground("- "+line, filePath, m.themeName, m.styles.ToolDiffRemoveBg, diffWidth)
 				b.WriteString(indent)
+				if rlStartLine > 0 {
+					lineNum := fmt.Sprintf("%*d ", rlGutterWidth-1, rlStartLine+i)
+					b.WriteString(rlGutterStyle.Render(lineNum))
+				}
 				b.WriteString(highlighted)
 				b.WriteString("\n")
 			}
-			for _, line := range strings.Split(newStr, "\n") {
+			for i, line := range strings.Split(newStr, "\n") {
 				line = expandTabs(line, 4)
 				if len(line) > diffWidth-2 {
 					line = line[:diffWidth-5] + "..."
 				}
 				highlighted := highlightLineWithBackground("+ "+line, filePath, m.themeName, m.styles.ToolDiffAddBg, diffWidth)
 				b.WriteString(indent)
+				if rlStartLine > 0 {
+					lineNum := fmt.Sprintf("%*d ", rlGutterWidth-1, rlStartLine+i)
+					b.WriteString(rlGutterStyle.Render(lineNum))
+				}
 				b.WriteString(highlighted)
 				b.WriteString("\n")
 			}

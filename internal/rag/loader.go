@@ -190,19 +190,50 @@ func splitByLines(text string, maxChars int) []string {
 	return chunks
 }
 
-// LoadMarkdownDir loads all .md files from a directory into fragments.
-func LoadMarkdownDir(dir string) ([]Fragment, error) {
+// LoadTextFile reads a plain text file as a single fragment.
+// The filename (without extension) is used as the section name.
+func LoadTextFile(path string) ([]Fragment, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	content := strings.TrimSpace(string(data))
+	if content == "" {
+		return nil, nil
+	}
+	name := filepath.Base(path)
+	section := strings.TrimSuffix(name, filepath.Ext(name))
+	return []Fragment{{
+		ID:      fmt.Sprintf("%s-0", name),
+		Content: content,
+		Source:  path,
+		Section: section,
+	}}, nil
+}
+
+// LoadDocDir loads all supported files (.md, .txt) from a directory into fragments.
+func LoadDocDir(dir string) ([]Fragment, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
 	var all []Fragment
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".md") {
+		if entry.IsDir() {
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())
-		fragments, err := LoadMarkdownFile(path)
+		ext := strings.ToLower(filepath.Ext(entry.Name()))
+		var fragments []Fragment
+		var err error
+		switch ext {
+		case ".md":
+			fragments, err = LoadMarkdownFile(path)
+		case ".txt":
+			fragments, err = LoadTextFile(path)
+		default:
+			continue
+		}
 		if err != nil {
 			continue // skip unreadable files
 		}

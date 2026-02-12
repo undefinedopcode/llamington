@@ -1097,6 +1097,10 @@ func highlightLine(code, filename, themeName string) string {
 // through syntax highlighting segments. If padWidth > 0, the line is right-padded with spaces
 // so the background extends to the given visible width.
 func highlightLineWithBackground(code, filename, themeName, bgColor string, padWidth int) string {
+	// Expand tabs to spaces so visible width matches byte length for
+	// consistent truncation and right-margin padding.
+	code = expandTabs(code, 4)
+
 	lexer := lexers.Match(filename)
 	if lexer == nil {
 		lexer = lexers.Fallback
@@ -1231,6 +1235,26 @@ func injectBackgroundAfterResets(text, bgAnsi string) string {
 	}
 
 	return result.String()
+}
+
+// expandTabs replaces tab characters with spaces aligned to tabStop boundaries.
+func expandTabs(s string, tabStop int) string {
+	if !strings.Contains(s, "\t") {
+		return s
+	}
+	var b strings.Builder
+	col := 0
+	for _, r := range s {
+		if r == '\t' {
+			spaces := tabStop - (col % tabStop)
+			b.WriteString(strings.Repeat(" ", spaces))
+			col += spaces
+		} else {
+			b.WriteRune(r)
+			col++
+		}
+	}
+	return b.String()
 }
 
 // ansiVisibleLen returns the visible length of a string, ignoring ANSI escape sequences.
@@ -2381,6 +2405,7 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 		diffWidth := wrapWidth - len(indent)
 		if oldStr != "" || newStr != "" {
 			for _, line := range strings.Split(oldStr, "\n") {
+				line = expandTabs(line, 4)
 				if len(line) > diffWidth-2 {
 					line = line[:diffWidth-5] + "..."
 				}
@@ -2390,6 +2415,7 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 				b.WriteString("\n")
 			}
 			for _, line := range strings.Split(newStr, "\n") {
+				line = expandTabs(line, 4)
 				if len(line) > diffWidth-2 {
 					line = line[:diffWidth-5] + "..."
 				}
@@ -2491,6 +2517,7 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 		diffWidth := wrapWidth - len(indent)
 		if oldStr != "" || newStr != "" {
 			for _, line := range strings.Split(oldStr, "\n") {
+				line = expandTabs(line, 4)
 				if len(line) > diffWidth-2 {
 					line = line[:diffWidth-5] + "..."
 				}
@@ -2500,6 +2527,7 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 				b.WriteString("\n")
 			}
 			for _, line := range strings.Split(newStr, "\n") {
+				line = expandTabs(line, 4)
 				if len(line) > diffWidth-2 {
 					line = line[:diffWidth-5] + "..."
 				}

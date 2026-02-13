@@ -508,3 +508,70 @@ type TerminalReleaseRequest struct {
 type TerminalReleaseResponse struct {
 	// Empty on success
 }
+
+// --- Task ---
+
+// TaskStartRequest starts a background task.
+type TaskStartRequest struct {
+	SessionID string            `json:"sessionId"`
+	Command   string            `json:"command"`
+	Args      []string         `json:"args,omitempty"`
+	CWD       string            `json:"cwd,omitempty"`
+	Env       map[string]string `json:"env,omitempty"`
+	Name      string            `json:"name,omitempty"`
+}
+
+// TaskStartResponse returns the task ID.
+type TaskStartResponse struct {
+	TaskID string `json:"taskId"`
+}
+
+// TaskListResponse lists all tasks.
+type TaskListResponse struct {
+	Tasks []TaskInfo `json:"tasks"`
+}
+
+// TaskInfo describes a task.
+type TaskInfo struct {
+	TaskID    string `json:"taskId"`
+	Name      string `json:"name,omitempty"`
+	Command   string `json:"command"`
+	StartedAt int64  `json:"startedAt"`
+	Running   bool   `json:"running"`
+	ExitCode  *int   `json:"exitCode,omitempty"`
+}
+
+// TaskLogsRequest gets task logs.
+type TaskLogsRequest struct {
+	SessionID string `json:"sessionId"`
+	TaskID    string `json:"taskId"`
+}
+
+// TaskLogsResponse returns task output.
+type TaskLogsResponse struct {
+	Output   string `json:"output"`
+	Running  bool   `json:"running"`
+	ExitCode *int   `json:"exitCode,omitempty"`
+}
+
+// TaskStopRequest stops a task.
+type TaskStopRequest struct {
+	SessionID string `json:"sessionId"`
+	TaskID    string `json:"taskId"`
+}
+
+// TaskStopResponse confirms the stop.
+type TaskStopResponse struct {
+	// Empty on success
+}
+
+// TaskReleaseRequest releases task resources.
+type TaskReleaseRequest struct {
+	SessionID string `json:"sessionId"`
+	TaskID    string `json:"taskId"`
+}
+
+// TaskReleaseResponse confirms release.
+type TaskReleaseResponse struct {
+	// Empty on success
+}

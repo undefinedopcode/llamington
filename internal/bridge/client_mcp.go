@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
 	"github.com/undefinedopcode/ollama-acp/internal/transport"
@@ -117,6 +118,16 @@ func (s *ClientMCPServer) callTool(ctx context.Context, name string, args map[st
 		return s.handleTerminalKill(ctx, args)
 	case ToolTerminalRelease:
 		return s.handleTerminalRelease(ctx, args)
+	case ToolTaskStart:
+		return s.handleTaskStart(ctx, args)
+	case ToolTaskList:
+		return s.handleTaskList(ctx, args)
+	case ToolTaskStop:
+		return s.handleTaskStop(ctx, args)
+	case ToolTaskLogs:
+		return s.handleTaskLogs(ctx, args)
+	case ToolTaskRelease:
+		return s.handleTaskRelease(ctx, args)
 	default:
 		return nil, fmt.Errorf("unknown tool: %s", name)
 	}
@@ -124,11 +135,11 @@ func (s *ClientMCPServer) callTool(ctx context.Context, name string, args map[st
 
 func getToolKind(name string) acp.ToolKind {
 	switch name {
-	case ToolFSReadTextFile, ToolTerminalOutput, ToolTerminalWaitForExit:
+	case ToolFSReadTextFile, ToolTerminalOutput, ToolTerminalWaitForExit, ToolTaskList, ToolTaskLogs:
 		return acp.ToolKindRead
 	case ToolFSWriteTextFile:
 		return acp.ToolKindEdit
-	case ToolBash, ToolTerminalCreate, ToolTerminalKill, ToolTerminalRelease:
+	case ToolBash, ToolTerminalCreate, ToolTerminalKill, ToolTerminalRelease, ToolTaskStart, ToolTaskStop, ToolTaskRelease:
 		return acp.ToolKindExecute
 	default:
 		return acp.ToolKindOther
@@ -413,6 +424,166 @@ func (s *ClientMCPServer) handleTerminalRelease(ctx context.Context, args map[st
 	}
 
 	return textResult("Terminal released"), nil
+}
+
+func (s *ClientMCPServer) handleTaskStart(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+	command, _ := args["command"].(string)
+	if command == "" {
+		return errorResult("command is required"), nil
+	}
+
+	var cmdArgs []string
+	if argsArr, ok := args["args"].([]any); ok {
+		for _, a := range argsArr {
+			if s, ok := a.(string); ok {
+				cmdArgs = append(cmdArgs, s)
+			}
+		}
+	}
+
+	req := &acp.TaskStartRequest{
+		SessionID: s.sessionID,
+		Command:   command,
+		Args:      cmdArgs,
+	}
+	if cwd, ok := args["cwd"].(string); ok {
+		req.CWD = cwd
+	}
+	if name, ok := args["name"].(string); ok {
+		req.Name = name
+	}
+
+	resp, err := s.handler.Call(ctx, "task/start", req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Error != nil {
+		return errorResult(resp.Error.Message), nil
+	}
+
+	var result acp.TaskStartResponse
+	if err := resp.UnmarshalResult(&result); err != nil {
+		return nil, err
+	}
+
+	return textResult(fmt.Sprintf("Task started: %s", result.TaskID)), nil
+}
+
+func (s *ClientMCPServer) handleTaskList(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+	resp, err := s.handler.Call(ctx, "task/list", &acp.TaskListResponse{})
+	if err != nil {
+		return nil, err
+	}
+	if resp.Error != nil {
+		return errorResult(resp.Error.Message), nil
+	}
+
+	var result acp.TaskListResponse
+	if err := resp.UnmarshalResult(&result); err != nil {
+		return nil, err
+	}
+
+	if len(result.Tasks) == 0 {
+		return textResult("No running tasks"), nil
+	}
+
+	var sb strings.Builder
+	sb.WriteString("Tasks:\n")
+	for _, task := range result.Tasks {
+		status := "running"
+		if !task.Running {
+			if task.ExitCode != nil {
+				status = fmt.Sprintf("exited (%d)", *task.ExitCode)
+			} else {
+				status = "completed"
+			}
+		}
+		name := task.Name
+		if name == "" {
+			name = task.Command
+		}
+		sb.WriteString(fmt.Sprintf("  %s [%s]: %s\n", task.TaskID, status, name))
+	}
+
+	return textResult(sb.String()), nil
+}
+
+func (s *ClientMCPServer) handleTaskLogs(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+	taskID, _ := args["task_id"].(string)
+	if taskID == "" {
+		return errorResult("task_id is required"), nil
+	}
+
+	req := &acp.TaskLogsRequest{
+		SessionID: s.sessionID,
+		TaskID:    taskID,
+	}
+
+	resp, err := s.handler.Call(ctx, "task/logs", req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Error != nil {
+		return errorResult(resp.Error.Message), nil
+	}
+
+	var result acp.TaskLogsResponse
+	if err := resp.UnmarshalResult(&result); err != nil {
+		return nil, err
+	}
+
+	if result.Output == "" {
+		if result.Running {
+			return textResult("(no output yet)"), nil
+		}
+		return textResult("(no output)"), nil
+	}
+
+	return textResult(result.Output), nil
+}
+
+func (s *ClientMCPServer) handleTaskStop(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+	taskID, _ := args["task_id"].(string)
+	if taskID == "" {
+		return errorResult("task_id is required"), nil
+	}
+
+	req := &acp.TaskStopRequest{
+		SessionID: s.sessionID,
+		TaskID:    taskID,
+	}
+
+	resp, err := s.handler.Call(ctx, "task/stop", req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Error != nil {
+		return errorResult(resp.Error.Message), nil
+	}
+
+	return textResult(fmt.Sprintf("Task %s stopped", taskID)), nil
+}
+
+func (s *ClientMCPServer) handleTaskRelease(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+	taskID, _ := args["task_id"].(string)
+	if taskID == "" {
+		return errorResult("task_id is required"), nil
+	}
+
+	req := &acp.TaskReleaseRequest{
+		SessionID: s.sessionID,
+		TaskID:    taskID,
+	}
+
+	resp, err := s.handler.Call(ctx, "task/release", req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Error != nil {
+		return errorResult(resp.Error.Message), nil
+	}
+
+	return textResult(fmt.Sprintf("Task %s released", taskID)), nil
 }
 
 // --- Helper Functions ---

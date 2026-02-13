@@ -980,9 +980,9 @@ func GetToolKindFromName(name string) acp.ToolKind {
 	if name == "task_start" || name == "task_stop" || name == "task_release" {
 		return acp.ToolKindExecute
 	}
-	// Plan tools - internal state management
+	// Plan tools - internal state management, auto-allow
 	if name == "plan" || name == "plan_update" || name == "plan_status" {
-		return acp.ToolKindOther
+		return acp.ToolKindRead
 	}
 	// Todo tools - internal state, auto-allow
 	if strings.HasPrefix(name, "todo_") {

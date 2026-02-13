@@ -82,6 +82,8 @@ var toolDescriptions = map[string]string{
 	"task_list":    "List all running and completed background tasks.",
 	"task_stop":    "Stop a running background task by its task_id.",
 	"task_logs":    "Get the current output from a background task by its task_id.",
+	"task_read":    "Read only new output from a background task since the last read. More efficient than task_logs for polling.",
+	"task_input":   "Send input to a running background task's stdin. Use \\n for newline, \\x03 for Ctrl+C.",
 	"task_release": "Release resources for a completed background task.",
 }
 
@@ -106,6 +108,8 @@ var toolOrder = []string{
 	"task_list",
 	"task_stop",
 	"task_logs",
+	"task_read",
+	"task_input",
 	"task_release",
 }
 
@@ -304,6 +308,8 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 		tools = append(tools, b.createTaskListTool(sess.ID))
 		tools = append(tools, b.createTaskStopTool(sess.ID))
 		tools = append(tools, b.createTaskLogsTool(sess.ID))
+		tools = append(tools, b.createTaskReadTool(sess.ID))
+		tools = append(tools, b.createTaskInputTool(sess.ID))
 		tools = append(tools, b.createTaskReleaseTool(sess.ID))
 	}
 
@@ -900,6 +906,103 @@ func (b *Bridge) createTaskLogsTool(sessionID string) agent.Tool {
 	}
 }
 
+// createTaskReadTool creates the built-in task_read tool that delegates to the ACP client.
+func (b *Bridge) createTaskReadTool(sessionID string) agent.Tool {
+	return agent.Tool{
+		Name:        "task_read",
+		Description: "Read only new output from a background task since the last read. More efficient than task_logs for polling.",
+		Parameters: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"task_id": {
+					"type": "string",
+					"description": "ID of the task to read output from"
+				}
+			},
+			"required": ["task_id"]
+		}`),
+		Handler: func(ctx context.Context, args map[string]any) (string, error) {
+			taskID, _ := args["task_id"].(string)
+			if taskID == "" {
+				return "Error: task_id is required", nil
+			}
+
+			req := &acp.TaskReadRequest{
+				SessionID: sessionID,
+				TaskID:    taskID,
+			}
+
+			resp, err := b.handler.Call(ctx, acp.MethodTaskRead, req)
+			if err != nil {
+				return "", fmt.Errorf("task/read: %w", err)
+			}
+			if resp.Error != nil {
+				return "Error: " + resp.Error.Message, nil
+			}
+
+			var result acp.TaskReadResponse
+			if err := resp.UnmarshalResult(&result); err != nil {
+				return "", err
+			}
+
+			status := "running"
+			if !result.Running {
+				status = "stopped"
+				if result.ExitCode != nil {
+					status = fmt.Sprintf("exited (%d)", *result.ExitCode)
+				}
+			}
+
+			return fmt.Sprintf("[%s]\n%s", status, result.Output), nil
+		},
+	}
+}
+
+// createTaskInputTool creates the built-in task_input tool that delegates to the ACP client.
+func (b *Bridge) createTaskInputTool(sessionID string) agent.Tool {
+	return agent.Tool{
+		Name:        "task_input",
+		Description: "Send input to a running background task's stdin. Use \\n for newline, \\x03 for Ctrl+C.",
+		Parameters: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"task_id": {
+					"type": "string",
+					"description": "ID of the task to send input to"
+				},
+				"input": {
+					"type": "string",
+					"description": "The input to send (use \\n for newline, \\x03 for Ctrl+C)"
+				}
+			},
+			"required": ["task_id", "input"]
+		}`),
+		Handler: func(ctx context.Context, args map[string]any) (string, error) {
+			taskID, _ := args["task_id"].(string)
+			if taskID == "" {
+				return "Error: task_id is required", nil
+			}
+			input, _ := args["input"].(string)
+
+			req := &acp.TaskInputRequest{
+				SessionID: sessionID,
+				TaskID:    taskID,
+				Input:     input,
+			}
+
+			resp, err := b.handler.Call(ctx, acp.MethodTaskInput, req)
+			if err != nil {
+				return "", fmt.Errorf("task/input: %w", err)
+			}
+			if resp.Error != nil {
+				return "Error: " + resp.Error.Message, nil
+			}
+
+			return "Input sent.", nil
+		},
+	}
+}
+
 // createTaskReleaseTool creates the built-in task_release tool that delegates to the ACP client.
 func (b *Bridge) createTaskReleaseTool(sessionID string) agent.Tool {
 	return agent.Tool{
@@ -973,11 +1076,11 @@ func GetToolKindFromName(name string) acp.ToolKind {
 		return acp.ToolKindEdit
 	}
 	// Task management tools - read operations
-	if name == "task_list" || name == "task_logs" {
+	if name == "task_list" || name == "task_logs" || name == "task_read" {
 		return acp.ToolKindRead
 	}
 	// Task management tools - execute operations
-	if name == "task_start" || name == "task_stop" || name == "task_release" {
+	if name == "task_start" || name == "task_stop" || name == "task_release" || name == "task_input" {
 		return acp.ToolKindExecute
 	}
 	// Plan tools - internal state management, auto-allow

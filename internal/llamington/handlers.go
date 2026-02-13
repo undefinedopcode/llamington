@@ -27,11 +27,12 @@ type terminal struct {
 }
 
 type taskMeta struct {
-	TaskID    string
-	Name      string
-	Command   string
-	StartedAt int64
-	terminal  *terminal
+	TaskID       string
+	Name         string
+	Command      string
+	StartedAt    int64
+	terminal     *terminal
+	lastSnapshot string // Previous Snapshot() for delta reads
 }
 
 // NewHandlers creates a new handlers instance.
@@ -55,6 +56,8 @@ func (h *Handlers) RegisterHandlers(c *Client) {
 	c.Register("task/list", h.handleTaskList)
 	c.Register("task/stop", h.handleTaskStop)
 	c.Register("task/logs", h.handleTaskLogs)
+	c.Register("task/read", h.handleTaskRead)
+	c.Register("task/input", h.handleTaskInput)
 	c.Register("task/release", h.handleTaskRelease)
 }
 
@@ -407,6 +410,81 @@ func (h *Handlers) TaskLogs(taskID string) (string, bool, *int, error) {
 		return "", false, nil, fmt.Errorf("task not found: %s", taskID)
 	}
 	return task.terminal.vt.Snapshot(), task.terminal.vt.IsRunning(), task.terminal.vt.ExitCode(), nil
+}
+
+func (h *Handlers) handleTaskRead(ctx context.Context, params json.RawMessage) (any, error) {
+	var req acp.TaskReadRequest
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, err
+	}
+
+	h.tasksMu.Lock()
+	task, ok := h.tasks[req.TaskID]
+	if !ok {
+		h.tasksMu.Unlock()
+		return nil, fmt.Errorf("task not found: %s", req.TaskID)
+	}
+
+	current := task.terminal.vt.Snapshot()
+	previous := task.lastSnapshot
+	task.lastSnapshot = current
+	h.tasksMu.Unlock()
+
+	var delta string
+	if strings.HasPrefix(current, previous) {
+		delta = current[len(previous):]
+		delta = strings.TrimLeft(delta, "\n")
+	} else {
+		delta = current
+	}
+
+	running := task.terminal.vt.IsRunning()
+	if delta == "" {
+		status := "running"
+		if !running {
+			status = "stopped"
+		}
+		delta = fmt.Sprintf("(no new output) [%s]", status)
+	}
+
+	return &acp.TaskReadResponse{
+		Output:   delta,
+		Running:  running,
+		ExitCode: task.terminal.vt.ExitCode(),
+	}, nil
+}
+
+func (h *Handlers) handleTaskInput(ctx context.Context, params json.RawMessage) (any, error) {
+	var req acp.TaskInputRequest
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, err
+	}
+
+	h.tasksMu.RLock()
+	task, ok := h.tasks[req.TaskID]
+	h.tasksMu.RUnlock()
+
+	if !ok {
+		return nil, fmt.Errorf("task not found: %s", req.TaskID)
+	}
+
+	if err := task.terminal.vt.Write([]byte(req.Input)); err != nil {
+		return nil, fmt.Errorf("write to task stdin: %w", err)
+	}
+
+	return &acp.TaskInputResponse{}, nil
+}
+
+// TaskInput sends input to a running task's PTY stdin.
+func (h *Handlers) TaskInput(taskID, input string) error {
+	h.tasksMu.RLock()
+	task, ok := h.tasks[taskID]
+	h.tasksMu.RUnlock()
+
+	if !ok {
+		return fmt.Errorf("task not found: %s", taskID)
+	}
+	return task.terminal.vt.Write([]byte(input))
 }
 
 func (h *Handlers) handleTaskRelease(ctx context.Context, params json.RawMessage) (any, error) {

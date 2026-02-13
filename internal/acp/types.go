@@ -554,6 +554,29 @@ type TaskLogsResponse struct {
 	ExitCode *int   `json:"exitCode,omitempty"`
 }
 
+// TaskReadRequest reads new output from a task since the last read.
+type TaskReadRequest struct {
+	SessionID string `json:"sessionId"`
+	TaskID    string `json:"taskId"`
+}
+
+// TaskReadResponse returns new output from a task.
+type TaskReadResponse struct {
+	Output   string `json:"output"`
+	Running  bool   `json:"running"`
+	ExitCode *int   `json:"exitCode,omitempty"`
+}
+
+// TaskInputRequest sends input to a running task's stdin.
+type TaskInputRequest struct {
+	SessionID string `json:"sessionId"`
+	TaskID    string `json:"taskId"`
+	Input     string `json:"input"`
+}
+
+// TaskInputResponse confirms the input was sent.
+type TaskInputResponse struct{}
+
 // TaskStopRequest stops a task.
 type TaskStopRequest struct {
 	SessionID string `json:"sessionId"`

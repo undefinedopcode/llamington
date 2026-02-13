@@ -126,6 +126,10 @@ func (s *ClientMCPServer) callTool(ctx context.Context, name string, args map[st
 		return s.handleTaskStop(ctx, args)
 	case ToolTaskLogs:
 		return s.handleTaskLogs(ctx, args)
+	case ToolTaskRead:
+		return s.handleTaskRead(ctx, args)
+	case ToolTaskInput:
+		return s.handleTaskInput(ctx, args)
 	case ToolTaskRelease:
 		return s.handleTaskRelease(ctx, args)
 	default:
@@ -135,11 +139,11 @@ func (s *ClientMCPServer) callTool(ctx context.Context, name string, args map[st
 
 func getToolKind(name string) acp.ToolKind {
 	switch name {
-	case ToolFSReadTextFile, ToolTerminalOutput, ToolTerminalWaitForExit, ToolTaskList, ToolTaskLogs:
+	case ToolFSReadTextFile, ToolTerminalOutput, ToolTerminalWaitForExit, ToolTaskList, ToolTaskLogs, ToolTaskRead:
 		return acp.ToolKindRead
 	case ToolFSWriteTextFile:
 		return acp.ToolKindEdit
-	case ToolBash, ToolTerminalCreate, ToolTerminalKill, ToolTerminalRelease, ToolTaskStart, ToolTaskStop, ToolTaskRelease:
+	case ToolBash, ToolTerminalCreate, ToolTerminalKill, ToolTerminalRelease, ToolTaskStart, ToolTaskStop, ToolTaskRelease, ToolTaskInput:
 		return acp.ToolKindExecute
 	default:
 		return acp.ToolKindOther
@@ -540,6 +544,57 @@ func (s *ClientMCPServer) handleTaskLogs(ctx context.Context, args map[string]an
 	}
 
 	return textResult(result.Output), nil
+}
+
+func (s *ClientMCPServer) handleTaskRead(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+	taskID, _ := args["task_id"].(string)
+	if taskID == "" {
+		return errorResult("task_id is required"), nil
+	}
+
+	req := &acp.TaskReadRequest{
+		SessionID: s.sessionID,
+		TaskID:    taskID,
+	}
+
+	resp, err := s.handler.Call(ctx, "task/read", req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Error != nil {
+		return errorResult(resp.Error.Message), nil
+	}
+
+	var result acp.TaskReadResponse
+	if err := resp.UnmarshalResult(&result); err != nil {
+		return nil, err
+	}
+
+	return textResult(result.Output), nil
+}
+
+func (s *ClientMCPServer) handleTaskInput(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+	taskID, _ := args["task_id"].(string)
+	if taskID == "" {
+		return errorResult("task_id is required"), nil
+	}
+	input, _ := args["input"].(string)
+
+	req := &acp.TaskInputRequest{
+		SessionID: s.sessionID,
+		TaskID:    taskID,
+		Input:     input,
+	}
+
+	resp, err := s.handler.Call(ctx, "task/input", req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Error != nil {
+		return errorResult(resp.Error.Message), nil
+	}
+
+	return textResult("Input sent"), nil
 }
 
 func (s *ClientMCPServer) handleTaskStop(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error) {

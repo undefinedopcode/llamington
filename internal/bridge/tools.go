@@ -19,6 +19,8 @@ const (
 	ToolTaskList            = "task_list"
 	ToolTaskStop            = "task_stop"
 	ToolTaskLogs            = "task_logs"
+	ToolTaskRead            = "task_read"
+	ToolTaskInput           = "task_input"
 	ToolTaskRelease         = "task_release"
 )
 
@@ -296,6 +298,44 @@ func taskStopTool() mcp.Tool {
 				},
 			},
 			Required: []string{"task_id"},
+		},
+	}
+}
+
+func taskReadTool() mcp.Tool {
+	return mcp.Tool{
+		Name:        ToolTaskRead,
+		Description: "Read new output from a background task since the last read",
+		InputSchema: mcp.ToolInputSchema{
+			Type: "object",
+			Properties: map[string]any{
+				"task_id": map[string]any{
+					"type":        "string",
+					"description": "ID of the task to read output from",
+				},
+			},
+			Required: []string{"task_id"},
+		},
+	}
+}
+
+func taskInputTool() mcp.Tool {
+	return mcp.Tool{
+		Name:        ToolTaskInput,
+		Description: "Send input to a running background task's stdin",
+		InputSchema: mcp.ToolInputSchema{
+			Type: "object",
+			Properties: map[string]any{
+				"task_id": map[string]any{
+					"type":        "string",
+					"description": "ID of the task to send input to",
+				},
+				"input": map[string]any{
+					"type":        "string",
+					"description": "The input to send (use \\n for newline, \\x03 for Ctrl+C)",
+				},
+			},
+			Required: []string{"task_id", "input"},
 		},
 	}
 }

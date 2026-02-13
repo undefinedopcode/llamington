@@ -30,5 +30,7 @@ const (
 	MethodTaskList                = "task/list"
 	MethodTaskStop                = "task/stop"
 	MethodTaskLogs                = "task/logs"
+	MethodTaskRead                = "task/read"
+	MethodTaskInput               = "task/input"
 	MethodTaskRelease             = "task/release"
 )

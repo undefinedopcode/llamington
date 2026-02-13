@@ -26,4 +26,9 @@ const (
 	MethodTerminalWaitForExit     = "terminal/wait_for_exit"
 	MethodTerminalKill            = "terminal/kill"
 	MethodTerminalRelease         = "terminal/release"
+	MethodTaskStart               = "task/start"
+	MethodTaskList                = "task/list"
+	MethodTaskStop                = "task/stop"
+	MethodTaskLogs                = "task/logs"
+	MethodTaskRelease             = "task/release"
 )

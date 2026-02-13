@@ -78,6 +78,11 @@ var toolDescriptions = map[string]string{
 	"plan":          "Create a step-by-step plan for multi-step tasks. Break complex work into concrete, actionable steps.",
 	"plan_update":   "Update the status of a plan step as you work through it.",
 	"plan_status":   "Check current plan progress and remaining steps.",
+	"task_start":    "Start a long-running background task that runs asynchronously. Returns a task_id for tracking.",
+	"task_list":    "List all running and completed background tasks.",
+	"task_stop":    "Stop a running background task by its task_id.",
+	"task_logs":    "Get the current output from a background task by its task_id.",
+	"task_release": "Release resources for a completed background task.",
 }
 
 // toolOrder defines the order tools appear in the system prompt.
@@ -97,6 +102,11 @@ var toolOrder = []string{
 	"plan",
 	"plan_update",
 	"plan_status",
+	"task_start",
+	"task_list",
+	"task_stop",
+	"task_logs",
+	"task_release",
 }
 
 // buildSystemPrompt creates the system prompt, filtering out hidden tools.
@@ -290,6 +300,11 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 	// Add vterm-based bash tool (delegates to client terminal handlers)
 	if sess.ClientCaps != nil && sess.ClientCaps.Terminal {
 		tools = append(tools, b.createBashTool(sess.ID))
+		tools = append(tools, b.createTaskStartTool(sess.ID))
+		tools = append(tools, b.createTaskListTool(sess.ID))
+		tools = append(tools, b.createTaskStopTool(sess.ID))
+		tools = append(tools, b.createTaskLogsTool(sess.ID))
+		tools = append(tools, b.createTaskReleaseTool(sess.ID))
 	}
 
 	// Add planning tools
@@ -672,6 +687,257 @@ func (b *Bridge) createBashTool(sessionID string) agent.Tool {
 	}
 }
 
+// createTaskStartTool creates the built-in task_start tool that delegates to the ACP client.
+func (b *Bridge) createTaskStartTool(sessionID string) agent.Tool {
+	return agent.Tool{
+		Name:        "task_start",
+		Description: "Start a long-running background task that runs asynchronously. Returns a task_id for tracking.",
+		Parameters: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"command": {
+					"type": "string",
+					"description": "The shell command to execute"
+				},
+				"args": {
+					"type": "array",
+					"items": {"type": "string"},
+					"description": "Arguments to pass to the command (optional)"
+				},
+				"cwd": {
+					"type": "string",
+					"description": "Working directory for the command (optional)"
+				},
+				"name": {
+					"type": "string",
+					"description": "Optional friendly name for the task"
+				}
+			},
+			"required": ["command"]
+		}`),
+		Handler: func(ctx context.Context, args map[string]any) (string, error) {
+			command, _ := args["command"].(string)
+			if command == "" {
+				return "Error: command is required", nil
+			}
+
+			req := &acp.TaskStartRequest{
+				SessionID: sessionID,
+				Command:   command,
+			}
+			if argsArr, ok := args["args"].([]any); ok {
+				for _, a := range argsArr {
+					if s, ok := a.(string); ok {
+						req.Args = append(req.Args, s)
+					}
+				}
+			}
+			if cwd, ok := args["cwd"].(string); ok && cwd != "" {
+				req.CWD = cwd
+			}
+			if name, ok := args["name"].(string); ok && name != "" {
+				req.Name = name
+			}
+
+			resp, err := b.handler.Call(ctx, acp.MethodTaskStart, req)
+			if err != nil {
+				return "", fmt.Errorf("task/start: %w", err)
+			}
+			if resp.Error != nil {
+				return "Error: " + resp.Error.Message, nil
+			}
+
+			var result acp.TaskStartResponse
+			if err := resp.UnmarshalResult(&result); err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("Task started: %s", result.TaskID), nil
+		},
+	}
+}
+
+// createTaskListTool creates the built-in task_list tool that delegates to the ACP client.
+func (b *Bridge) createTaskListTool(sessionID string) agent.Tool {
+	return agent.Tool{
+		Name:        "task_list",
+		Description: "List all running and completed background tasks.",
+		Parameters: json.RawMessage(`{
+			"type": "object",
+			"properties": {}
+		}`),
+		Handler: func(ctx context.Context, args map[string]any) (string, error) {
+			req := struct {
+				SessionID string `json:"sessionId"`
+			}{SessionID: sessionID}
+
+			resp, err := b.handler.Call(ctx, acp.MethodTaskList, req)
+			if err != nil {
+				return "", fmt.Errorf("task/list: %w", err)
+			}
+			if resp.Error != nil {
+				return "Error: " + resp.Error.Message, nil
+			}
+
+			var result acp.TaskListResponse
+			if err := resp.UnmarshalResult(&result); err != nil {
+				return "", err
+			}
+
+			if len(result.Tasks) == 0 {
+				return "No tasks.", nil
+			}
+
+			var sb strings.Builder
+			for _, t := range result.Tasks {
+				status := "running"
+				if !t.Running {
+					status = "stopped"
+					if t.ExitCode != nil {
+						status = fmt.Sprintf("exited (%d)", *t.ExitCode)
+					}
+				}
+				name := t.Name
+				if name == "" {
+					name = t.Command
+				}
+				sb.WriteString(fmt.Sprintf("- %s: %s [%s]\n", t.TaskID, name, status))
+			}
+			return strings.TrimSuffix(sb.String(), "\n"), nil
+		},
+	}
+}
+
+// createTaskStopTool creates the built-in task_stop tool that delegates to the ACP client.
+func (b *Bridge) createTaskStopTool(sessionID string) agent.Tool {
+	return agent.Tool{
+		Name:        "task_stop",
+		Description: "Stop a running background task by its task_id.",
+		Parameters: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"task_id": {
+					"type": "string",
+					"description": "ID of the task to stop"
+				}
+			},
+			"required": ["task_id"]
+		}`),
+		Handler: func(ctx context.Context, args map[string]any) (string, error) {
+			taskID, _ := args["task_id"].(string)
+			if taskID == "" {
+				return "Error: task_id is required", nil
+			}
+
+			req := &acp.TaskStopRequest{
+				SessionID: sessionID,
+				TaskID:    taskID,
+			}
+
+			resp, err := b.handler.Call(ctx, acp.MethodTaskStop, req)
+			if err != nil {
+				return "", fmt.Errorf("task/stop: %w", err)
+			}
+			if resp.Error != nil {
+				return "Error: " + resp.Error.Message, nil
+			}
+			return fmt.Sprintf("Task %s stopped.", taskID), nil
+		},
+	}
+}
+
+// createTaskLogsTool creates the built-in task_logs tool that delegates to the ACP client.
+func (b *Bridge) createTaskLogsTool(sessionID string) agent.Tool {
+	return agent.Tool{
+		Name:        "task_logs",
+		Description: "Get the current output from a background task by its task_id.",
+		Parameters: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"task_id": {
+					"type": "string",
+					"description": "ID of the task to get output from"
+				}
+			},
+			"required": ["task_id"]
+		}`),
+		Handler: func(ctx context.Context, args map[string]any) (string, error) {
+			taskID, _ := args["task_id"].(string)
+			if taskID == "" {
+				return "Error: task_id is required", nil
+			}
+
+			req := &acp.TaskLogsRequest{
+				SessionID: sessionID,
+				TaskID:    taskID,
+			}
+
+			resp, err := b.handler.Call(ctx, acp.MethodTaskLogs, req)
+			if err != nil {
+				return "", fmt.Errorf("task/logs: %w", err)
+			}
+			if resp.Error != nil {
+				return "Error: " + resp.Error.Message, nil
+			}
+
+			var result acp.TaskLogsResponse
+			if err := resp.UnmarshalResult(&result); err != nil {
+				return "", err
+			}
+
+			status := "running"
+			if !result.Running {
+				status = "stopped"
+				if result.ExitCode != nil {
+					status = fmt.Sprintf("exited (%d)", *result.ExitCode)
+				}
+			}
+
+			if result.Output == "" {
+				return fmt.Sprintf("[%s] (no output yet)", status), nil
+			}
+			return fmt.Sprintf("[%s]\n%s", status, result.Output), nil
+		},
+	}
+}
+
+// createTaskReleaseTool creates the built-in task_release tool that delegates to the ACP client.
+func (b *Bridge) createTaskReleaseTool(sessionID string) agent.Tool {
+	return agent.Tool{
+		Name:        "task_release",
+		Description: "Release resources for a completed background task.",
+		Parameters: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"task_id": {
+					"type": "string",
+					"description": "ID of the task to release"
+				}
+			},
+			"required": ["task_id"]
+		}`),
+		Handler: func(ctx context.Context, args map[string]any) (string, error) {
+			taskID, _ := args["task_id"].(string)
+			if taskID == "" {
+				return "Error: task_id is required", nil
+			}
+
+			req := &acp.TaskReleaseRequest{
+				SessionID: sessionID,
+				TaskID:    taskID,
+			}
+
+			resp, err := b.handler.Call(ctx, acp.MethodTaskRelease, req)
+			if err != nil {
+				return "", fmt.Errorf("task/release: %w", err)
+			}
+			if resp.Error != nil {
+				return "Error: " + resp.Error.Message, nil
+			}
+			return fmt.Sprintf("Task %s released.", taskID), nil
+		},
+	}
+}
+
 // GetToolKindFromName determines the tool kind based on tool name patterns.
 func GetToolKindFromName(name string) acp.ToolKind {
 	// Built-in recall tool (RAG lookup)
@@ -705,6 +971,14 @@ func GetToolKindFromName(name string) acp.ToolKind {
 	}
 	if name == "write" {
 		return acp.ToolKindEdit
+	}
+	// Task management tools - read operations
+	if name == "task_list" || name == "task_logs" {
+		return acp.ToolKindRead
+	}
+	// Task management tools - execute operations
+	if name == "task_start" || name == "task_stop" || name == "task_release" {
+		return acp.ToolKindExecute
 	}
 	// Plan tools - internal state management
 	if name == "plan" || name == "plan_update" || name == "plan_status" {

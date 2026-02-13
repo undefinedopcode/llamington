@@ -55,6 +55,7 @@ func main() {
 	// Web tools
 	s.AddTool(webFetchTool(), handleWebFetch)
 	s.AddTool(webSearchTool(), handleWebSearch)
+	// Todo tools disabled
 	// Todo tools disabled - reasoning models have their own planning
 	// s.AddTool(todoStartTool(), handleTodoStart)
 	// s.AddTool(todoDoneTool(), handleTodoDone)
@@ -1619,7 +1620,6 @@ func handleWebSearch(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToo
 
 	return textResult(markdown), nil
 }
-
 // --- Todo Tools (simplified for small models) ---
 // --- Todo Tools (simplified for small models) ---
 

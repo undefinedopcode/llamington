@@ -15,6 +15,11 @@ const (
 	ToolTerminalKill        = "terminal_kill"
 	ToolTerminalRelease     = "terminal_release"
 	ToolBash                = "bash"
+	ToolTaskStart           = "task_start"
+	ToolTaskList            = "task_list"
+	ToolTaskStop            = "task_stop"
+	ToolTaskLogs            = "task_logs"
+	ToolTaskRelease         = "task_release"
 )
 
 // BuildTools returns MCP tool definitions based on client capabilities.
@@ -216,6 +221,98 @@ func terminalReleaseTool() mcp.Tool {
 				},
 			},
 			Required: []string{"terminal_id"},
+		},
+	}
+}
+
+func taskStartTool() mcp.Tool {
+	return mcp.Tool{
+		Name:        ToolTaskStart,
+		Description: "Start a long-running background task",
+		InputSchema: mcp.ToolInputSchema{
+			Type: "object",
+			Properties: map[string]any{
+				"command": map[string]any{
+					"type":        "string",
+					"description": "The shell command to execute",
+				},
+				"args": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "string"},
+					"description": "Arguments to pass to the command (optional)",
+				},
+				"cwd": map[string]any{
+					"type":        "string",
+					"description": "Working directory for the command (optional)",
+				},
+				"name": map[string]any{
+					"type":        "string",
+					"description": "Optional friendly name for the task",
+				},
+			},
+			Required: []string{"command"},
+		},
+	}
+}
+
+func taskListTool() mcp.Tool {
+	return mcp.Tool{
+		Name:        ToolTaskList,
+		Description: "List all running and completed background tasks",
+		InputSchema: mcp.ToolInputSchema{
+			Type:       "object",
+			Properties: map[string]any{},
+		},
+	}
+}
+
+func taskLogsTool() mcp.Tool {
+	return mcp.Tool{
+		Name:        ToolTaskLogs,
+		Description: "Get the current output from a background task",
+		InputSchema: mcp.ToolInputSchema{
+			Type: "object",
+			Properties: map[string]any{
+				"task_id": map[string]any{
+					"type":        "string",
+					"description": "ID of the task to get output from",
+				},
+			},
+			Required: []string{"task_id"},
+		},
+	}
+}
+
+func taskStopTool() mcp.Tool {
+	return mcp.Tool{
+		Name:        ToolTaskStop,
+		Description: "Stop a running background task",
+		InputSchema: mcp.ToolInputSchema{
+			Type: "object",
+			Properties: map[string]any{
+				"task_id": map[string]any{
+					"type":        "string",
+					"description": "ID of the task to stop",
+				},
+			},
+			Required: []string{"task_id"},
+		},
+	}
+}
+
+func taskReleaseTool() mcp.Tool {
+	return mcp.Tool{
+		Name:        ToolTaskRelease,
+		Description: "Release resources for a completed background task",
+		InputSchema: mcp.ToolInputSchema{
+			Type: "object",
+			Properties: map[string]any{
+				"task_id": map[string]any{
+					"type":        "string",
+					"description": "ID of the task to release",
+				},
+			},
+			Required: []string{"task_id"},
 		},
 	}
 }

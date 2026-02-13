@@ -94,6 +94,14 @@ type SessionDialog struct {
 	Selected int           // Currently selected index
 }
 
+// TaskDialog state for the background tasks popup.
+type TaskDialog struct {
+	Tasks     []acp.TaskInfo
+	Selected  int
+	LogView   string // Non-empty when showing logs
+	LogTaskID string
+}
+
 // SessionItem represents a session in the resume picker.
 type SessionItem struct {
 	ID        string
@@ -145,6 +153,9 @@ type Model struct {
 
 	// Session resume dialog (nil if not showing)
 	sessionDialog *SessionDialog
+
+	// Task dialog (nil if not showing)
+	taskDialog *TaskDialog
 
 	// Path to ollama-acp binary for model switching
 	acpPath string
@@ -345,6 +356,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.sessionDialog != nil {
 			return m.updateSessionDialog(msg)
 		}
+		if m.taskDialog != nil {
+			return m.updateTaskDialog(msg)
+		}
 
 		switch msg.Type {
 		case tea.KeyCtrlC:
@@ -485,6 +499,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			acp.SlashCommand{
 				Name:        "resume",
 				Description: "Resume a previous session",
+			},
+			acp.SlashCommand{
+				Name:        "tasks",
+				Description: "Show background tasks",
 			},
 		)
 		// Sort commands alphabetically
@@ -867,6 +885,9 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 	case "/resume":
 		// Show session resume picker
 		return true, *m, m.showSessionDialog()
+
+	case "/tasks":
+		return true, *m, m.showTaskDialog()
 
 	case "/rag":
 		// Handle /rag dynamic locally, pass others to server
@@ -1548,6 +1569,185 @@ func (m Model) updateSessionDialog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, m.listenForMessages()
 }
 
+// showTaskDialog opens the task dialog or shows a message if no tasks exist.
+func (m *Model) showTaskDialog() tea.Cmd {
+	tasks := m.handlers.Tasks()
+	if len(tasks) == 0 {
+		m.messages = append(m.messages, ChatMessage{
+			Role:      "command",
+			Content:   "No background tasks.",
+			Timestamp: time.Now(),
+		})
+		m.viewport.SetContent(m.renderChat())
+		m.viewport.GotoBottom()
+		return m.listenForMessages()
+	}
+	// Sort by start time (oldest first)
+	sort.Slice(tasks, func(i, j int) bool {
+		return tasks[i].StartedAt < tasks[j].StartedAt
+	})
+	m.taskDialog = &TaskDialog{Tasks: tasks, Selected: 0}
+	return m.listenForMessages()
+}
+
+// refreshTaskDialog refreshes the task list from handlers. Closes the dialog if empty.
+func (m *Model) refreshTaskDialog() {
+	tasks := m.handlers.Tasks()
+	if len(tasks) == 0 {
+		m.taskDialog = nil
+		return
+	}
+	sort.Slice(tasks, func(i, j int) bool {
+		return tasks[i].StartedAt < tasks[j].StartedAt
+	})
+	m.taskDialog.Tasks = tasks
+	if m.taskDialog.Selected >= len(tasks) {
+		m.taskDialog.Selected = len(tasks) - 1
+	}
+}
+
+// updateTaskDialog handles input in the task dialog.
+func (m Model) updateTaskDialog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// If in log sub-view, Esc goes back to list
+	if m.taskDialog.LogView != "" {
+		if msg.Type == tea.KeyEsc {
+			m.taskDialog.LogView = ""
+			m.taskDialog.LogTaskID = ""
+		}
+		return m, m.listenForMessages()
+	}
+
+	switch msg.Type {
+	case tea.KeyUp:
+		if m.taskDialog.Selected > 0 {
+			m.taskDialog.Selected--
+		}
+	case tea.KeyDown:
+		if m.taskDialog.Selected < len(m.taskDialog.Tasks)-1 {
+			m.taskDialog.Selected++
+		}
+	case tea.KeyEnter:
+		if len(m.taskDialog.Tasks) > 0 {
+			t := m.taskDialog.Tasks[m.taskDialog.Selected]
+			output, _, _, err := m.handlers.TaskLogs(t.TaskID)
+			if err == nil {
+				m.taskDialog.LogView = output
+				m.taskDialog.LogTaskID = t.TaskID
+			}
+		}
+	case tea.KeyEsc:
+		m.taskDialog = nil
+	case tea.KeyRunes:
+		switch string(msg.Runes) {
+		case "l":
+			if len(m.taskDialog.Tasks) > 0 {
+				t := m.taskDialog.Tasks[m.taskDialog.Selected]
+				output, _, _, err := m.handlers.TaskLogs(t.TaskID)
+				if err == nil {
+					m.taskDialog.LogView = output
+					m.taskDialog.LogTaskID = t.TaskID
+				}
+			}
+		case "s":
+			if len(m.taskDialog.Tasks) > 0 {
+				t := m.taskDialog.Tasks[m.taskDialog.Selected]
+				_ = m.handlers.StopTask(t.TaskID)
+				m.refreshTaskDialog()
+			}
+		case "r":
+			if len(m.taskDialog.Tasks) > 0 {
+				t := m.taskDialog.Tasks[m.taskDialog.Selected]
+				m.handlers.ReleaseTask(t.TaskID)
+				m.refreshTaskDialog()
+			}
+		}
+	}
+	return m, m.listenForMessages()
+}
+
+// renderTaskDialog renders the task dialog popup.
+func (m Model) renderTaskDialog() string {
+	var b strings.Builder
+
+	// Log sub-view
+	if m.taskDialog.LogView != "" {
+		b.WriteString(m.styles.DialogTitle.Render(" Task Logs "))
+		b.WriteString("\n\n")
+
+		lines := strings.Split(m.taskDialog.LogView, "\n")
+		maxLines := 15
+		start := 0
+		if len(lines) > maxLines {
+			start = len(lines) - maxLines
+		}
+		for _, line := range lines[start:] {
+			if len(line) > 70 {
+				line = line[:67] + "..."
+			}
+			b.WriteString("  " + line + "\n")
+		}
+		if len(lines) > maxLines {
+			b.WriteString(fmt.Sprintf("\n  ... showing last %d of %d lines", maxLines, len(lines)))
+		}
+
+		b.WriteString("\n\n[Esc] Back")
+		return m.styles.DialogBox.Render(b.String())
+	}
+
+	// Task list view
+	b.WriteString(m.styles.DialogTitle.Render(" Background Tasks "))
+	b.WriteString("\n\n")
+
+	maxItems := 10
+	if len(m.taskDialog.Tasks) < maxItems {
+		maxItems = len(m.taskDialog.Tasks)
+	}
+
+	for i := 0; i < maxItems; i++ {
+		t := m.taskDialog.Tasks[i]
+
+		// Status icon
+		icon := "●" // running
+		if !t.Running {
+			if t.ExitCode != nil && *t.ExitCode == 0 {
+				icon = "✓"
+			} else {
+				icon = "✗"
+			}
+		}
+
+		// Name or command
+		name := t.Name
+		if name == "" {
+			name = t.Command
+		}
+
+		// Elapsed time
+		elapsed := time.Since(time.UnixMilli(t.StartedAt)).Truncate(time.Second)
+		line := fmt.Sprintf("%s %s  %s", icon, name, elapsed)
+
+		// Truncate
+		if len(line) > 60 {
+			line = line[:57] + "..."
+		}
+
+		if i == m.taskDialog.Selected {
+			b.WriteString(m.styles.SelectedOpt.Render("> " + line))
+		} else {
+			b.WriteString("  " + line)
+		}
+		b.WriteString("\n")
+	}
+
+	if len(m.taskDialog.Tasks) > maxItems {
+		b.WriteString(fmt.Sprintf("\n  ... and %d more", len(m.taskDialog.Tasks)-maxItems))
+	}
+
+	b.WriteString("\n\n[↑/↓] Select  [Enter/l] Logs  [s] Stop  [r] Release  [Esc] Close")
+
+	return m.styles.DialogBox.Render(b.String())
+}
+
 // SessionLoadedMsg is sent when a session transcript is loaded.
 type SessionLoadedMsg struct {
 	Messages []transcript.ConversationMessage
@@ -1788,6 +1988,12 @@ func (m Model) View() string {
 	// Session resume dialog overlay
 	if m.sessionDialog != nil {
 		dialog := m.renderSessionDialog()
+		return m.overlayDialog(b.String(), dialog)
+	}
+
+	// Task dialog overlay
+	if m.taskDialog != nil {
+		dialog := m.renderTaskDialog()
 		return m.overlayDialog(b.String(), dialog)
 	}
 
@@ -2116,6 +2322,8 @@ func shortenToolName(title string) string {
 		return "WebFetch"
 	case strings.Contains(name, "web_search"):
 		return "WebSearch"
+	case strings.Contains(name, "task_"):
+		return "Task"
 	default:
 		// Try to extract last part after __ or /
 		if idx := strings.LastIndex(title, "__"); idx >= 0 {
@@ -2804,6 +3012,9 @@ func (m Model) renderStatus() string {
 		}
 		if m.turnCount > 0 {
 			rightParts = append(rightParts, fmt.Sprintf("~%d turns", m.turnCount))
+		}
+		if taskCount := m.handlers.TaskCount(); taskCount > 0 {
+			rightParts = append(rightParts, fmt.Sprintf("%d tasks", taskCount))
 		}
 	}
 

@@ -17,6 +17,8 @@ import (
 type Handlers struct {
 	terminals   map[string]*terminal
 	terminalsMu sync.RWMutex
+	tasks       map[string]*taskMeta
+	tasksMu     sync.RWMutex
 }
 
 type terminal struct {
@@ -24,10 +26,19 @@ type terminal struct {
 	vt *vterm.VTerm
 }
 
+type taskMeta struct {
+	TaskID    string
+	Name      string
+	Command   string
+	StartedAt int64
+	terminal  *terminal
+}
+
 // NewHandlers creates a new handlers instance.
 func NewHandlers() *Handlers {
 	return &Handlers{
 		terminals: make(map[string]*terminal),
+		tasks:     make(map[string]*taskMeta),
 	}
 }
 
@@ -40,6 +51,11 @@ func (h *Handlers) RegisterHandlers(c *Client) {
 	c.Register("terminal/wait_for_exit", h.handleTerminalWaitForExit)
 	c.Register("terminal/kill", h.handleTerminalKill)
 	c.Register("terminal/release", h.handleTerminalRelease)
+	c.Register("task/start", h.handleTaskStart)
+	c.Register("task/list", h.handleTaskList)
+	c.Register("task/stop", h.handleTaskStop)
+	c.Register("task/logs", h.handleTaskLogs)
+	c.Register("task/release", h.handleTaskRelease)
 }
 
 func (h *Handlers) handleReadTextFile(ctx context.Context, params json.RawMessage) (any, error) {
@@ -217,4 +233,199 @@ func (h *Handlers) handleTerminalRelease(ctx context.Context, params json.RawMes
 	h.terminalsMu.Unlock()
 
 	return &acp.TerminalReleaseResponse{}, nil
+}
+
+func (h *Handlers) handleTaskStart(ctx context.Context, params json.RawMessage) (any, error) {
+	var req acp.TaskStartRequest
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, err
+	}
+
+	id := fmt.Sprintf("task-%d", time.Now().UnixNano())
+
+	var opts []vterm.Option
+	if req.CWD != "" {
+		opts = append(opts, vterm.WithCWD(req.CWD))
+	}
+	if len(req.Env) > 0 {
+		opts = append(opts, vterm.WithEnv(req.Env))
+	}
+
+	vt, err := vterm.New(req.Command, req.Args, opts...)
+	if err != nil {
+		return nil, err
+	}
+
+	t := &terminal{
+		id: id,
+		vt: vt,
+	}
+
+	task := &taskMeta{
+		TaskID:    id,
+		Name:      req.Name,
+		Command:   req.Command,
+		StartedAt: time.Now().UnixMilli(),
+		terminal: t,
+	}
+
+	h.terminalsMu.Lock()
+	h.terminals[id] = t
+	h.terminalsMu.Unlock()
+
+	h.tasksMu.Lock()
+	h.tasks[id] = task
+	h.tasksMu.Unlock()
+
+	return &acp.TaskStartResponse{TaskID: id}, nil
+}
+
+func (h *Handlers) handleTaskList(ctx context.Context, params json.RawMessage) (any, error) {
+	h.tasksMu.RLock()
+	defer h.tasksMu.RUnlock()
+
+	tasks := make([]acp.TaskInfo, 0, len(h.tasks))
+	for _, task := range h.tasks {
+		tasks = append(tasks, acp.TaskInfo{
+			TaskID:    task.TaskID,
+			Name:      task.Name,
+			Command:   task.Command,
+			StartedAt: task.StartedAt,
+			Running:   task.terminal.vt.IsRunning(),
+			ExitCode:  task.terminal.vt.ExitCode(),
+		})
+	}
+
+	return &acp.TaskListResponse{Tasks: tasks}, nil
+}
+
+func (h *Handlers) handleTaskLogs(ctx context.Context, params json.RawMessage) (any, error) {
+	var req acp.TaskLogsRequest
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, err
+	}
+
+	h.tasksMu.RLock()
+	task, ok := h.tasks[req.TaskID]
+	h.tasksMu.RUnlock()
+
+	if !ok {
+		return nil, fmt.Errorf("task not found: %s", req.TaskID)
+	}
+
+	return &acp.TaskLogsResponse{
+		Output:   task.terminal.vt.Snapshot(),
+		Running:  task.terminal.vt.IsRunning(),
+		ExitCode: task.terminal.vt.ExitCode(),
+	}, nil
+}
+
+func (h *Handlers) handleTaskStop(ctx context.Context, params json.RawMessage) (any, error) {
+	var req acp.TaskStopRequest
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, err
+	}
+
+	h.tasksMu.RLock()
+	task, ok := h.tasks[req.TaskID]
+	h.tasksMu.RUnlock()
+
+	if !ok {
+		return nil, fmt.Errorf("task not found: %s", req.TaskID)
+	}
+
+	return &acp.TaskStopResponse{}, task.terminal.vt.Kill()
+}
+
+// Tasks returns a snapshot of all tasks.
+func (h *Handlers) Tasks() []acp.TaskInfo {
+	h.tasksMu.RLock()
+	defer h.tasksMu.RUnlock()
+
+	tasks := make([]acp.TaskInfo, 0, len(h.tasks))
+	for _, task := range h.tasks {
+		tasks = append(tasks, acp.TaskInfo{
+			TaskID:    task.TaskID,
+			Name:      task.Name,
+			Command:   task.Command,
+			StartedAt: task.StartedAt,
+			Running:   task.terminal.vt.IsRunning(),
+			ExitCode:  task.terminal.vt.ExitCode(),
+		})
+	}
+	return tasks
+}
+
+// TaskCount returns the number of currently running tasks.
+func (h *Handlers) TaskCount() int {
+	h.tasksMu.RLock()
+	defer h.tasksMu.RUnlock()
+
+	count := 0
+	for _, task := range h.tasks {
+		if task.terminal.vt.IsRunning() {
+			count++
+		}
+	}
+	return count
+}
+
+// StopTask stops a task by ID.
+func (h *Handlers) StopTask(taskID string) error {
+	h.tasksMu.RLock()
+	task, ok := h.tasks[taskID]
+	h.tasksMu.RUnlock()
+
+	if !ok {
+		return fmt.Errorf("task not found: %s", taskID)
+	}
+	return task.terminal.vt.Kill()
+}
+
+// ReleaseTask releases a task by ID.
+func (h *Handlers) ReleaseTask(taskID string) {
+	h.tasksMu.Lock()
+	task, ok := h.tasks[taskID]
+	if ok {
+		task.terminal.vt.Close()
+		delete(h.tasks, taskID)
+	}
+	h.tasksMu.Unlock()
+
+	h.terminalsMu.Lock()
+	delete(h.terminals, taskID)
+	h.terminalsMu.Unlock()
+}
+
+// TaskLogs returns the output for a task.
+func (h *Handlers) TaskLogs(taskID string) (string, bool, *int, error) {
+	h.tasksMu.RLock()
+	task, ok := h.tasks[taskID]
+	h.tasksMu.RUnlock()
+
+	if !ok {
+		return "", false, nil, fmt.Errorf("task not found: %s", taskID)
+	}
+	return task.terminal.vt.Snapshot(), task.terminal.vt.IsRunning(), task.terminal.vt.ExitCode(), nil
+}
+
+func (h *Handlers) handleTaskRelease(ctx context.Context, params json.RawMessage) (any, error) {
+	var req acp.TaskReleaseRequest
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, err
+	}
+
+	h.tasksMu.Lock()
+	task, ok := h.tasks[req.TaskID]
+	if ok {
+		task.terminal.vt.Close()
+		delete(h.tasks, req.TaskID)
+	}
+	h.tasksMu.Unlock()
+
+	h.terminalsMu.Lock()
+	delete(h.terminals, req.TaskID)
+	h.terminalsMu.Unlock()
+
+	return &acp.TaskReleaseResponse{}, nil
 }

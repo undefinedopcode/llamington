@@ -73,6 +73,8 @@ var toolDescriptions = map[string]string{
 	"symbols":       "Get symbol information for EXISTING file. Args: file_path. Use to get exact line ranges for replace_lines and insert.",
 	"edit":          "Replace text in EXISTING file. Args: file_path, old_string (must match file exactly), new_string",
 	"write":         "Create NEW file only. Args: file_path, content",
+	"web_search":    "Search the web via DuckDuckGo. Returns titles, URLs, and snippets. Use to find docs, APIs, or answers.",
+	"web_fetch":     "Fetch a URL and convert to markdown. Args: url (required), question (optional focus), offset, limit",
 	"plan":          "Create a step-by-step plan for multi-step tasks. Break complex work into concrete, actionable steps.",
 	"plan_update":   "Update the status of a plan step as you work through it.",
 	"plan_status":   "Check current plan progress and remaining steps.",
@@ -90,6 +92,8 @@ var toolOrder = []string{
 	"symbols",
 	"edit",
 	"write",
+	"web_search",
+	"web_fetch",
 	"plan",
 	"plan_update",
 	"plan_status",
@@ -135,6 +139,7 @@ Current directory: %s
 - View contents of file: read
 - Editing existing file: read first to see content, then use an editing tool (old_string must match file content exactly)
 - Create a new file: use write
+- Look up documentation, APIs, or external info: use web_search then web_fetch on relevant results.
 - Always verify correct tool parameters.
 
 ## Planning

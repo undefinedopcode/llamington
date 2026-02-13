@@ -717,6 +717,14 @@ func GetToolKindFromName(name string) acp.ToolKind {
 	if name == "kate__katecode_write" || name == "kate__katecode_edit" {
 		return acp.ToolKindEdit
 	}
+	// Web fetch tool - fetching external/network data
+	if name == "web_fetch" {
+		return acp.ToolKindFetch
+	}
+	// Web search tool - searching the web
+	if name == "web_search" {
+		return acp.ToolKindSearch
+	}
 	// Default to execute for unknown tools (requires permission)
 	return acp.ToolKindExecute
 }

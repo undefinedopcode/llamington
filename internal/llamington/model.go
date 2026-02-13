@@ -2112,6 +2112,10 @@ func shortenToolName(title string) string {
 		return "Recall"
 	case strings.HasPrefix(name, "plan"):
 		return "Plan"
+	case strings.Contains(name, "web_fetch"):
+		return "WebFetch"
+	case strings.Contains(name, "web_search"):
+		return "WebSearch"
 	default:
 		// Try to extract last part after __ or /
 		if idx := strings.LastIndex(title, "__"); idx >= 0 {
@@ -2234,6 +2238,17 @@ func getToolSummary(tc *ToolCallState) string {
 			return output[idx : idx+end]
 		}
 		return "Checking progress"
+	case strings.Contains(name, "web_fetch"):
+		if url := extractJSONField(input, "url"); url != "" {
+			return shortPath(url)
+		}
+	case strings.Contains(name, "web_search"):
+		if query := extractJSONField(input, "query"); query != "" {
+			if len(query) > 50 {
+				query = query[:47] + "..."
+			}
+			return query
+		}
 	}
 	return ""
 }
@@ -2638,6 +2653,100 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 				default:
 					b.WriteString(detailStyle.Render(trimmed))
 				}
+				b.WriteString("\n")
+			}
+		}
+
+	case strings.Contains(name, "web_search"):
+		// Format search results as a summary
+		if tc.RawOutput != "" {
+			content := extractMCPText(tc.RawOutput)
+			if content == "" {
+				content = tc.RawOutput
+			}
+			// Parse and display search results in a concise format
+			lines := strings.Split(content, "\n")
+			resultCount := 0
+			for _, line := range lines {
+				trimmed := strings.TrimSpace(line)
+				if trimmed == "" {
+					continue
+				}
+				// Count result lines (those starting with ### or containing URLs)
+				if strings.HasPrefix(trimmed, "###") || strings.Contains(trimmed, "- URL:") {
+					resultCount++
+				}
+			}
+			// Show a summary line
+			if resultCount > 0 {
+				b.WriteString(indent)
+				b.WriteString(m.styles.ToolSummary.Render(fmt.Sprintf("%d results", resultCount)))
+				b.WriteString("\n")
+			}
+			// Show first few result titles
+			titleCount := 0
+			for _, line := range lines {
+				if titleCount >= 5 {
+					break
+				}
+				trimmed := strings.TrimSpace(line)
+				if strings.HasPrefix(trimmed, "### ") {
+					title := strings.TrimPrefix(trimmed, "### ")
+					if len(title) > wrapWidth-len(indent)-3 {
+						title = title[:wrapWidth-len(indent)-6] + "..."
+					}
+					b.WriteString(indent)
+					b.WriteString(m.styles.ToolName.Render("▸ " + title))
+					b.WriteString("\n")
+					titleCount++
+				}
+			}
+			if titleCount > 0 && titleCount < resultCount {
+				b.WriteString(indent)
+				b.WriteString(detailStyle.Render(fmt.Sprintf("... and %d more", resultCount-titleCount)))
+				b.WriteString("\n")
+			}
+		}
+
+	case strings.Contains(name, "web_fetch"):
+		// Format web fetch as a summary
+		if tc.RawOutput != "" {
+			content := extractMCPText(tc.RawOutput)
+			if content == "" {
+				content = tc.RawOutput
+			}
+			lines := strings.Split(content, "\n")
+			// Count non-empty lines
+			lineCount := 0
+			for _, line := range lines {
+				if strings.TrimSpace(line) != "" {
+					lineCount++
+				}
+			}
+			b.WriteString(indent)
+			b.WriteString(m.styles.ToolSummary.Render(fmt.Sprintf("%d lines fetched", lineCount)))
+			b.WriteString("\n")
+			// Show first few lines of content
+			previewCount := 0
+			for _, line := range lines {
+				if previewCount >= 3 {
+					break
+				}
+				trimmed := strings.TrimSpace(line)
+				if trimmed == "" {
+					continue
+				}
+				if len(trimmed) > wrapWidth-len(indent)-3 {
+					trimmed = trimmed[:wrapWidth-len(indent)-6] + "..."
+				}
+				b.WriteString(indent)
+				b.WriteString(detailStyle.Render(trimmed))
+				b.WriteString("\n")
+				previewCount++
+			}
+			if lineCount > previewCount {
+				b.WriteString(indent)
+				b.WriteString(detailStyle.Render(fmt.Sprintf("... (%d more lines)", lineCount-previewCount)))
 				b.WriteString("\n")
 			}
 		}

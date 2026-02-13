@@ -18,6 +18,7 @@ import (
 	gitignore "github.com/sabhiram/go-gitignore"
 
 	"github.com/undefinedopcode/ollama-acp/internal/symbolextractor"
+	"github.com/undefinedopcode/ollama-acp/pkg/web"
 )
 
 // Todo represents a task in the todo list.
@@ -51,6 +52,9 @@ func main() {
 
 	// Aliases for models trained on other tool-using systems
 	s.AddTool(strReplaceEditorTool(), handleStrReplaceEditor)
+	// Web tools
+	s.AddTool(webFetchTool(), handleWebFetch)
+	s.AddTool(webSearchTool(), handleWebSearch)
 	// Todo tools disabled - reasoning models have their own planning
 	// s.AddTool(todoStartTool(), handleTodoStart)
 	// s.AddTool(todoDoneTool(), handleTodoDone)
@@ -1479,6 +1483,144 @@ func handleStrReplaceEditor(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	return handleEdit(ctx, req)
 }
 
+// --- Web Fetch Tool ---
+
+func webFetchTool() mcp.Tool {
+	return mcp.Tool{
+		Name:        "web_fetch",
+		Description: "Fetch and summarize a requested URL. Fetches the page content, converts to markdown, and creates a fresh model context to summarize the page based on optional question.",
+		InputSchema: mcp.ToolInputSchema{
+			Type: "object",
+			Properties: map[string]any{
+				"url": map[string]any{
+					"type":        "string",
+					"description": "URL of the page to fetch",
+				},
+				"question": map[string]any{
+					"type":        "string",
+					"description": "Optional guidance to the model for its focus on extraction, otherwise requests a concise summary of key points",
+				},
+				"offset": map[string]any{
+					"type":        "number",
+					"description": "Line offset to start from (1-based, default: 1)",
+				},
+				"limit": map[string]any{
+					"type":        "number",
+					"description": "Maximum number of lines to return (default: 2000)",
+				},
+			},
+			Required: []string{"url"},
+		},
+	}
+}
+
+func handleWebFetch(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args, ok := req.Params.Arguments.(map[string]any)
+	if !ok {
+		return errorResult("invalid arguments"), nil
+	}
+
+	// Extract required params
+	url, _ := args["url"].(string)
+	if url == "" {
+		return paramError("url", args,
+			[]string{"url"},
+			[]string{"question"},
+			`{"url": "https://example.com", "question": "What is the main topic?"}`), nil
+	}
+
+	// Extract optional offset/limit parameters
+	offset := 1
+	if o, ok := args["offset"].(float64); ok && o > 0 {
+		offset = int(o)
+	}
+
+	limit := 2000
+	if l, ok := args["limit"].(float64); ok && l > 0 {
+		limit = int(l)
+	}
+
+	// Fetch URL and convert to markdown using the web package (with caching)
+	result, err := web.FetchURL(url, web.FetchOptions{
+		Offset:   offset,
+		Limit:    limit,
+		UseCache: true,
+	})
+	if err != nil {
+		return errorResult(fmt.Sprintf("failed to fetch URL: %v", err)), nil
+	}
+
+	// Build response with metadata
+	var response strings.Builder
+	response.WriteString(result.Markdown)
+	
+	if result.Truncated {
+		response.WriteString(fmt.Sprintf("\n\n[Content truncated: showing lines %d-%d of %d total]", 
+			offset, offset+len(strings.Split(result.Markdown, "\n"))-1, result.TotalLines))
+	}
+
+	return textResult(response.String()), nil
+}
+
+// --- Web Search Tool ---
+
+func webSearchTool() mcp.Tool {
+	return mcp.Tool{
+		Name:        "web_search",
+		Description: "Search the web using DuckDuckGo. Returns search results with titles, URLs, and snippets in markdown format. Use this to find relevant web pages before fetching them with web_fetch.",
+		InputSchema: mcp.ToolInputSchema{
+			Type: "object",
+			Properties: map[string]any{
+				"query": map[string]any{
+					"type":        "string",
+					"description": "Search query string",
+				},
+				"offset": map[string]any{
+					"type":        "number",
+					"description": "Starting result offset (0-indexed, default: 0)",
+				},
+				"limit": map[string]any{
+					"type":        "number",
+					"description": "Maximum number of results to return (default: 10, max: 30)",
+				},
+			},
+			Required: []string{"query"},
+		},
+	}
+}
+
+func handleWebSearch(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args, ok := req.Params.Arguments.(map[string]any)
+	if !ok {
+		return errorResult("invalid arguments"), nil
+	}
+
+	// Extract required params
+	query, _ := args["query"].(string)
+	if query == "" {
+		return paramError("query", args,
+			[]string{"query"},
+			[]string{},
+			`{"query": "golang tutorial"}`), nil
+	}
+
+	// Extract optional offset/limit parameters
+	offset := web.ParseOffset(args["offset"], 0)
+	limit := web.ParseLimit(args["limit"], 10, 30)
+
+	// Perform search
+	results, err := web.Search(query, offset, limit)
+	if err != nil {
+		return errorResult(fmt.Sprintf("search failed: %v", err)), nil
+	}
+
+	// Convert to markdown
+	markdown := web.SearchToMarkdown(results)
+
+	return textResult(markdown), nil
+}
+
+// --- Todo Tools (simplified for small models) ---
 // --- Todo Tools (simplified for small models) ---
 
 func todoStartTool() mcp.Tool {

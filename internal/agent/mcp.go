@@ -124,8 +124,17 @@ func (m *MCPManager) convertTool(server *MCPServer, mcpTool mcp.Tool) Tool {
 		name = server.name + "__" + mcpTool.Name
 	}
 
-	// Convert InputSchema to JSON
+	// Ensure InputSchema is valid for Ollama (requires type=object and properties)
+	if mcpTool.InputSchema.Type == "" {
+		mcpTool.InputSchema.Type = "object"
+	}
+	if mcpTool.InputSchema.Properties == nil {
+		mcpTool.InputSchema.Properties = map[string]any{}
+	}
 	params, _ := json.Marshal(mcpTool.InputSchema)
+	if len(params) == 0 || string(params) == "null" {
+		params = []byte(`{"type":"object","properties":{}}`)
+	}
 
 	// Capture for closure
 	serverRef := server

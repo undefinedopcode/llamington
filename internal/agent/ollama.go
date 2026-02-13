@@ -263,12 +263,20 @@ func (p *OllamaProvider) buildRequest(req *ChatRequest, stream bool) *ollamaRequ
 	// Convert tools
 	for _, tool := range req.Tools {
 		slog.Debug("adding tool to request", "name", tool.Name)
+		// Ensure parameters is a valid object schema for Ollama
+		// Ollama requires both "type":"object" and "properties":{} at minimum
+		params := tool.Parameters
+		if len(params) == 0 || string(params) == "null" || string(params) == `{"type":""}` {
+			params = json.RawMessage(`{"type":"object","properties":{}}`)
+		} else if string(params) == `{"type":"object"}` {
+			params = json.RawMessage(`{"type":"object","properties":{}}`)
+		}
 		ollamaReq.Tools = append(ollamaReq.Tools, ollamaTool{
 			Type: "function",
 			Function: ollamaFunction{
 				Name:        tool.Name,
 				Description: tool.Description,
-				Parameters:  tool.Parameters,
+				Parameters:  params,
 			},
 		})
 	}

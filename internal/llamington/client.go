@@ -144,7 +144,16 @@ func (c *Client) Run(ctx context.Context) error {
 		if msg.IsResponse() {
 			c.handleResponse(msg.AsResponse())
 		} else if msg.IsRequest() {
-			go c.handleRequest(ctx, msg.AsRequest())
+			req := msg.AsRequest()
+			// Handle notifications synchronously to preserve ordering with
+			// responses. If dispatched in a goroutine, chunk notifications
+			// may not reach teaChan before the prompt response unblocks
+			// Prompt(), causing PromptDoneMsg to race ahead of final chunks.
+			if req.IsNotification() {
+				c.handleRequest(ctx, req)
+			} else {
+				go c.handleRequest(ctx, req)
+			}
 		}
 	}
 }

@@ -366,6 +366,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.pendingPrompt && m.sessionID != "" {
 				m.client.Cancel(context.Background(), m.sessionID)
 				m.pendingPrompt = false
+				// Flush any partial stream content before showing cancelled
+				if m.streamBuffer.Len() > 0 {
+					m.messages = append(m.messages, ChatMessage{
+						Role:      "assistant",
+						Content:   m.streamBuffer.String(),
+						Timestamp: time.Now(),
+					})
+					m.streamBuffer.Reset()
+				}
 				m.messages = append(m.messages, ChatMessage{
 					Role:      "system",
 					Content:   "Cancelled.",
@@ -585,7 +594,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.permDialog.ContentLines = m.preparePermissionContent()
 
 	case ErrorMsg:
+		m.pendingPrompt = false
 		m.lastError = msg.Err.Error()
+		// Flush any partial stream content before showing the error
+		if m.streamBuffer.Len() > 0 {
+			m.messages = append(m.messages, ChatMessage{
+				Role:      "assistant",
+				Content:   m.streamBuffer.String(),
+				Timestamp: time.Now(),
+			})
+			m.streamBuffer.Reset()
+		}
 		// Format a helpful error message
 		errContent := m.formatConnectionError(msg.Err)
 		m.messages = append(m.messages, ChatMessage{
@@ -817,12 +836,17 @@ func (m Model) sendPrompt() (tea.Model, tea.Cmd) {
 	m.viewport.SetContent(m.renderChat())
 	m.viewport.GotoBottom()
 
+	// Route PromptDoneMsg through teaChan so it's ordered after all chunk
+	// messages in the same FIFO queue. This prevents PromptDoneMsg from
+	// racing ahead of late-arriving SessionUpdateMsg chunks.
 	return m, func() tea.Msg {
 		stopReason, err := m.client.Prompt(context.Background(), m.sessionID, text)
 		if err != nil {
-			return ErrorMsg{Err: err}
+			m.teaChan <- ErrorMsg{Err: err}
+			return nil
 		}
-		return PromptDoneMsg{StopReason: stopReason}
+		m.teaChan <- PromptDoneMsg{StopReason: stopReason}
+		return nil
 	}
 }
 
@@ -1000,9 +1024,11 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 				return true, *m, func() tea.Msg {
 					stopReason, err := m.client.Prompt(context.Background(), m.sessionID, promptContent)
 					if err != nil {
-						return ErrorMsg{Err: err}
+						m.teaChan <- ErrorMsg{Err: err}
+						return nil
 					}
-					return PromptDoneMsg{StopReason: stopReason}
+					m.teaChan <- PromptDoneMsg{StopReason: stopReason}
+					return nil
 				}
 			}
 		}

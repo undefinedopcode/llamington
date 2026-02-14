@@ -39,6 +39,10 @@ type Client struct {
 	// Channel to send messages to bubbletea
 	teaChan chan tea.Msg
 
+	// Tracks in-flight notification goroutines so we can wait for them
+	// to finish sending to teaChan before handling responses.
+	notifyWG sync.WaitGroup
+
 	// Commands advertised by the agent
 	commands []acp.SlashCommand
 }
@@ -142,20 +146,30 @@ func (c *Client) Run(ctx context.Context) error {
 		}
 
 		if msg.IsResponse() {
+			// Wait for in-flight notification goroutines to finish sending
+			// to teaChan before unblocking the Prompt() caller. This ensures
+			// all chunks are queued before PromptDoneMsg can be generated.
+			c.notifyWG.Wait()
 			c.handleResponse(msg.AsResponse())
 		} else if msg.IsRequest() {
 			req := msg.AsRequest()
-			// Handle notifications synchronously to preserve ordering with
-			// responses. If dispatched in a goroutine, chunk notifications
-			// may not reach teaChan before the prompt response unblocks
-			// Prompt(), causing PromptDoneMsg to race ahead of final chunks.
 			if req.IsNotification() {
-				c.handleRequest(ctx, req)
+				c.notifyWG.Add(1)
+				go func() {
+					defer c.notifyWG.Done()
+					c.handleRequest(ctx, req)
+				}()
 			} else {
 				go c.handleRequest(ctx, req)
 			}
 		}
 	}
+}
+
+// WaitForNotifications blocks until all in-flight notification goroutines
+// have completed sending to teaChan.
+func (c *Client) WaitForNotifications() {
+	c.notifyWG.Wait()
 }
 
 // Call makes a synchronous request to ollama-acp.

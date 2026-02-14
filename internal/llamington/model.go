@@ -837,14 +837,17 @@ func (m Model) sendPrompt() (tea.Model, tea.Cmd) {
 	m.viewport.GotoBottom()
 
 	// Route PromptDoneMsg through teaChan so it's ordered after all chunk
-	// messages in the same FIFO queue. This prevents PromptDoneMsg from
-	// racing ahead of late-arriving SessionUpdateMsg chunks.
+	// messages in the same FIFO queue. WaitForNotifications ensures all
+	// in-flight notification goroutines have sent their chunks to teaChan
+	// before we enqueue PromptDoneMsg.
 	return m, func() tea.Msg {
 		stopReason, err := m.client.Prompt(context.Background(), m.sessionID, text)
 		if err != nil {
+			m.client.WaitForNotifications()
 			m.teaChan <- ErrorMsg{Err: err}
 			return nil
 		}
+		m.client.WaitForNotifications()
 		m.teaChan <- PromptDoneMsg{StopReason: stopReason}
 		return nil
 	}
@@ -1024,9 +1027,11 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 				return true, *m, func() tea.Msg {
 					stopReason, err := m.client.Prompt(context.Background(), m.sessionID, promptContent)
 					if err != nil {
+						m.client.WaitForNotifications()
 						m.teaChan <- ErrorMsg{Err: err}
 						return nil
 					}
+					m.client.WaitForNotifications()
 					m.teaChan <- PromptDoneMsg{StopReason: stopReason}
 					return nil
 				}

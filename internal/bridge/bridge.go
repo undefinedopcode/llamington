@@ -1196,9 +1196,9 @@ func GetToolKindFromName(name string) acp.ToolKind {
 	if name == "plan" || name == "plan_update" || name == "plan_status" {
 		return acp.ToolKindRead
 	}
-	// Ask user question - interactive, auto-allow
+	// Ask user question - interactive, always safe (user sees dialog)
 	if name == "ask_user_question" {
-		return acp.ToolKindOther
+		return acp.ToolKindRead
 	}
 	// Todo tools - internal state, auto-allow
 	if strings.HasPrefix(name, "todo_") {

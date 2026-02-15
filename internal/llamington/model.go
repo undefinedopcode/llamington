@@ -2478,6 +2478,8 @@ func shortenToolName(title string) string {
 		return "WebFetch"
 	case strings.Contains(name, "web_search"):
 		return "WebSearch"
+	case strings.Contains(name, "ask_user_question"):
+		return "Question"
 	case strings.Contains(name, "task_"):
 		return "Task"
 	default:
@@ -2602,6 +2604,17 @@ func getToolSummary(tc *ToolCallState) string {
 			return output[idx : idx+end]
 		}
 		return "Checking progress"
+	case strings.Contains(name, "ask_user_question"):
+		// Show first question's header as summary
+		if header := extractJSONField(input, "header"); header != "" {
+			return header
+		}
+		if question := extractJSONField(input, "question"); question != "" {
+			if len(question) > 50 {
+				question = question[:47] + "..."
+			}
+			return question
+		}
 	case strings.Contains(name, "web_fetch"):
 		if url := extractJSONField(input, "url"); url != "" {
 			return shortPath(url)
@@ -3111,6 +3124,38 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 			if lineCount > previewCount {
 				b.WriteString(indent)
 				b.WriteString(detailStyle.Render(fmt.Sprintf("... (%d more lines)", lineCount-previewCount)))
+				b.WriteString("\n")
+			}
+		}
+
+	case strings.Contains(name, "ask_user_question"):
+		// Show questions and answers
+		if tc.RawOutput != "" {
+			content := extractMCPText(tc.RawOutput)
+			if content == "" {
+				content = tc.RawOutput
+			}
+			for _, line := range strings.Split(content, "\n") {
+				trimmed := strings.TrimSpace(line)
+				if trimmed == "" {
+					continue
+				}
+				b.WriteString(indent)
+				if strings.HasPrefix(trimmed, "- ") {
+					// Answer line "- question: answer" — highlight the answer
+					if idx := strings.Index(trimmed[2:], ": "); idx >= 0 {
+						q := trimmed[:2+idx+2]
+						a := trimmed[2+idx+2:]
+						b.WriteString(detailStyle.Render(q))
+						b.WriteString(m.styles.ToolName.Render(a))
+					} else {
+						b.WriteString(detailStyle.Render(trimmed))
+					}
+				} else if strings.HasPrefix(trimmed, "User") {
+					b.WriteString(m.styles.ToolSummary.Render(trimmed))
+				} else {
+					b.WriteString(detailStyle.Render(trimmed))
+				}
 				b.WriteString("\n")
 			}
 		}

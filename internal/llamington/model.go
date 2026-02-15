@@ -225,7 +225,10 @@ func NewModel(client *Client, handlers *Handlers, config *Config, teaChan chan t
 	ta.ShowLineNumbers = false
 
 	sp := spinner.New()
-	sp.Spinner = spinner.Dot
+	sp.Spinner = spinner.Spinner{
+		Frames: []string{"⣾ ", "⣽ ", "⣻ ", "⢿ ", "⡿ ", "⣟ ", "⣯ ", "⣷ "},
+		FPS:    time.Second / 4, // 4 FPS — gentle on CPU while still animated
+	}
 	sp.Style = lipgloss.NewStyle().Foreground(lipgloss.Color("#00BFFF"))
 
 	// Load theme from config or use default
@@ -815,11 +818,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		m.spinner, cmd = m.spinner.Update(msg)
 		cmds = append(cmds, cmd)
-		// Re-render to animate spinner during pending prompt
-		if m.pendingPrompt {
-			m.viewport.SetContent(m.renderChat())
-			m.viewport.GotoBottom()
-		}
+		// Spinner shows in status line — no chat re-render needed
 	}
 
 	// Update textarea
@@ -2240,15 +2239,6 @@ func (m Model) renderChat() string {
 		currentLine += 2
 	}
 
-	// Show spinner while streaming (content will be rendered when complete)
-	if m.pendingPrompt {
-		b.WriteString(m.styles.AssistantLabel.UnsetBold().Render("⬢") + " ")
-		b.WriteString(m.spinner.View())
-		b.WriteString(" ")
-		b.WriteString(m.styles.SystemMessage.Render("thinking..."))
-		b.WriteString("\n")
-	}
-
 	return b.String()
 }
 
@@ -3188,12 +3178,17 @@ func (m Model) renderStatus() string {
 		accentStyle = m.styles.ErrorStyle
 	}
 
-	// Left side: ⬢ Connected/Disconnected
-	stateText := "Connected"
-	if !m.connected {
-		stateText = "Disconnected"
+	// Left side: ⬢ Connected/Disconnected or spinner + thinking
+	var leftStr string
+	if m.pendingPrompt {
+		leftStr = m.spinner.View() + m.styles.StatusLabel.Render("thinking...")
+	} else {
+		stateText := "Connected"
+		if !m.connected {
+			stateText = "Disconnected"
+		}
+		leftStr = accentStyle.Render("⬢") + " " + m.styles.StatusLabel.Render(stateText)
 	}
-	leftStr := accentStyle.Render("⬢") + " " + m.styles.StatusLabel.Render(stateText)
 	leftWidth := lipgloss.Width(leftStr)
 
 	// Right info parts (only when connected)

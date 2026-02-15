@@ -140,6 +140,16 @@ func buildOptions(toolCall acp.ToolCallInfo, cwd string) []acp.PermissionOption 
 	case acp.ToolKindExecute:
 		cmd := extractCommand(toolCall.RawInput)
 		normalized := normalizeCommand(cmd, cwd)
+
+		// Use tool-specific labels: "bash" for bash, generic for others
+		toolLabel := toolCall.Name
+		if toolLabel == "" {
+			toolLabel = "execute"
+		}
+		alwaysLabel := fmt.Sprintf("Allow all %s", toolLabel)
+		alwaysDesc := fmt.Sprintf("Allow all %s operations for the session", toolLabel)
+		rejectDesc := fmt.Sprintf("Reject all %s operations for the session", toolLabel)
+
 		opts := []acp.PermissionOption{
 			{ID: acp.PermissionAllowOnce, Label: "Allow once", Description: "Allow this operation once"},
 		}
@@ -151,9 +161,9 @@ func buildOptions(toolCall acp.ToolCallInfo, cwd string) []acp.PermissionOption 
 			})
 		}
 		opts = append(opts,
-			acp.PermissionOption{ID: acp.PermissionAllowAlways, Label: "Allow all bash", Description: "Allow all bash commands for the session"},
+			acp.PermissionOption{ID: acp.PermissionAllowAlways, Label: alwaysLabel, Description: alwaysDesc},
 			acp.PermissionOption{ID: acp.PermissionRejectOnce, Label: "Reject once", Description: "Reject this operation once"},
-			acp.PermissionOption{ID: acp.PermissionRejectAlways, Label: "Reject always", Description: "Reject all bash commands for the session"},
+			acp.PermissionOption{ID: acp.PermissionRejectAlways, Label: "Reject always", Description: rejectDesc},
 		)
 		return opts
 

@@ -50,6 +50,12 @@ type TerminalRequestMsg struct {
 	Params    []byte
 }
 
+// AskUserQuestionMsg is sent when the agent asks the user a question.
+type AskUserQuestionMsg struct {
+	RequestID *jsonrpc.RequestID
+	Request   acp.AskUserQuestionRequest
+}
+
 // ErrorMsg wraps errors for the UI.
 type ErrorMsg struct {
 	Err error

@@ -456,6 +456,15 @@ func (c *Client) handleRequest(ctx context.Context, req *jsonrpc.Request) {
 			}
 		}
 		return
+	case "session/ask_user_question":
+		var askReq acp.AskUserQuestionRequest
+		if err := json.Unmarshal(req.Params, &askReq); err == nil {
+			c.teaChan <- AskUserQuestionMsg{
+				RequestID: req.ID,
+				Request:   askReq,
+			}
+		}
+		return
 	}
 
 	// Try registered handler

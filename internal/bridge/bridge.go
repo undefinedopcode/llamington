@@ -83,8 +83,9 @@ var toolDescriptions = map[string]string{
 	"task_stop":    "Stop a running background task by its task_id.",
 	"task_logs":    "Get the current output from a background task by its task_id.",
 	"task_read":    "Read only new output from a background task since the last read. More efficient than task_logs for polling.",
-	"task_input":   "Send input to a running background task's stdin. Use \\n for newline, \\x03 for Ctrl+C.",
-	"task_release": "Release resources for a completed background task.",
+	"task_input":          "Send input to a running background task's stdin. Use \\n for newline, \\x03 for Ctrl+C.",
+	"task_release":        "Release resources for a completed background task.",
+	"ask_user_question":   "Ask the user a clarifying question with structured multiple-choice options. Use when you need user input to proceed.",
 }
 
 // toolOrder defines the order tools appear in the system prompt.
@@ -111,6 +112,7 @@ var toolOrder = []string{
 	"task_read",
 	"task_input",
 	"task_release",
+	"ask_user_question",
 }
 
 // buildSystemPrompt creates the system prompt, filtering out hidden tools.
@@ -316,6 +318,9 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 	// Add planning tools
 	plannerTools := b.planner.Tools(sess.ID)
 	tools = append(tools, plannerTools...)
+
+	// Add ask_user_question tool
+	tools = append(tools, b.createAskUserQuestionTool(sess.ID))
 
 	// Initialize RAG if configured — client settings override server defaults
 	var ragOpts []agent.Option
@@ -1041,6 +1046,110 @@ func (b *Bridge) createTaskReleaseTool(sessionID string) agent.Tool {
 	}
 }
 
+// createAskUserQuestionTool creates the built-in ask_user_question tool that presents
+// a structured question dialog to the user and returns their answer.
+func (b *Bridge) createAskUserQuestionTool(sessionID string) agent.Tool {
+	return agent.Tool{
+		Name:        "ask_user_question",
+		Description: "Ask the user a clarifying question with structured multiple-choice options. Use when you need user input to decide how to proceed.",
+		Parameters: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"questions": {
+					"type": "array",
+					"description": "Questions to ask the user (1-4 questions)",
+					"items": {
+						"type": "object",
+						"properties": {
+							"question": {
+								"type": "string",
+								"description": "The complete question to ask the user"
+							},
+							"header": {
+								"type": "string",
+								"description": "Short label displayed as a chip/tag (max 12 chars)"
+							},
+							"multiSelect": {
+								"type": "boolean",
+								"description": "Allow multiple selections (default false)"
+							},
+							"options": {
+								"type": "array",
+								"description": "Available choices (2-4 options)",
+								"items": {
+									"type": "object",
+									"properties": {
+										"label": {
+											"type": "string",
+											"description": "Display text for this option (1-5 words)"
+										},
+										"description": {
+											"type": "string",
+											"description": "Explanation of what this option means"
+										}
+									},
+									"required": ["label", "description"]
+								}
+							}
+						},
+						"required": ["question", "header", "options"]
+					}
+				}
+			},
+			"required": ["questions"]
+		}`),
+		Handler: func(ctx context.Context, args map[string]any) (string, error) {
+			questionsRaw, ok := args["questions"]
+			if !ok {
+				return "Error: questions parameter is required", nil
+			}
+
+			// Re-marshal and unmarshal to get typed questions
+			questionsJSON, err := json.Marshal(questionsRaw)
+			if err != nil {
+				return "Error: invalid questions format", nil
+			}
+			var questions []acp.UserQuestion
+			if err := json.Unmarshal(questionsJSON, &questions); err != nil {
+				return "Error: invalid questions format: " + err.Error(), nil
+			}
+			if len(questions) == 0 {
+				return "Error: at least one question is required", nil
+			}
+
+			req := &acp.AskUserQuestionRequest{
+				SessionID: sessionID,
+				Questions: questions,
+			}
+
+			resp, err := b.handler.Call(ctx, acp.MethodSessionAskUserQuestion, req)
+			if err != nil {
+				return "", fmt.Errorf("session/ask_user_question: %w", err)
+			}
+			if resp.Error != nil {
+				return "Error: " + resp.Error.Message, nil
+			}
+
+			var result acp.AskUserQuestionResponse
+			if err := resp.UnmarshalResult(&result); err != nil {
+				return "", err
+			}
+
+			if result.Cancelled {
+				return "User cancelled the question.", nil
+			}
+
+			// Format answers
+			var sb strings.Builder
+			sb.WriteString("User's answers:\n")
+			for question, answer := range result.Answers {
+				sb.WriteString(fmt.Sprintf("- %s: %s\n", question, answer))
+			}
+			return strings.TrimSuffix(sb.String(), "\n"), nil
+		},
+	}
+}
+
 // GetToolKindFromName determines the tool kind based on tool name patterns.
 func GetToolKindFromName(name string) acp.ToolKind {
 	// Built-in recall tool (RAG lookup)
@@ -1086,6 +1195,10 @@ func GetToolKindFromName(name string) acp.ToolKind {
 	// Plan tools - internal state management, auto-allow
 	if name == "plan" || name == "plan_update" || name == "plan_status" {
 		return acp.ToolKindRead
+	}
+	// Ask user question - interactive, auto-allow
+	if name == "ask_user_question" {
+		return acp.ToolKindOther
 	}
 	// Todo tools - internal state, auto-allow
 	if strings.HasPrefix(name, "todo_") {

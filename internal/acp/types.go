@@ -598,3 +598,31 @@ type TaskReleaseRequest struct {
 type TaskReleaseResponse struct {
 	// Empty on success
 }
+
+// --- Ask User Question ---
+
+// AskUserQuestionRequest asks the user a structured question.
+type AskUserQuestionRequest struct {
+	SessionID string         `json:"sessionId"`
+	Questions []UserQuestion `json:"questions"`
+}
+
+// UserQuestion describes a single question with options.
+type UserQuestion struct {
+	Question    string               `json:"question"`
+	Header      string               `json:"header"`
+	MultiSelect bool                 `json:"multiSelect"`
+	Options     []UserQuestionOption `json:"options"`
+}
+
+// UserQuestionOption is a choice for a question.
+type UserQuestionOption struct {
+	Label       string `json:"label"`
+	Description string `json:"description"`
+}
+
+// AskUserQuestionResponse is the user's answer.
+type AskUserQuestionResponse struct {
+	Answers   map[string]string `json:"answers,omitempty"`
+	Cancelled bool              `json:"cancelled,omitempty"`
+}

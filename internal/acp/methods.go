@@ -33,4 +33,5 @@ const (
 	MethodTaskRead                = "task/read"
 	MethodTaskInput               = "task/input"
 	MethodTaskRelease             = "task/release"
+	MethodSessionAskUserQuestion  = "session/ask_user_question"
 )

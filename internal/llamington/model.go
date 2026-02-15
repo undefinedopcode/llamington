@@ -102,6 +102,18 @@ type TaskDialog struct {
 	LogTaskID string
 }
 
+// QuestionDialog state for the ask-user-question dialog.
+type QuestionDialog struct {
+	RequestID *jsonrpc.RequestID
+	Questions []acp.UserQuestion
+	CurrentQ  int            // index of current question
+	Selected  int            // cursor position in options list
+	Toggled   map[int]bool   // for multiSelect: toggled option indices
+	Answers   map[string]string // accumulated answers (question -> answer)
+	OtherMode bool           // user is typing custom "Other" text
+	OtherText string         // accumulated custom text
+}
+
 // SessionItem represents a session in the resume picker.
 type SessionItem struct {
 	ID        string
@@ -156,6 +168,9 @@ type Model struct {
 
 	// Task dialog (nil if not showing)
 	taskDialog *TaskDialog
+
+	// Question dialog (nil if not showing)
+	questionDialog *QuestionDialog
 
 	// Path to ollama-acp binary for model switching
 	acpPath string
@@ -358,6 +373,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.taskDialog != nil {
 			return m.updateTaskDialog(msg)
+		}
+		if m.questionDialog != nil {
+			return m.updateQuestionDialog(msg)
 		}
 
 		switch msg.Type {
@@ -592,6 +610,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			MaxVisible: maxVisible,
 		}
 		m.permDialog.ContentLines = m.preparePermissionContent()
+
+	case AskUserQuestionMsg:
+		m.questionDialog = &QuestionDialog{
+			RequestID: msg.RequestID,
+			Questions: msg.Request.Questions,
+			CurrentQ:  0,
+			Selected:  0,
+			Toggled:   make(map[int]bool),
+			Answers:   make(map[string]string),
+		}
 
 	case ErrorMsg:
 		m.pendingPrompt = false
@@ -1402,6 +1430,97 @@ func (m Model) updatePermissionDialog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, m.listenForMessages()
 }
 
+func (m Model) updateQuestionDialog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	q := m.questionDialog.Questions[m.questionDialog.CurrentQ]
+	optCount := len(q.Options) + 1 // +1 for "Other" entry
+
+	if m.questionDialog.OtherMode {
+		// In "Other" text input mode
+		switch msg.Type {
+		case tea.KeyEsc:
+			m.questionDialog.OtherMode = false
+			m.questionDialog.OtherText = ""
+		case tea.KeyEnter:
+			if m.questionDialog.OtherText != "" {
+				m.questionDialog.Answers[q.Question] = m.questionDialog.OtherText
+				m.questionDialog.OtherMode = false
+				m.questionDialog.OtherText = ""
+				m.advanceQuestion()
+			}
+		case tea.KeyBackspace:
+			if len(m.questionDialog.OtherText) > 0 {
+				m.questionDialog.OtherText = m.questionDialog.OtherText[:len(m.questionDialog.OtherText)-1]
+			}
+		case tea.KeySpace:
+			m.questionDialog.OtherText += " "
+		case tea.KeyRunes:
+			m.questionDialog.OtherText += string(msg.Runes)
+		}
+		return m, m.listenForMessages()
+	}
+
+	switch msg.Type {
+	case tea.KeyUp:
+		if m.questionDialog.Selected > 0 {
+			m.questionDialog.Selected--
+		}
+	case tea.KeyDown:
+		if m.questionDialog.Selected < optCount-1 {
+			m.questionDialog.Selected++
+		}
+	case tea.KeySpace:
+		if q.MultiSelect && m.questionDialog.Selected < len(q.Options) {
+			idx := m.questionDialog.Selected
+			m.questionDialog.Toggled[idx] = !m.questionDialog.Toggled[idx]
+		}
+	case tea.KeyEnter:
+		if m.questionDialog.Selected == len(q.Options) {
+			// "Other" entry selected
+			m.questionDialog.OtherMode = true
+			m.questionDialog.OtherText = ""
+		} else if q.MultiSelect {
+			// Collect toggled options
+			var selected []string
+			for i, opt := range q.Options {
+				if m.questionDialog.Toggled[i] {
+					selected = append(selected, opt.Label)
+				}
+			}
+			if len(selected) == 0 {
+				// If nothing toggled, use the cursor position
+				selected = append(selected, q.Options[m.questionDialog.Selected].Label)
+			}
+			m.questionDialog.Answers[q.Question] = strings.Join(selected, ", ")
+			m.advanceQuestion()
+		} else {
+			// Single select
+			m.questionDialog.Answers[q.Question] = q.Options[m.questionDialog.Selected].Label
+			m.advanceQuestion()
+		}
+	case tea.KeyEsc:
+		// Cancel the entire dialog
+		resp := &acp.AskUserQuestionResponse{Cancelled: true}
+		m.client.RespondToRequest(m.questionDialog.RequestID, resp)
+		m.questionDialog = nil
+	}
+	return m, m.listenForMessages()
+}
+
+// advanceQuestion moves to the next question or finishes the dialog.
+func (m *Model) advanceQuestion() {
+	m.questionDialog.CurrentQ++
+	if m.questionDialog.CurrentQ >= len(m.questionDialog.Questions) {
+		// All questions answered, send response
+		resp := &acp.AskUserQuestionResponse{Answers: m.questionDialog.Answers}
+		m.client.RespondToRequest(m.questionDialog.RequestID, resp)
+		m.questionDialog = nil
+	} else {
+		// Reset selection state for next question
+		m.questionDialog.Selected = 0
+		m.questionDialog.Toggled = make(map[int]bool)
+	}
+}
+
 func (m Model) updateModelDialog(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.Type {
 	case tea.KeyUp:
@@ -2025,6 +2144,12 @@ func (m Model) View() string {
 	// Task dialog overlay
 	if m.taskDialog != nil {
 		dialog := m.renderTaskDialog()
+		return m.overlayDialog(b.String(), dialog)
+	}
+
+	// Question dialog overlay
+	if m.questionDialog != nil {
+		dialog := m.renderQuestionDialog()
 		return m.overlayDialog(b.String(), dialog)
 	}
 
@@ -3293,6 +3418,101 @@ func (m Model) preparePermissionContent() []string {
 	}
 
 	return lines
+}
+
+func (m Model) renderQuestionDialog() string {
+	var b strings.Builder
+
+	maxWidth := m.width - 12
+	if maxWidth < 60 {
+		maxWidth = 60
+	}
+
+	q := m.questionDialog.Questions[m.questionDialog.CurrentQ]
+
+	// Header chip + progress
+	header := q.Header
+	if len(m.questionDialog.Questions) > 1 {
+		header += fmt.Sprintf(" (%d/%d)", m.questionDialog.CurrentQ+1, len(m.questionDialog.Questions))
+	}
+	b.WriteString(m.styles.DialogTitle.Render(" " + header + " "))
+	b.WriteString("\n\n")
+
+	// Question text (word-wrapped)
+	wrapWidth := maxWidth - 6
+	if wrapWidth < 40 {
+		wrapWidth = 40
+	}
+	wrapped := wordwrap.String(q.Question, wrapWidth)
+	b.WriteString(wrapped)
+	b.WriteString("\n\n")
+
+	// Options list
+	for i, opt := range q.Options {
+		cursor := "  "
+		if i == m.questionDialog.Selected {
+			cursor = "> "
+		}
+
+		var line string
+		if q.MultiSelect {
+			check := "[ ]"
+			if m.questionDialog.Toggled[i] {
+				check = "[x]"
+			}
+			line = fmt.Sprintf("%s%s %s", cursor, check, opt.Label)
+		} else {
+			line = fmt.Sprintf("%s%s", cursor, opt.Label)
+		}
+
+		style := m.styles.OptionItem
+		if i == m.questionDialog.Selected {
+			style = m.styles.SelectedOpt
+		}
+		b.WriteString(style.Render(line))
+		b.WriteString("\n")
+
+		// Show description in muted style
+		if opt.Description != "" {
+			desc := wordwrap.String(opt.Description, wrapWidth-6)
+			b.WriteString(m.styles.ToolSummary.Render("      " + desc))
+			b.WriteString("\n")
+		}
+	}
+
+	// "Other" entry
+	otherCursor := "  "
+	otherIdx := len(q.Options)
+	if m.questionDialog.Selected == otherIdx {
+		otherCursor = "> "
+	}
+	otherStyle := m.styles.OptionItem
+	if m.questionDialog.Selected == otherIdx {
+		otherStyle = m.styles.SelectedOpt
+	}
+	b.WriteString(otherStyle.Render(otherCursor + "Other..."))
+	b.WriteString("\n")
+
+	// "Other" text input area
+	if m.questionDialog.OtherMode {
+		b.WriteString("\n")
+		inputLine := "  > " + m.questionDialog.OtherText + "_"
+		b.WriteString(m.styles.SelectedOpt.Render(inputLine))
+		b.WriteString("\n")
+	}
+
+	// Help text
+	b.WriteString("\n")
+	helpParts := []string{"[↑/↓] Select", "[Enter] Confirm", "[Esc] Cancel"}
+	if q.MultiSelect {
+		helpParts = []string{"[↑/↓] Select", "[Space] Toggle", "[Enter] Confirm", "[Esc] Cancel"}
+	}
+	if m.questionDialog.OtherMode {
+		helpParts = []string{"[Type] Enter text", "[Enter] Confirm", "[Esc] Back"}
+	}
+	b.WriteString(m.styles.ToolSummary.Render(strings.Join(helpParts, "  ")))
+
+	return m.styles.DialogBox.Width(maxWidth).Render(b.String())
 }
 
 func (m Model) renderModelDialog() string {

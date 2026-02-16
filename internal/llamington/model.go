@@ -2472,6 +2472,8 @@ func shortenToolName(title string) string {
 		return "Question"
 	case strings.Contains(name, "tree"):
 		return "Tree"
+	case strings.Contains(name, "stat"):
+		return "Stat"
 	case strings.Contains(name, "task_"):
 		return "Task"
 	default:
@@ -2620,6 +2622,10 @@ func getToolSummary(tc *ToolCallState) string {
 		}
 	case strings.Contains(name, "tree"):
 		if path := extractJSONField(input, "path"); path != "" {
+			return shortPath(path)
+		}
+	case strings.Contains(name, "stat"):
+		if path := extractJSONField(input, "file_path"); path != "" {
 			return shortPath(path)
 		}
 	}

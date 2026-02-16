@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -50,6 +51,7 @@ func main() {
 	s.AddTool(symbolsTool(), handleSymbols)
 	s.AddTool(replaceLinesTool(), handleReplaceLines)
 	s.AddTool(treeTool(), handleTree)
+	s.AddTool(statTool(), handleStat)
 
 	// Aliases for models trained on other tool-using systems
 	s.AddTool(strReplaceEditorTool(), handleStrReplaceEditor)
@@ -1412,6 +1414,154 @@ func formatSymbolOutline(b *strings.Builder, sym *symbolextractor.Symbol, depth 
 	for _, child := range sym.Children {
 		formatSymbolOutline(b, child, depth+1)
 	}
+}
+
+
+func statTool() mcp.Tool {
+	return mcp.Tool{
+		Name:        "stat",
+		Description: "Get file metadata without reading content. Returns size, line count, file type, and modification time.",
+		InputSchema: mcp.ToolInputSchema{
+			Type: "object",
+			Properties: map[string]any{
+				"file_path": map[string]any{
+					"type":        "string",
+					"description": "Path to the file or directory to stat (optional, defaults to session directory)",
+				},
+			},
+			Required: []string{},
+		},
+	}
+}
+
+func handleStat(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args, ok := req.Params.Arguments.(map[string]any)
+	if !ok {
+		return errorResult("invalid arguments"), nil
+	}
+
+	// Get file_path (default to session directory or current directory)
+	filePath := "."
+	if sessionCWD := os.Getenv("ACP_SESSION_CWD"); sessionCWD != "" {
+		filePath = sessionCWD
+	}
+	if argPath, ok := args["file_path"].(string); ok && argPath != "" {
+		filePath = argPath
+	}
+
+	// Resolve absolute path
+	absPath, err := filepath.Abs(filePath)
+	if err != nil {
+		return errorResult(fmt.Sprintf("failed to resolve path: %v", err)), nil
+	}
+
+	// Get file info
+	info, err := os.Stat(absPath)
+	if err != nil {
+		return errorResult(fmt.Sprintf("path does not exist: %s", filePath)), nil
+	}
+
+	// Build result
+	var result strings.Builder
+	result.WriteString(fmt.Sprintf("Path: %s\n", absPath))
+	result.WriteString(fmt.Sprintf("Type: %s\n", fileTypeString(info)))
+	result.WriteString(fmt.Sprintf("Size: %s (%d bytes)\n", humanReadableSize(info.Size()), info.Size()))
+	result.WriteString(fmt.Sprintf("Modified: %s\n", info.ModTime().Format(time.RFC3339)))
+
+	// If it's a file, count lines
+	if !info.IsDir() {
+		lineCount, err := countLines(absPath)
+		if err == nil {
+			result.WriteString(fmt.Sprintf("Lines: %d\n", lineCount))
+		}
+		// Check if binary/text
+		isBinary, err := isBinaryFile(absPath)
+		if err == nil {
+			if isBinary {
+				result.WriteString("Encoding: binary\n")
+			} else {
+				result.WriteString("Encoding: text\n")
+			}
+		}
+	}
+
+	return textResult(strings.TrimSuffix(result.String(), "\n")), nil
+}
+
+// fileTypeString returns a human-readable file type description
+func fileTypeString(info os.FileInfo) string {
+	if info.IsDir() {
+		return "directory"
+	}
+	mode := info.Mode()
+	if mode&os.ModeSymlink != 0 {
+		return "symlink"
+	}
+	if mode&0111 != 0 {
+		return "executable"
+	}
+	return "regular file"
+}
+
+// humanReadableSize converts bytes to human-readable format
+func humanReadableSize(bytes int64) string {
+	const (
+		KB = 1024
+		MB = 1024 * KB
+		GB = 1024 * MB
+	)
+
+	switch {
+	case bytes >= GB:
+		return fmt.Sprintf("%.2f GB", float64(bytes)/GB)
+	case bytes >= MB:
+		return fmt.Sprintf("%.2f MB", float64(bytes)/MB)
+	case bytes >= KB:
+		return fmt.Sprintf("%.2f KB", float64(bytes)/KB)
+	default:
+		return fmt.Sprintf("%d B", bytes)
+	}
+}
+
+// countLines counts the number of lines in a file
+func countLines(path string) (int, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer file.Close()
+
+	count := 0
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		count++
+	}
+	return count, scanner.Err()
+}
+
+// isBinaryFile checks if a file appears to be binary
+func isBinaryFile(path string) (bool, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+
+	// Read first 512 bytes
+	buf := make([]byte, 512)
+	n, err := file.Read(buf)
+	if err != nil && err != io.EOF {
+		return false, err
+	}
+	buf = buf[:n]
+
+	// Check for null bytes (indicates binary)
+	for _, b := range buf {
+		if b == 0 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // --- Alias Tools (for models trained on other systems) ---

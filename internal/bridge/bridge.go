@@ -67,6 +67,7 @@ var toolDescriptions = map[string]string{
 	"bash":          "Run **shell** commands (git, make, npm, go build). Output is rendered through a virtual terminal for clean text.",
 	"glob":          "Find files by name pattern. Examples: \"**/*.go\", \"src/**/*.ts\"",
 	"tree":          "Display directory structure in a tree-like format. Shows visual hierarchy of directories and files.",
+	"stat":          "Get file metadata (size, line count, type) without reading content. Check file info before reading large files.",
 	"grep":          "Search inside files with regex. Args: pattern (required), glob (filter files), path",
 	"read":          "View file contents. Args: file_path, offset, limit",
 	"insert":        "Insert new text in EXISTING file. Args: file_path, content, and EITHER: line (1 based line number to insert BEFORE) OR position and marker.",
@@ -95,6 +96,7 @@ var toolOrder = []string{
 	"bash",
 	"glob",
 	"tree",
+	"stat",
 	"grep",
 	"read",
 	"insert",
@@ -1225,6 +1227,10 @@ func GetToolKindFromName(name string) acp.ToolKind {
 	// Tree tool - directory structure visualization
 	if name == "tree" {
 		return acp.ToolKindSearch
+	}
+	// Stat tool - file metadata
+	if name == "stat" {
+		return acp.ToolKindRead
 	}
 	// Default to execute for unknown tools (requires permission)
 	return acp.ToolKindExecute

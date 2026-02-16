@@ -2470,6 +2470,8 @@ func shortenToolName(title string) string {
 		return "WebSearch"
 	case strings.Contains(name, "ask_user_question"):
 		return "Question"
+	case strings.Contains(name, "tree"):
+		return "Tree"
 	case strings.Contains(name, "task_"):
 		return "Task"
 	default:
@@ -2615,6 +2617,10 @@ func getToolSummary(tc *ToolCallState) string {
 				query = query[:47] + "..."
 			}
 			return query
+		}
+	case strings.Contains(name, "tree"):
+		if path := extractJSONField(input, "path"); path != "" {
+			return shortPath(path)
 		}
 	}
 	return ""

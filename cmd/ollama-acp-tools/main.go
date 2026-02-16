@@ -49,6 +49,7 @@ func main() {
 	s.AddTool(insertTool(), handleInsert)
 	s.AddTool(symbolsTool(), handleSymbols)
 	s.AddTool(replaceLinesTool(), handleReplaceLines)
+	s.AddTool(treeTool(), handleTree)
 
 	// Aliases for models trained on other tool-using systems
 	s.AddTool(strReplaceEditorTool(), handleStrReplaceEditor)
@@ -1416,6 +1417,32 @@ func formatSymbolOutline(b *strings.Builder, sym *symbolextractor.Symbol, depth 
 // --- Alias Tools (for models trained on other systems) ---
 
 // strReplaceEditorTool provides compatibility for models trained on Claude Code / Anthropic tool names.
+
+func treeTool() mcp.Tool {
+	return mcp.Tool{
+		Name:        "tree",
+		Description: "Display directory structure in a tree-like format. Shows visual hierarchy of directories and files.",
+		InputSchema: mcp.ToolInputSchema{
+			Type: "object",
+			Properties: map[string]any{
+				"path": map[string]any{
+					"type":        "string",
+					"description": "Directory path to display (optional, defaults to session directory)",
+				},
+				"depth": map[string]any{
+					"type":        "number",
+					"description": "Maximum depth to traverse (optional, default 3)",
+				},
+				"show_files": map[string]any{
+					"type":        "boolean",
+					"description": "Include files in output (optional, default true). When false, shows only directories.",
+				},
+			},
+			Required: []string{},
+		},
+	}
+}
+
 func strReplaceEditorTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "str_replace_editor",
@@ -1453,6 +1480,121 @@ func strReplaceEditorTool() mcp.Tool {
 }
 
 // handleStrReplaceEditor translates Claude Code style params to our edit params.
+
+func handleTree(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args, ok := req.Params.Arguments.(map[string]any)
+	if !ok {
+		return errorResult("invalid arguments"), nil
+	}
+
+	// Get path (default to session directory or current directory)
+	path := "."
+	if sessionCWD := os.Getenv("ACP_SESSION_CWD"); sessionCWD != "" {
+		path = sessionCWD
+	}
+	if argPath, ok := args["path"].(string); ok && argPath != "" {
+		path = argPath
+	}
+
+	// Get depth (default 3)
+	depth := 3
+	if d, ok := args["depth"].(float64); ok && d > 0 {
+		depth = int(d)
+	}
+
+	// Get show_files (default true)
+	showFiles := true
+	if sf, ok := args["show_files"].(bool); ok {
+		showFiles = sf
+	}
+
+	// Resolve absolute path for cleaner output
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return errorResult(fmt.Sprintf("failed to resolve path: %v", err)), nil
+	}
+
+	// Verify path exists and is a directory
+	info, err := os.Stat(absPath)
+	if err != nil {
+		return errorResult(fmt.Sprintf("path does not exist: %s", path)), nil
+	}
+	if !info.IsDir() {
+		return errorResult(fmt.Sprintf("path is not a directory: %s", path)), nil
+	}
+
+	// Build the tree
+	var result strings.Builder
+	result.WriteString(filepath.Base(absPath) + "/\n")
+
+	var builder func(currentPath string, prefix string, currentDepth int) error
+	builder = func(currentPath string, prefix string, currentDepth int) error {
+		if currentDepth > depth {
+			return nil
+		}
+
+		entries, err := os.ReadDir(currentPath)
+		if err != nil {
+			// Permission denied or other error - skip this directory
+			return nil
+		}
+
+		// Filter and sort entries
+		var dirs []os.DirEntry
+		var files []os.DirEntry
+		for _, entry := range entries {
+			name := entry.Name()
+			// Skip hidden files and directories
+			if strings.HasPrefix(name, ".") {
+				continue
+			}
+			if entry.IsDir() {
+				dirs = append(dirs, entry)
+			} else if showFiles {
+				files = append(files, entry)
+			}
+		}
+
+		// Sort both lists
+		sort.Slice(dirs, func(i, j int) bool { return dirs[i].Name() < dirs[j].Name() })
+		sort.Slice(files, func(i, j int) bool { return files[i].Name() < files[j].Name() })
+
+		// Combine: directories first, then files
+		allEntries := append(dirs, files...)
+
+		for i, entry := range allEntries {
+			isLast := i == len(allEntries)-1
+			name := entry.Name()
+
+			// Choose connector: "├── " for middle items, "└── " for last
+			connector := "├── "
+			if isLast {
+				connector = "└── "
+			}
+
+			result.WriteString(prefix + connector + name)
+			if entry.IsDir() {
+				result.WriteString("/\n")
+				// Choose next prefix: "│   " for middle items, "    " for last
+				nextPrefix := prefix + "│   "
+				if isLast {
+					nextPrefix = prefix + "    "
+				}
+				subPath := filepath.Join(currentPath, name)
+				builder(subPath, nextPrefix, currentDepth+1)
+			} else {
+				result.WriteString("\n")
+			}
+		}
+
+		return nil
+	}
+
+	builder(absPath, "", 1)
+
+	return textResult(strings.TrimSuffix(result.String(), "\n")), nil
+}
+
 func handleStrReplaceEditor(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	args, ok := req.Params.Arguments.(map[string]any)
 	if !ok {

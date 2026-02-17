@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -52,6 +53,10 @@ func main() {
 	s.AddTool(replaceLinesTool(), handleReplaceLines)
 	s.AddTool(treeTool(), handleTree)
 	s.AddTool(statTool(), handleStat)
+
+	// Safety tools
+	s.AddTool(diffTool(), handleDiff)
+	s.AddTool(undoTool(), handleUndo)
 
 	// Aliases for models trained on other tool-using systems
 	s.AddTool(strReplaceEditorTool(), handleStrReplaceEditor)
@@ -1563,6 +1568,138 @@ func isBinaryFile(path string) (bool, error) {
 	}
 	return false, nil
 }
+
+// --- Safety Tools ---
+
+func diffTool() mcp.Tool {
+	return mcp.Tool{
+		Name:        "diff",
+		Description: "Show git diff for current changes. Returns unified diff format showing what has changed. Use this to preview changes before committing or to understand what was modified.",
+		InputSchema: mcp.ToolInputSchema{
+			Type: "object",
+			Properties: map[string]any{
+				"file_path": map[string]any{
+					"type":        "string",
+					"description": "Specific file to diff (optional, defaults to all changes)",
+				},
+				"staged": map[string]any{
+					"type":        "boolean",
+					"description": "Show staged changes (default: false, shows unstaged)",
+				},
+			},
+			Required: []string{},
+		},
+	}
+}
+
+func handleDiff(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args, ok := req.Params.Arguments.(map[string]any)
+	if !ok {
+		return errorResult("invalid arguments"), nil
+	}
+
+	// Get optional parameters
+	filePath, _ := args["file_path"].(string)
+	staged, _ := args["staged"].(bool)
+
+	// Build git diff command
+	gitArgs := []string{"diff"}
+	if staged {
+		gitArgs = append(gitArgs, "--staged")
+	}
+	if filePath != "" {
+		// Handle relative paths using session CWD
+		if !filepath.IsAbs(filePath) {
+			if sessionCWD := os.Getenv("ACP_SESSION_CWD"); sessionCWD != "" {
+				filePath = filepath.Join(sessionCWD, filePath)
+			}
+		}
+		gitArgs = append(gitArgs, filePath)
+	}
+
+	// Determine working directory
+	workDir := "."
+	if sessionCWD := os.Getenv("ACP_SESSION_CWD"); sessionCWD != "" {
+		workDir = sessionCWD
+	}
+
+	// Execute git diff
+	cmd := exec.CommandContext(ctx, "git", gitArgs...)
+	cmd.Dir = workDir
+	output, err := cmd.CombinedOutput()
+	
+	if err != nil {
+		// If no changes, git diff exits with 0 but empty output
+		if len(output) == 0 {
+			return textResult("No changes"), nil
+		}
+		return errorResult(fmt.Sprintf("git diff failed: %v\n%s", err, output)), nil
+	}
+
+	if len(output) == 0 {
+		return textResult("No changes"), nil
+	}
+
+	return textResult(string(output)), nil
+}
+
+func undoTool() mcp.Tool {
+	return mcp.Tool{
+		Name:        "undo",
+		Description: "Revert changes to a file using git checkout. Use this to undo edits that went wrong. WARNING: This discards all uncommitted changes to the file.",
+		InputSchema: mcp.ToolInputSchema{
+			Type: "object",
+			Properties: map[string]any{
+				"file_path": map[string]any{
+					"type":        "string",
+					"description": "Path to the file to revert",
+				},
+			},
+			Required: []string{"file_path"},
+		},
+	}
+}
+
+func handleUndo(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args, ok := req.Params.Arguments.(map[string]any)
+	if !ok {
+		return errorResult("invalid arguments"), nil
+	}
+
+	filePath, _ := args["file_path"].(string)
+	if filePath == "" {
+		return paramError("file_path", args,
+			[]string{"file_path"},
+			[]string{},
+			`{"file_path": "main.go"}`), nil
+	}
+
+	// Handle relative paths using session CWD
+	origPath := filePath
+	if !filepath.IsAbs(filePath) {
+		if sessionCWD := os.Getenv("ACP_SESSION_CWD"); sessionCWD != "" {
+			filePath = filepath.Join(sessionCWD, filePath)
+		}
+	}
+
+	// Check if file exists and is tracked by git
+	workDir := "."
+	if sessionCWD := os.Getenv("ACP_SESSION_CWD"); sessionCWD != "" {
+		workDir = sessionCWD
+	}
+
+	// Use git checkout to revert
+	cmd := exec.CommandContext(ctx, "git", "checkout", "HEAD", "--", origPath)
+	cmd.Dir = workDir
+	output, err := cmd.CombinedOutput()
+	
+	if err != nil {
+		return errorResult(fmt.Sprintf("git checkout failed: %v\n%s", err, output)), nil
+	}
+
+	return textResult(fmt.Sprintf("Reverted %s to last committed version", filePath)), nil
+}
+
 
 // --- Alias Tools (for models trained on other systems) ---
 

@@ -71,7 +71,7 @@ var toolDescriptions = map[string]string{
 	"grep":          "Search inside files with regex. Args: pattern (required), glob (filter files), path",
 	"read":          "View file contents with line numbers. Args: file_path, offset, limit. Example: offset=100, limit=50 for lines 100-150.",
 	"diff":          "Show git diff for current changes. Use to preview changes before committing or after editing to verify what changed.",
-	"insert":        "Insert new content into EXISTING file. Use symbols first to find line numbers. Args: file_path, content, and EITHER: line OR marker+position.",
+	"insert":        "Insert new content into EXISTING file at a specific line number. Use symbols first to find line numbers. Content inserted BEFORE the specified line. Args: file_path, line, content",
 	"replace_lines": "Replace line range in EXISTING file. Use when you know the line range (from symbols). For text-based replacement, use edit instead.",
 	"symbols":       "Parse file structure to get functions/classes with line ranges. Use this BEFORE editing to find exact line numbers for insert or replace_lines.",
 	"edit":          "Replace text in EXISTING file. Use when you know the exact text to replace. MUST read first. Args: file_path, old_string (must match exactly), new_string",
@@ -165,7 +165,7 @@ Current directory: %s
 - Find line numbers for editing: symbols
 - Preview changes before/after editing: use diff
 - EXISTING file with known text: read THEN edit (old_string must match exactly)
-- EXISTING file with line numbers: symbols THEN replace_lines or insert
+- EXISTING file with known line number: symbols THEN insert (to add new content) or replace_lines (to replace existing content)
 - Create a new file: use write
 - Undo a bad edit: use undo to revert file to last committed version
 - Look up documentation, APIs, or external info: use web_search then web_fetch on relevant results.

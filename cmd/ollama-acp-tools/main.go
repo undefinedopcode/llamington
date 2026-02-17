@@ -955,7 +955,7 @@ func handleWrite(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRes
 func insertTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "insert",
-		Description: "Insert new content into an EXISTING file. Use EITHER 'line' (number) OR 'marker' (text) + 'position' (before/after). Use symbols tool first to find line numbers. Examples: Insert before line 42, or insert after '// --- Section Name'.",
+		Description: "Insert new content into an EXISTING file at a specific line number. Use symbols tool first to find line numbers. Content will be inserted BEFORE the specified line.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
@@ -965,23 +965,14 @@ func insertTool() mcp.Tool {
 				},
 				"line": map[string]any{
 					"type":        "integer",
-					"description": "Line number to insert before (1-based). Alternative to marker — provide either line or marker, not both. Use the symbols tool to find line numbers.",
-				},
-				"marker": map[string]any{
-					"type":        "string",
-					"description": "Unique line or text to find (must appear exactly once). Tip: use comment markers like '// --- Section Name'",
-				},
-				"position": map[string]any{
-					"type":        "string",
-					"enum":        []string{"before", "after"},
-					"description": "Insert 'before' or 'after' the marker line. IMPORTANT: 'after' a line that opens a block (func, if, for, switch, struct, etc.) inserts INSIDE that block's body. To add code between blocks, use 'before' with the next block's opening line as marker.",
+					"description": "Line number to insert before (1-based). Use symbols tool to find line numbers. Example: line=42 inserts before line 42.",
 				},
 				"content": map[string]any{
 					"type":        "string",
 					"description": "Content to insert (will be placed on its own line(s))",
 				},
 			},
-			Required: []string{"file_path", "content"},
+			Required: []string{"file_path", "line", "content"},
 		},
 	}
 }
@@ -992,38 +983,26 @@ func handleInsert(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRe
 		return errorResult("invalid arguments"), nil
 	}
 
-	insertRequired := []string{"file_path", "content"}
-	insertOptional := []string{"line", "marker", "position"}
+	insertRequired := []string{"file_path", "line", "content"}
 	insertExample := `{"file_path": "main.go", "line": 45, "content": "func newFunc() {}\n"}`
 
 	filePath, _ := args["file_path"].(string)
 	if filePath == "" {
-		return paramError("file_path", args, insertRequired, insertOptional, insertExample), nil
+		return paramError("file_path", args, insertRequired, nil, insertExample), nil
 	}
 
 	content, _ := args["content"].(string)
 	if content == "" {
-		return paramError("content", args, insertRequired, insertOptional, insertExample), nil
+		return paramError("content", args, insertRequired, nil, insertExample), nil
 	}
 
-	// Extract optional parameters
+	// Extract line number (now required)
 	lineNum := 0
 	if line, hasLine := args["line"].(float64); hasLine && line > 0 {
 		lineNum = int(line)
 	}
-	marker, _ := args["marker"].(string)
-	position, _ := args["position"].(string)
-
-	// Validate: must provide either line OR (marker + position), not both
-	if lineNum > 0 && marker != "" {
-		return errorResult("provide either 'line' or 'marker'+'position', not both"), nil
-	}
-	if lineNum <= 0 && marker == "" {
-		return errorResult("provide either 'line' (insert before line number) or 'marker'+'position' (insert relative to marker)"), nil
-	}
-	if marker != "" && position != "before" && position != "after" {
-		return paramError("position", args, insertRequired, insertOptional,
-			`{"file_path": "main.go", "marker": "// --- Section", "position": "before", "content": "func newFunc() {}\n"}`), nil
+	if lineNum <= 0 {
+		return paramError("line", args, insertRequired, nil, insertExample), nil
 	}
 
 	// Handle relative paths using session CWD
@@ -1041,84 +1020,17 @@ func handleInsert(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRe
 
 	lines := strings.Split(string(fileContent), "\n")
 
-	// Line mode: insert before a specific line number
-	if lineNum > 0 {
-		if lineNum > len(lines)+1 {
-			return errorResult(fmt.Sprintf("line %d is beyond end of file (%d lines)", lineNum, len(lines))), nil
-		}
-		idx := lineNum - 1 // Convert to 0-based
-		var newLines []string
-		newLines = append(newLines, lines[:idx]...)
-		newLines = append(newLines, strings.Split(content, "\n")...)
-		newLines = append(newLines, lines[idx:]...)
-
-		newContent := strings.Join(newLines, "\n")
-
-		// Write back to file (preserve original permissions)
-		info, err := os.Stat(filePath)
-		if err != nil {
-			return errorResult(fmt.Sprintf("failed to stat file: %v", err)), nil
-		}
-
-		if err := os.WriteFile(filePath, []byte(newContent), info.Mode()); err != nil {
-			return errorResult(fmt.Sprintf("failed to write file: %v", err)), nil
-		}
-
-		successMsg := fmt.Sprintf("Inserted at line %d", lineNum)
-
-		// Check for syntax errors
-		if validationErr, err := validateFile(filePath); err == nil && validationErr != "" {
-			return textResultWithTodoReminder(fmt.Sprintf("%s\n\n%s", successMsg, formatValidationError(filePath, validationErr))), nil
-		}
-
-		return textResultWithTodoReminder(successMsg), nil
+	// Validate line number
+	if lineNum > len(lines)+1 {
+		return errorResult(fmt.Sprintf("line %d is beyond end of file (%d lines)", lineNum, len(lines))), nil
 	}
 
-	// Marker mode: insert before/after a unique marker line
-	var markerIndices []int
-	for i, line := range lines {
-		if strings.Contains(line, marker) {
-			markerIndices = append(markerIndices, i)
-		}
-	}
-
-	if len(markerIndices) == 0 {
-		hint := findNearbyContentHint(string(fileContent), marker)
-		errMsg := fmt.Sprintf("marker %q not found in file.", marker)
-		if hint != "" {
-			errMsg += "\n\n" + hint
-		}
-		return errorResult(errMsg), nil
-	}
-
-	if len(markerIndices) > 1 {
-		// Show where the marker appears
-		var locations []string
-		for _, idx := range markerIndices {
-			ln := idx + 1
-			preview := lines[idx]
-			if len(preview) > 60 {
-				preview = preview[:60] + "..."
-			}
-			locations = append(locations, fmt.Sprintf("  Line %d: %s", ln, preview))
-		}
-		return errorResult(fmt.Sprintf("marker %q found %d times (must be unique):\n%s\n\nUse a more specific marker.",
-			marker, len(markerIndices), strings.Join(locations, "\n"))), nil
-	}
-
-	// Insert content
-	markerIdx := markerIndices[0]
+	// Insert before the specified line
+	idx := lineNum - 1 // Convert to 0-based
 	var newLines []string
-
-	if position == "before" {
-		newLines = append(newLines, lines[:markerIdx]...)
-		newLines = append(newLines, strings.Split(content, "\n")...)
-		newLines = append(newLines, lines[markerIdx:]...)
-	} else { // after
-		newLines = append(newLines, lines[:markerIdx+1]...)
-		newLines = append(newLines, strings.Split(content, "\n")...)
-		newLines = append(newLines, lines[markerIdx+1:]...)
-	}
+	newLines = append(newLines, lines[:idx]...)
+	newLines = append(newLines, strings.Split(content, "\n")...)
+	newLines = append(newLines, lines[idx:]...)
 
 	newContent := strings.Join(newLines, "\n")
 
@@ -1132,7 +1044,7 @@ func handleInsert(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRe
 		return errorResult(fmt.Sprintf("failed to write file: %v", err)), nil
 	}
 
-	successMsg := fmt.Sprintf("Inserted %s %q at line %d", position, marker, markerIndices[0]+1)
+	successMsg := fmt.Sprintf("Inserted at line %d", lineNum)
 
 	// Check for syntax errors
 	if validationErr, err := validateFile(filePath); err == nil && validationErr != "" {
@@ -1141,6 +1053,7 @@ func handleInsert(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRe
 
 	return textResultWithTodoReminder(successMsg), nil
 }
+
 
 func replaceLinesTool() mcp.Tool {
 	return mcp.Tool{

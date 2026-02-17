@@ -59,9 +59,9 @@ s.AddTool(pingTool(), handlePing)
 
 Look at existing tools like `bashTool()`/`handleBash()` for examples with parameters.
 
-**Tip:** Use `acp-tools__insert` to add new code. Find a unique marker like `// --- Alias Tools` and insert before it:
+**Tip:** Use `acp-tools__symbols` to find line numbers, then `acp-tools__insert` to add new code:
 ```json
-{"file_path": "cmd/ollama-acp-tools/main.go", "marker": "// --- Alias Tools", "position": "before", "content": "func pingTool() mcp.Tool {...}\n\nfunc handlePing(...) {...}\n"}
+{"file_path": "cmd/ollama-acp-tools/main.go", "line": 1567, "content": "func pingTool() mcp.Tool {...}\n\nfunc handlePing(...) {...}\n"}
 ```
 
 ## Configuration files

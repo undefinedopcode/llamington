@@ -97,8 +97,9 @@ func (a *Agent) RunStreaming(ctx context.Context, prompt string, callbacks *Agen
 	}
 
 	// Query RAG for relevant context if enabled
+	// Skip RAG lookup for very short prompts (e.g., "Hi", "Thanks", etc.)
 	var ragContext string
-	if a.ragQuery != nil {
+	if a.ragQuery != nil && len(prompt) >= 32 {
 		ragContext = a.ragQuery(ctx, prompt, a.ragMaxK)
 	}
 

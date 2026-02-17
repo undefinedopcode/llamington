@@ -10,7 +10,9 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // AnthropicProvider implements Provider for the Anthropic Messages API.
@@ -38,7 +40,7 @@ func NewAnthropicProvider(baseURL, apiKey string) *AnthropicProvider {
 
 type anthropicRequest struct {
 	Model       string                 `json:"model"`
-	System      string                 `json:"system,omitempty"`
+	System      any                    `json:"system,omitempty"` // string or []anthropicContentBlock (for cache_control)
 	Messages    []anthropicMessage     `json:"messages"`
 	Tools       []anthropicTool        `json:"tools,omitempty"`
 	Stream      bool                   `json:"stream"`
@@ -46,25 +48,34 @@ type anthropicRequest struct {
 	Temperature *float64               `json:"temperature,omitempty"`
 }
 
+// anthropicCacheControl marks a content block for prompt caching.
+type anthropicCacheControl struct {
+	Type string `json:"type"`
+}
+
+var ephemeralCache = &anthropicCacheControl{Type: "ephemeral"}
+
 type anthropicMessage struct {
 	Role    string `json:"role"`
 	Content any    `json:"content"` // string or []anthropicContentBlock
 }
 
 type anthropicContentBlock struct {
-	Type      string          `json:"type"`
-	Text      string          `json:"text,omitempty"`
-	ID        string          `json:"id,omitempty"`         // tool_use block
-	Name      string          `json:"name,omitempty"`       // tool_use block
-	Input     json.RawMessage `json:"input,omitempty"`      // tool_use block
-	ToolUseID string          `json:"tool_use_id,omitempty"` // tool_result block
-	Content   string          `json:"content,omitempty"`     // tool_result block (reuses text for simple results)
+	Type         string                 `json:"type"`
+	Text         string                 `json:"text,omitempty"`
+	ID           string                 `json:"id,omitempty"`          // tool_use block
+	Name         string                 `json:"name,omitempty"`        // tool_use block
+	Input        json.RawMessage        `json:"input,omitempty"`       // tool_use block
+	ToolUseID    string                 `json:"tool_use_id,omitempty"` // tool_result block
+	Content      string                 `json:"content,omitempty"`     // tool_result block
+	CacheControl *anthropicCacheControl `json:"cache_control,omitempty"`
 }
 
 type anthropicTool struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description"`
-	InputSchema json.RawMessage `json:"input_schema"`
+	Name         string                 `json:"name"`
+	Description  string                 `json:"description"`
+	InputSchema  json.RawMessage        `json:"input_schema"`
+	CacheControl *anthropicCacheControl `json:"cache_control,omitempty"`
 }
 
 type anthropicResponse struct {
@@ -79,8 +90,10 @@ type anthropicResponse struct {
 }
 
 type anthropicUsage struct {
-	InputTokens  int `json:"input_tokens"`
-	OutputTokens int `json:"output_tokens"`
+	InputTokens              int `json:"input_tokens"`
+	OutputTokens             int `json:"output_tokens"`
+	CacheCreationInputTokens int `json:"cache_creation_input_tokens,omitempty"`
+	CacheReadInputTokens     int `json:"cache_read_input_tokens,omitempty"`
 }
 
 // Streaming event types
@@ -107,6 +120,9 @@ type anthropicDelta struct {
 	StopReason     string `json:"stop_reason,omitempty"`
 }
 
+// anthropicMaxRetries is the maximum number of retries for rate-limited requests.
+const anthropicMaxRetries = 3
+
 // Chat implements Provider.Chat for Anthropic.
 func (p *AnthropicProvider) Chat(ctx context.Context, req *ChatRequest) (*ChatResponse, error) {
 	anthropicReq := p.buildRequest(req, false)
@@ -118,15 +134,30 @@ func (p *AnthropicProvider) Chat(ctx context.Context, req *ChatRequest) (*ChatRe
 
 	slog.Debug("anthropic non-stream request", "url", p.baseURL+"/v1/messages", "model", anthropicReq.Model)
 
-	httpReq, err := http.NewRequestWithContext(ctx, "POST", p.baseURL+"/v1/messages", bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
-	}
-	p.setHeaders(httpReq)
+	var resp *http.Response
+	for attempt := range anthropicMaxRetries {
+		httpReq, err := http.NewRequestWithContext(ctx, "POST", p.baseURL+"/v1/messages", bytes.NewReader(body))
+		if err != nil {
+			return nil, fmt.Errorf("create request: %w", err)
+		}
+		p.setHeaders(httpReq)
 
-	resp, err := p.client.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("do request: %w", err)
+		resp, err = p.client.Do(httpReq)
+		if err != nil {
+			return nil, fmt.Errorf("do request: %w", err)
+		}
+
+		if !isRetryableStatus(resp.StatusCode) {
+			break
+		}
+
+		retryAfter := parseRetryAfter(resp.Header)
+		resp.Body.Close()
+		slog.Warn("anthropic rate limited, retrying", "status", resp.StatusCode, "retry_after", retryAfter, "attempt", attempt+1)
+
+		if err := sleepWithContext(ctx, retryAfter); err != nil {
+			return nil, err
+		}
 	}
 	defer resp.Body.Close()
 
@@ -167,16 +198,31 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req *ChatRequest, cb
 
 	slog.Debug("anthropic request", "url", p.baseURL+"/v1/messages", "body", string(body))
 
-	httpReq, err := http.NewRequestWithContext(ctx, "POST", p.baseURL+"/v1/messages", bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
-	}
-	p.setHeaders(httpReq)
-	httpReq.Header.Set("Accept", "text/event-stream")
+	var resp *http.Response
+	for attempt := range anthropicMaxRetries {
+		httpReq, err := http.NewRequestWithContext(ctx, "POST", p.baseURL+"/v1/messages", bytes.NewReader(body))
+		if err != nil {
+			return nil, fmt.Errorf("create request: %w", err)
+		}
+		p.setHeaders(httpReq)
+		httpReq.Header.Set("Accept", "text/event-stream")
 
-	resp, err := p.client.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("do request: %w", err)
+		resp, err = p.client.Do(httpReq)
+		if err != nil {
+			return nil, fmt.Errorf("do request: %w", err)
+		}
+
+		if !isRetryableStatus(resp.StatusCode) {
+			break
+		}
+
+		retryAfter := parseRetryAfter(resp.Header)
+		resp.Body.Close()
+		slog.Warn("anthropic rate limited, retrying", "status", resp.StatusCode, "retry_after", retryAfter, "attempt", attempt+1)
+
+		if err := sleepWithContext(ctx, retryAfter); err != nil {
+			return nil, err
+		}
 	}
 	defer resp.Body.Close()
 
@@ -336,6 +382,7 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req *ChatRequest, cb
 	}
 
 	if usage != nil {
+		logAnthropicUsage(usage)
 		result.Usage = &Usage{
 			PromptTokens:     usage.InputTokens,
 			CompletionTokens: usage.OutputTokens,
@@ -349,6 +396,7 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req *ChatRequest, cb
 func (p *AnthropicProvider) setHeaders(req *http.Request) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("anthropic-version", "2023-06-01")
+	req.Header.Set("anthropic-beta", "prompt-caching-2024-07-31")
 	if p.apiKey != "" {
 		req.Header.Set("x-api-key", p.apiKey)
 	}
@@ -370,11 +418,12 @@ func (p *AnthropicProvider) buildRequest(req *ChatRequest, stream bool) *anthrop
 	}
 
 	// Convert messages: extract system prompt, convert roles
+	var systemText string
 	var msgs []anthropicMessage
 	for _, msg := range req.Messages {
 		switch msg.Role {
 		case RoleSystem:
-			anthropicReq.System = msg.Content
+			systemText = msg.Content
 
 		case RoleAssistant:
 			var blocks []anthropicContentBlock
@@ -432,6 +481,35 @@ func (p *AnthropicProvider) buildRequest(req *ChatRequest, stream bool) *anthrop
 			Description: tool.Description,
 			InputSchema: params,
 		})
+	}
+
+	// Apply prompt caching breakpoints:
+	// 1. System prompt (stable across all turns)
+	if systemText != "" {
+		anthropicReq.System = []anthropicContentBlock{{
+			Type:         "text",
+			Text:         systemText,
+			CacheControl: ephemeralCache,
+		}}
+	}
+
+	// 2. Last tool definition (caches system + all tool schemas)
+	if len(anthropicReq.Tools) > 0 {
+		anthropicReq.Tools[len(anthropicReq.Tools)-1].CacheControl = ephemeralCache
+	}
+
+	// 3. Conversation prefix — cache a message near the end so the stable
+	//    history prefix is cached and only the newest messages are uncached.
+	//    Place the breakpoint 2 messages from the end (the "previous turn"
+	//    boundary in most agentic loops).
+	if len(anthropicReq.Messages) >= 3 {
+		idx := len(anthropicReq.Messages) - 2
+		msg := &anthropicReq.Messages[idx]
+		blocks := toContentBlocks(msg.Content)
+		if len(blocks) > 0 {
+			blocks[len(blocks)-1].CacheControl = ephemeralCache
+			msg.Content = blocks
+		}
 	}
 
 	return anthropicReq
@@ -516,6 +594,7 @@ func (p *AnthropicProvider) parseResponse(resp *anthropicResponse) *ChatResponse
 	result.Content = strings.Join(textParts, "")
 
 	if resp.Usage != nil {
+		logAnthropicUsage(resp.Usage)
 		result.Usage = &Usage{
 			PromptTokens:     resp.Usage.InputTokens,
 			CompletionTokens: resp.Usage.OutputTokens,
@@ -524,6 +603,19 @@ func (p *AnthropicProvider) parseResponse(resp *anthropicResponse) *ChatResponse
 	}
 
 	return result
+}
+
+// logAnthropicUsage logs token usage with cache hit/write details.
+func logAnthropicUsage(u *anthropicUsage) {
+	if u == nil {
+		return
+	}
+	slog.Debug("anthropic usage",
+		"input_tokens", u.InputTokens,
+		"output_tokens", u.OutputTokens,
+		"cache_read", u.CacheReadInputTokens,
+		"cache_write", u.CacheCreationInputTokens,
+	)
 }
 
 // mapAnthropicStopReason maps Anthropic stop reasons to the common format.
@@ -539,5 +631,35 @@ func mapAnthropicStopReason(reason string) string {
 		return "stop"
 	default:
 		return reason
+	}
+}
+
+// isRetryableStatus returns true for HTTP status codes that should be retried.
+func isRetryableStatus(status int) bool {
+	return status == 429 || status == 529
+}
+
+// parseRetryAfter extracts the retry delay from response headers.
+// Falls back to 60 seconds if the header is missing or unparseable.
+func parseRetryAfter(h http.Header) time.Duration {
+	val := h.Get("Retry-After")
+	if val == "" {
+		return 60 * time.Second
+	}
+	if secs, err := strconv.Atoi(val); err == nil {
+		return time.Duration(secs) * time.Second
+	}
+	return 60 * time.Second
+}
+
+// sleepWithContext sleeps for the given duration, returning early if ctx is cancelled.
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
 	}
 }

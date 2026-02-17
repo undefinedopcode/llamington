@@ -42,6 +42,8 @@ func (m ModelConfig) ResolveAPIKey() string {
 		return os.Getenv("MISTRAL_API_KEY")
 	case strings.HasPrefix(m.Model, "openai:"):
 		return os.Getenv("OPENAI_API_KEY")
+	case strings.HasPrefix(m.Model, "anthropic:"):
+		return os.Getenv("ANTHROPIC_API_KEY")
 	default:
 		return ""
 	}

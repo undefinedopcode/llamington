@@ -277,13 +277,19 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 	if providerURL == "" {
 		if strings.HasPrefix(b.model, "mistral:") {
 			providerURL = "https://api.mistral.ai"
+		} else if strings.HasPrefix(b.model, "anthropic:") {
+			providerURL = "https://api.anthropic.com"
 		} else {
 			providerURL = "http://localhost:11434"
 		}
 	}
 
 	// Detect provider type from model prefix or URL
-	if strings.HasPrefix(b.model, "openai:") ||
+	// Anthropic must be checked before OpenAI since OpenAI's /v1 check is broad
+	if strings.HasPrefix(b.model, "anthropic:") ||
+		strings.Contains(providerURL, "anthropic.com") {
+		provider = agent.NewAnthropicProvider(providerURL, b.apiKey)
+	} else if strings.HasPrefix(b.model, "openai:") ||
 		strings.HasPrefix(b.model, "mistral:") ||
 		strings.Contains(providerURL, "openai.com") ||
 		strings.Contains(providerURL, "mistral.ai") ||
@@ -1249,24 +1255,32 @@ func (b *Bridge) createSessionConfig(sess *session.Session) (string, error) {
 }
 
 // ListModels returns available models from the current provider.
-// Detects whether to use Ollama or OpenAI API based on model prefix and URL.
+// Detects whether to use Ollama, OpenAI, or Anthropic API based on model prefix and URL.
 func (b *Bridge) ListModels() ([]string, error) {
 	providerURL := b.providerURL
 	if providerURL == "" {
 		if strings.HasPrefix(b.model, "mistral:") {
 			providerURL = "https://api.mistral.ai"
+		} else if strings.HasPrefix(b.model, "anthropic:") {
+			providerURL = "https://api.anthropic.com"
 		} else {
 			providerURL = "http://localhost:11434"
 		}
 	}
 
-	// Detect provider type
+	// Detect provider type — Anthropic before OpenAI (OpenAI's /v1 check is broad)
+	isAnthropic := strings.HasPrefix(b.model, "anthropic:") ||
+		strings.Contains(providerURL, "anthropic.com")
+
 	isOpenAI := strings.HasPrefix(b.model, "openai:") ||
 		strings.HasPrefix(b.model, "mistral:") ||
 		strings.Contains(providerURL, "openai.com") ||
 		strings.Contains(providerURL, "mistral.ai") ||
 		strings.Contains(providerURL, "/v1")
 
+	if isAnthropic {
+		return b.listAnthropicModels(providerURL)
+	}
 	if isOpenAI {
 		return b.listOpenAIModels(providerURL)
 	}
@@ -1331,6 +1345,48 @@ func (b *Bridge) listOpenAIModels(baseURL string) ([]string, error) {
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
 		return nil, fmt.Errorf("API returned %d: %s", resp.StatusCode, string(body))
+	}
+
+	var result struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+
+	var names []string
+	for _, m := range result.Data {
+		names = append(names, m.ID)
+	}
+	return names, nil
+}
+
+// listAnthropicModels queries Anthropic API for available models.
+func (b *Bridge) listAnthropicModels(baseURL string) ([]string, error) {
+	baseURL = strings.TrimSuffix(baseURL, "/")
+	modelsURL := baseURL + "/v1/models"
+
+	req, err := http.NewRequest("GET", modelsURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create request: %w", err)
+	}
+	if b.apiKey != "" {
+		req.Header.Set("x-api-key", b.apiKey)
+	}
+	req.Header.Set("anthropic-version", "2023-06-01")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("connect to Anthropic API at %s: %w", baseURL, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("Anthropic API returned %d: %s", resp.StatusCode, string(body))
 	}
 
 	var result struct {

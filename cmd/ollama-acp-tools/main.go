@@ -75,7 +75,7 @@ func main() {
 func globTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "glob",
-		Description: "Find files by name pattern. Returns list of matching file paths sorted by modification time (newest first). Use ** for recursive matching.",
+		Description: "Find files by name pattern. Returns list of matching file paths sorted by modification time (newest first). Use ** for recursive matching. Tip: Simple filenames like 'main.go' automatically search recursively ('**/main.go').",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
@@ -209,7 +209,7 @@ func grepTool() mcp.Tool {
 				"output_mode": map[string]any{
 					"type":        "string",
 					"enum":        []string{"content", "files_with_matches", "count"},
-					"description": "Output format (optional, default: 'content'). 'content' = file:line:text, 'files_with_matches' = file paths only, 'count' = file:count",
+					"description": "Output format (optional, default: 'content'). 'content' = shows matching lines (best for most uses), 'files_with_matches' = just file paths (when you only need to know WHICH files match), 'count' = count per file (for statistics)",
 				},
 			},
 			Required: []string{"pattern"},
@@ -409,7 +409,7 @@ const (
 func readTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "read",
-		Description: "Read file contents with line numbers (format: '     1\\tline text'). Use offset/limit to read specific sections of large files.",
+		Description: "Read file contents with line numbers (format: '     1\\tline text'). Use offset/limit to read specific sections of large files. Examples: offset=100, limit=50 to read lines 100-150.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
@@ -560,7 +560,7 @@ func handleRead(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 func editTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "edit",
-		Description: "Modify an EXISTING file by replacing text. MUST read the file first. old_string must match file content exactly (including whitespace). For new files, use write instead.",
+		Description: "Modify an EXISTING file by replacing text. Use when you know the exact text to replace. MUST read the file first. old_string must match file content exactly (including whitespace). For new files, use write instead. For line-based edits, use replace_lines.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
@@ -950,7 +950,7 @@ func handleWrite(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRes
 func insertTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "insert",
-		Description: "Insert content into a file. Two modes: (1) Line mode: insert before a specific line number (use symbols tool to find line numbers). (2) Marker mode: insert before/after a unique marker line. Provide either 'line' or 'marker'+'position', not both.",
+		Description: "Insert new content into an EXISTING file. Use EITHER 'line' (number) OR 'marker' (text) + 'position' (before/after). Use symbols tool first to find line numbers. Examples: Insert before line 42, or insert after '// --- Section Name'.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
@@ -1140,7 +1140,7 @@ func handleInsert(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRe
 func replaceLinesTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "replace_lines",
-		Description: "Replace a range of lines in a file. Use the symbols tool to find line ranges for functions, classes, and other blocks.",
+		Description: "Replace a range of lines in a file. Use when you know the line range (e.g., from symbols tool) and want to replace entire functions/blocks. For text-based replacement, use edit instead. Use the symbols tool to find line ranges.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
@@ -1273,7 +1273,7 @@ func handleReplaceLines(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 func symbolsTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "symbols",
-		Description: "Parse a source file and return a structural outline showing functions, classes, structs, and other top-level symbols with their line ranges. Useful for understanding file structure before using insert or edit.",
+		Description: "Parse a source file and return a structural outline showing functions, classes, structs, and other top-level symbols with their line ranges. Use this BEFORE editing to find exact line numbers for insert or replace_lines tools. Useful for understanding file structure.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
@@ -1420,7 +1420,7 @@ func formatSymbolOutline(b *strings.Builder, sym *symbolextractor.Symbol, depth 
 func statTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "stat",
-		Description: "Get file metadata without reading content. Returns size, line count, file type, and modification time.",
+		Description: "Get file metadata without reading content. Returns size, line count, file type, and modification time. Use this BEFORE read for large files to check size and decide offset/limit.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
@@ -1571,7 +1571,7 @@ func isBinaryFile(path string) (bool, error) {
 func treeTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "tree",
-		Description: "Display directory structure in a tree-like format. Shows visual hierarchy of directories and files.",
+		Description: "Display directory structure in a tree-like format. Shows visual hierarchy of directories and files. Examples: depth=2 for shallow view, show_files=false for directories only.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
@@ -1781,7 +1781,7 @@ func handleStrReplaceEditor(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 func webFetchTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "web_fetch",
-		Description: "Fetch and summarize a requested URL. Fetches the page content, converts to markdown, and creates a fresh model context to summarize the page based on optional question.",
+		Description: "Fetch a URL and convert to markdown. Returns page content with optional offset/limit for large pages. Use web_search first to find relevant URLs.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{

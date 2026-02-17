@@ -65,18 +65,18 @@ func (b *Bridge) SetRAGConfig(cfg *rag.Config) {
 var toolDescriptions = map[string]string{
 	"recall":        "Search project knowledge base for conventions, patterns, or documentation. Use when unsure how something works in this codebase.",
 	"bash":          "Run **shell** commands (git, make, npm, go build). Output is rendered through a virtual terminal for clean text.",
-	"glob":          "Find files by name pattern. Examples: \"**/*.go\", \"src/**/*.ts\"",
+	"glob":          "Find files by name pattern. Examples: \"**/*.go\", \"src/**/*.ts\". Tip: Simple filenames automatically search recursively.",
 	"tree":          "Display directory structure in a tree-like format. Shows visual hierarchy of directories and files.",
-	"stat":          "Get file metadata (size, line count, type) without reading content. Check file info before reading large files.",
+	"stat":          "Get file metadata (size, line count, type) without reading content. Use BEFORE read for large files to check size.",
 	"grep":          "Search inside files with regex. Args: pattern (required), glob (filter files), path",
-	"read":          "View file contents. Args: file_path, offset, limit",
-	"insert":        "Insert new text in EXISTING file. Args: file_path, content, and EITHER: line (1 based line number to insert BEFORE) OR position and marker.",
-	"replace_lines": "Replace line range in EXISTING file. Args: file_path, new_content, start_line, end_line.",
-	"symbols":       "Get symbol information for EXISTING file. Args: file_path. Use to get exact line ranges for replace_lines and insert.",
-	"edit":          "Replace text in EXISTING file. Args: file_path, old_string (must match file exactly), new_string",
+	"read":          "View file contents with line numbers. Args: file_path, offset, limit. Example: offset=100, limit=50 for lines 100-150.",
+	"insert":        "Insert new content into EXISTING file. Use symbols first to find line numbers. Args: file_path, content, and EITHER: line OR marker+position.",
+	"replace_lines": "Replace line range in EXISTING file. Use when you know the line range (from symbols). For text-based replacement, use edit instead.",
+	"symbols":       "Parse file structure to get functions/classes with line ranges. Use this BEFORE editing to find exact line numbers for insert or replace_lines.",
+	"edit":          "Replace text in EXISTING file. Use when you know the exact text to replace. MUST read first. Args: file_path, old_string (must match exactly), new_string",
 	"write":         "Create NEW file only. Args: file_path, content",
 	"web_search":    "Search the web via DuckDuckGo. Returns titles, URLs, and snippets. Use to find docs, APIs, or answers.",
-	"web_fetch":     "Fetch a URL and convert to markdown. Args: url (required), question (optional focus), offset, limit",
+	"web_fetch":     "Fetch a URL and convert to markdown. Use web_search first to find relevant URLs. Args: url (required), offset, limit",
 	"plan":          "Create a step-by-step plan for multi-step tasks. Break complex work into concrete, actionable steps.",
 	"plan_update":   "Update the status of a plan step as you work through it.",
 	"plan_status":   "Check current plan progress and remaining steps.",
@@ -157,7 +157,10 @@ Current directory: %s
 - Find files by name: Use glob specifying pattern.
 - Search inside files: Use grep, specifying match pattern.
 - View contents of file: read
-- Editing existing file: read first to see content, then use an editing tool (old_string must match file content exactly)
+- Check file size before reading: stat
+- Find line numbers for editing: symbols
+- EXISTING file with known text: read THEN edit (old_string must match exactly)
+- EXISTING file with line numbers: symbols THEN replace_lines or insert
 - Create a new file: use write
 - Look up documentation, APIs, or external info: use web_search then web_fetch on relevant results.
 - Always verify correct tool parameters.

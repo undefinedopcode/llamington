@@ -83,9 +83,11 @@ type ChatResponse struct {
 
 // Usage contains token usage information.
 type Usage struct {
-	PromptTokens     int `json:"prompt_tokens"`
-	CompletionTokens int `json:"completion_tokens"`
-	TotalTokens      int `json:"total_tokens"`
+	PromptTokens         int `json:"prompt_tokens"`
+	CompletionTokens     int `json:"completion_tokens"`
+	TotalTokens          int `json:"total_tokens"`
+	CacheWriteTokens     int `json:"cache_write_tokens,omitempty"`     // Anthropic: tokens written to cache
+	CacheReadTokens      int `json:"cache_read_tokens,omitempty"`      // Anthropic: tokens read from cache
 }
 
 // StreamCallback is called for each chunk during streaming.

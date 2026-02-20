@@ -24,6 +24,17 @@ type Agent struct {
 	maxToolResult  int             // Max tokens for tool results (0 = no limit)
 	ragQuery       RAGQueryFunc    // Optional RAG query function
 	ragMaxK        int             // Max fragments for RAG queries
+	cacheStats     CacheStats      // Cache performance metrics (Anthropic only)
+}
+
+// CacheStats tracks prompt caching performance for Anthropic API.
+type CacheStats struct {
+	TotalRequests         int // Total API requests made
+	CacheWriteTokens      int // Tokens written to cache (cache misses)
+	CacheReadTokens       int // Tokens read from cache (cache hits)
+	LastCacheWriteTokens  int // Cache write tokens from last request
+	LastCacheReadTokens   int // Cache read tokens from last request
+	ProviderSupported     bool // Whether the current provider supports caching
 }
 
 // Option configures an Agent.
@@ -77,6 +88,10 @@ func New(provider Provider, opts ...Option) *Agent {
 		maxTurns:      50,   // Default limit
 		maxToolResult: 4096, // Default max tool result size
 	}
+	// Check if provider supports caching (currently only Anthropic)
+	_, isAnthropicProvider := provider.(*AnthropicProvider)
+	a.cacheStats.ProviderSupported = isAnthropicProvider
+	
 	for _, opt := range opts {
 		opt(a)
 	}
@@ -171,6 +186,20 @@ func (a *Agent) RunStreaming(ctx context.Context, prompt string, callbacks *Agen
 		}
 
 		slog.Debug("agent got response", "content_len", len(resp.Content), "tool_calls", len(resp.ToolCalls))
+
+			// Track cache usage stats if available (Anthropic only)
+			if resp.Usage != nil {
+				a.cacheStats.TotalRequests++
+				a.cacheStats.CacheWriteTokens += resp.Usage.CacheWriteTokens
+				a.cacheStats.CacheReadTokens += resp.Usage.CacheReadTokens
+				a.cacheStats.LastCacheWriteTokens = resp.Usage.CacheWriteTokens
+				a.cacheStats.LastCacheReadTokens = resp.Usage.CacheReadTokens
+				// Mark as supported if we've seen any cache activity
+				if resp.Usage.CacheWriteTokens > 0 || resp.Usage.CacheReadTokens > 0 {
+					a.cacheStats.ProviderSupported = true
+				}
+			}
+
 
 		// Build assistant message
 		assistantMsg := Message{
@@ -694,6 +723,12 @@ func (a *Agent) CompactHistory() string {
 }
 
 // Close cleans up agent resources.
+
+// CacheStats returns cache performance metrics.
+func (a *Agent) CacheStats() CacheStats {
+	return a.cacheStats
+}
+
 func (a *Agent) Close() error {
 	return nil
 }

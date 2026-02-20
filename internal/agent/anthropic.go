@@ -387,6 +387,8 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req *ChatRequest, cb
 			PromptTokens:     usage.InputTokens,
 			CompletionTokens: usage.OutputTokens,
 			TotalTokens:      usage.InputTokens + usage.OutputTokens,
+			CacheWriteTokens: usage.CacheCreationInputTokens,
+			CacheReadTokens:  usage.CacheReadInputTokens,
 		}
 	}
 

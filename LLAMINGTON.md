@@ -66,8 +66,20 @@ Look at existing tools like `bashTool()`/`handleBash()` for examples with parame
 
 ## Configuration files
 - Server config: `~/.ollama-acp/config.yaml` (internal/config/config.go)
+- Server .env: `~/.ollama-acp/.env` (for API keys: ANTHROPIC_API_KEY, MISTRAL_API_KEY, OPENAI_API_KEY)
 - TUI config: `~/.llamington/settings.json` (internal/llamington/config.go)
+- TUI .env: `~/.llamington/.env` (for API keys)
 - RAG knowledge: `LLAMINGTON.md` in project root, or `~/.llamington/knowledge/default.md`
+
+### API Key Resolution
+API keys are resolved in this order:
+1. Command-line flag: `-api-key=<key>`
+2. Config file: `apiKey:` field in YAML/JSON
+3. Environment variable (auto-detected by model prefix):
+   - `anthropic:*` → `ANTHROPIC_API_KEY`
+   - `mistral:*` → `MISTRAL_API_KEY`
+   - `openai:*` → `OPENAI_API_KEY`
+4. .env file: Loaded automatically from `~/.ollama-acp/.env` or `~/.llamington/.env`
 
 ## How the agent loop works
 1. User prompt added to messages (internal/agent/agent.go RunStreaming)

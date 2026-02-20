@@ -1,14 +1,17 @@
-package llamington
+// Package config provides configuration loading for ollama-acp.
+package config
 
 import (
 	"bufio"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
 // LoadEnvFile reads a .env file and sets environment variables.
 // Lines starting with # and blank lines are skipped.
 // Format: KEY=VALUE (quotes around values are stripped).
+// If the file doesn't exist, no error is returned.
 func LoadEnvFile(path string) error {
 	path = expandPath(path)
 
@@ -48,4 +51,16 @@ func LoadEnvFile(path string) error {
 	}
 
 	return scanner.Err()
+}
+
+// expandPath expands a path starting with ~/ to the user's home directory.
+func expandPath(path string) string {
+	if len(path) >= 2 && path[:2] == "~/" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return path
+		}
+		return filepath.Join(home, path[2:])
+	}
+	return path
 }

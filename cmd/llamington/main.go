@@ -11,6 +11,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/internal/llamington"
 )
 
@@ -21,7 +22,7 @@ func main() {
 	flag.Parse()
 
 	// Load .env file for API keys and other env vars
-	llamington.LoadEnvFile("~/.llamington/.env")
+	config.LoadEnvFile("~/.llamington/.env")
 
 	// Load config
 	cfg, err := llamington.LoadConfig(*configPath)

@@ -48,6 +48,11 @@ func main() {
 	contextSize := flag.Int("context-size", 0, "Context window size in tokens (0 = auto-detect)")
 	flag.Parse()
 
+	// Load .env file for API keys and other environment variables
+	if err := config.LoadEnvFile("~/.ollama-acp/.env"); err != nil {
+		slog.Warn("failed to load .env file", "error", err)
+	}
+
 	// Load configuration
 	cfg, err := config.Load(*configPath)
 	if err != nil {

@@ -182,6 +182,7 @@ func (s *Server) handleInitialize(ctx context.Context, params json.RawMessage) (
 				{Name: "clear", Description: "Clear conversation history"},
 				{Name: "compact", Description: "Compress context by summarizing old messages"},
 				{Name: "context", Description: "Show token usage and context info"},
+				{Name: "cache", Description: "Show prompt caching statistics (Anthropic only)"},
 				{Name: "model", Description: "Show or switch model (preserves context)", Args: "[name]"},
 				{Name: "models", Description: "List available Ollama models"},
 				{Name: "time", Description: "Display current time"},
@@ -611,6 +612,7 @@ func (s *Server) handleSlashCommand(ctx context.Context, sess *session.Session, 
 		result += "  /clear          - Clear conversation history\n"
 		result += "  /compact        - Compress context by summarizing old messages\n"
 		result += "  /context        - Show token usage and context info\n"
+		result += "  /cache          - Show prompt caching statistics (Anthropic only)\n"
 		result += "  /model [name]   - Show or switch model (preserves context)\n"
 		result += "  /models         - List available models from provider\n"
 		result += "  /rag            - Show RAG status\n"
@@ -661,6 +663,43 @@ func (s *Server) handleSlashCommand(ctx context.Context, sess *session.Session, 
 		} else {
 			result = "No active session."
 		}
+
+	case "cache":
+		// Show cache performance statistics (Anthropic only)
+		if agent := sess.Agent(); agent != nil {
+			stats := agent.CacheStats()
+			if !stats.ProviderSupported {
+				result = fmt.Sprintf("Unavailable for '%s' (Anthropic only)", agent.Model())
+			} else if stats.TotalRequests == 0 {
+				result = "No cache statistics yet (no requests made)"
+			} else {
+				// Calculate metrics
+				totalCacheTokens := stats.CacheWriteTokens + stats.CacheReadTokens
+				var hitRate float64
+				if totalCacheTokens > 0 {
+					hitRate = float64(stats.CacheReadTokens) / float64(totalCacheTokens) * 100
+				}
+				
+				result = fmt.Sprintf("Prompt Cache Statistics:\n"+
+					"Total requests: %d\n"+
+					"Cache write tokens: %d (cache misses)\n"+
+					"Cache read tokens: %d (cache hits)\n"+
+					"Cache hit rate: %.1f%%\n\n"+
+					"Last request:\n"+
+					"  Write: %d tokens\n"+
+					"  Read: %d tokens",
+					stats.TotalRequests,
+					stats.CacheWriteTokens,
+					stats.CacheReadTokens,
+					hitRate,
+					stats.LastCacheWriteTokens,
+					stats.LastCacheReadTokens,
+				)
+			}
+		} else {
+			result = "No active session."
+		}
+
 
 	case "model":
 		// Show or switch model

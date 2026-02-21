@@ -123,7 +123,7 @@ func Load(path string) (*Config, error) {
 	}
 
 	// Resolve API key from environment if not set in config
-	cfg.APIKey = resolveAPIKey(cfg.Model, cfg.APIKey)
+	cfg.APIKey = ResolveAPIKey(cfg.Model, cfg.APIKey)
 
 	return cfg, nil
 }
@@ -133,13 +133,13 @@ func DefaultConfigPath() string {
 	return "~/.ollama-acp/config.yaml"
 }
 
-// resolveAPIKey returns the API key for a model.
+// ResolveAPIKey returns the API key for a model.
 // If apiKey is provided, it is returned directly. Otherwise, falls back to
 // environment variables based on model prefix:
 //   - anthropic:* -> ANTHROPIC_API_KEY
 //   - mistral:* -> MISTRAL_API_KEY
 //   - openai:* -> OPENAI_API_KEY
-func resolveAPIKey(model, apiKey string) string {
+func ResolveAPIKey(model, apiKey string) string {
 	if apiKey != "" {
 		return apiKey
 	}

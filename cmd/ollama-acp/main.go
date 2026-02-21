@@ -63,6 +63,10 @@ func main() {
 	// Apply overrides
 	if *model != "" {
 		cfg.Model = *model
+		// Re-resolve API key if model was overridden and no explicit API key was provided
+		if *apiKey == "" && cfg.APIKey == "" {
+			cfg.APIKey = config.ResolveAPIKey(cfg.Model, "")
+		}
 	}
 	if *providerURL != "" {
 		cfg.ProviderURL = *providerURL

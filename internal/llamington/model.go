@@ -2361,16 +2361,16 @@ func (m Model) renderBanner() string {
 
 	// Random tips that rotate each session
 	tips := []string{
-		"Press Ctrl+P to view conversation history",
-		"Use /model to switch models mid-chat",
-		"Ctrl+S opens the scratchpad for notes",
-		"Press Ctrl+C twice to exit quickly",
-		"Use Tab to autocomplete commands",
-		"Press Ctrl+R to retry the last response",
-		"Use /clear to start a fresh conversation",
-		"Press ? for keyboard shortcuts",
-		"Use /help to see all available commands",
-		"Press Ctrl+Z to undo your last message",
+		"Press Ctrl+O to switch models",
+		"Type / to open the command picker",
+		"Use /resume to continue a past session",
+		"Press Ctrl+C to cancel a streaming response",
+		"Use Tab to toggle tool expansion",
+		"Try /prompt to customize the system prompt",
+		"Press Up/Down arrows for input history",
+		"Use /theme to change the color scheme",
+		"Try Shift+Tab to expand all tool details",
+		"Use /tasks to check background operations",
 	}
 	tip := tips[rand.Intn(len(tips))]
 

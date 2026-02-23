@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"log/slog"
+	"math/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -2345,12 +2346,66 @@ func (m Model) formatConnectionError(err error) string {
 }
 
 func (m Model) renderBanner() string {
+	// Random lamington faces - different expressions each time
+	faces := []string{
+		"◠  ‿  ◠", // happy
+		"◉  ◡  ◉", // excited
+		"◠  _  ◠", // thinking
+		"●  ◕  ●", // focused
+		"◠  ω  ◠", // cute
+		"◕  ‿  ◕", // cheerful
+		"◉  ◠  ◉", // surprised
+		"◠  ▽  ◠", // content
+	}
+	face := faces[rand.Intn(len(faces))]
+
+	// Random tips that rotate each session
+	tips := []string{
+		"Press Ctrl+P to view conversation history",
+		"Use /model to switch models mid-chat",
+		"Ctrl+S opens the scratchpad for notes",
+		"Press Ctrl+C twice to exit quickly",
+		"Use Tab to autocomplete commands",
+		"Press Ctrl+R to retry the last response",
+		"Use /clear to start a fresh conversation",
+		"Press ? for keyboard shortcuts",
+		"Use /help to see all available commands",
+		"Press Ctrl+Z to undo your last message",
+	}
+	tip := tips[rand.Intn(len(tips))]
+
+	// Generate random sprinkle positions for coconut flakes
+	// The ░ characters are at positions 1-9 in lines 2 and 4
+	sprinkleChars := []string{"░", "·", "•", "°"}
+	
+	// Line 2 sprinkles (top chocolate layer)
+	line2 := "│"
+	for i := 0; i < 9; i++ {
+		if rand.Intn(4) == 0 {
+			line2 += sprinkleChars[rand.Intn(len(sprinkleChars))]
+		} else {
+			line2 += "░"
+		}
+	}
+	line2 += "│"
+
+	// Line 4 sprinkles (bottom chocolate layer)  
+	line4 := "│"
+	for i := 0; i < 9; i++ {
+		if rand.Intn(4) == 0 {
+			line4 += sprinkleChars[rand.Intn(len(sprinkleChars))]
+		} else {
+			line4 += "░"
+		}
+	}
+	line4 += "│"
+
 	// Cute lamington ASCII art - a happy chocolate-coated coconut cube
 	logoLines := []string{
 		"╭─────────╮",
-		"│░░░░░░░░░│",
-		"│ ◠  ‿  ◠ │",
-		"│░░░░░░░░░│",
+		line2,
+		"│ " + face + " │",
+		line4,
 		"╰─O─────O─╯",
 	}
 
@@ -2378,6 +2433,10 @@ func (m Model) renderBanner() string {
 		Foreground(lipgloss.Color("#98FB98")).
 		Render(m.cwd)
 
+	tipStyle := lipgloss.NewStyle().
+		Foreground(lipgloss.Color("#FFD700")). // Gold
+		Render("💡 " + tip)
+
 	// Text lines to show next to the logo
 	textLines := []string{
 		"",
@@ -2397,6 +2456,11 @@ func (m Model) renderBanner() string {
 		content.WriteString("\n")
 	}
 
+	// Add tip line below the logo
+	content.WriteString("  ")
+	content.WriteString(tipStyle)
+	content.WriteString("\n")
+
 	// Calculate box width
 	boxWidth := m.width - 4
 	if boxWidth < 40 {
@@ -2405,7 +2469,7 @@ func (m Model) renderBanner() string {
 
 	boxStyle := lipgloss.NewStyle().
 		Padding(0, 1).
-		Width(boxWidth).Height(5)
+		Width(boxWidth).Height(6)
 
 	return boxStyle.Render(content.String())
 }

@@ -1170,6 +1170,74 @@ func highlightLine(code, filename, themeName string) string {
 	return highlightLineWithBackground(code, filename, themeName, "", 0)
 }
 
+// highlightDiffLine renders a diff line with line number and +/- prefix inside the colored background.
+// The line number is colored with lineNumFg (e.g., light red for removals, light green for additions).
+// The diffPrefix should be "-" or "+" to indicate removal or addition.
+func highlightDiffLine(lineNum, lineNumWidth int, line, diffPrefix, filename, themeName, bgColor, lineNumFg string, padWidth int) string {
+	// Expand tabs in the line content
+	line = expandTabs(line, 4)
+
+	// Calculate line number area width (just the line number + space, NOT the diff prefix)
+	lineNumAreaWidth := 0
+	if lineNum > 0 {
+		lineNumAreaWidth = lineNumWidth + 1 // line number digits + trailing space
+	}
+
+	// Calculate available width for code (after line number and diff prefix + space)
+	codeWidth := padWidth - lineNumAreaWidth - 2 // -2 for diff prefix + space
+	if codeWidth < 10 {
+		codeWidth = 10
+	}
+
+	// Truncate line if needed
+	if len(line) > codeWidth {
+		line = line[:codeWidth-3] + "..."
+	}
+
+	// Get ANSI codes for colors
+	bgAnsi := hexToAnsiBackground(bgColor)
+	fgAnsi := hexToAnsiForeground(lineNumFg)
+
+	// Build the code part for syntax highlighting (just the content, no diff prefix)
+	// This will be padded to fill the remaining width after line number and diff prefix
+	highlighted := highlightLineWithBackground(line, filename, themeName, bgColor, padWidth-lineNumAreaWidth-2)
+
+	var result strings.Builder
+
+	// Start with background color
+	result.WriteString(bgAnsi)
+
+	// Write line number with its foreground color
+	if lineNum > 0 && lineNumFg != "" {
+		result.WriteString(fgAnsi)
+		result.WriteString(fmt.Sprintf("%*d ", lineNumWidth, lineNum))
+	}
+
+	// Write diff prefix (+/-) with the same foreground color as line number
+	if lineNumFg != "" {
+		result.WriteString(fgAnsi)
+	}
+	result.WriteString(diffPrefix)
+	result.WriteString(" ")
+
+	// Now append the highlighted code (which already has background and is padded)
+	// Strip the leading background since we already started with one
+	highlightedCode := strings.TrimPrefix(highlighted, bgAnsi)
+	result.WriteString(highlightedCode)
+
+	return result.String()
+}
+
+// hexToAnsiForeground converts a hex color like "#ff8888" to a 24-bit true-color
+// ANSI foreground sequence. Returns an empty string if the color cannot be parsed.
+func hexToAnsiForeground(hexColor string) string {
+	r, g, b := parseHexColor(hexColor)
+	if r < 0 {
+		return ""
+	}
+	return fmt.Sprintf("\x1b[38;2;%d;%d;%dm", r, g, b)
+}
+
 // highlightLineWithBackground applies chroma syntax highlighting with a forced background color.
 // The background color should be a hex color like "#2d4a2d". This post-processes the chroma
 // output to inject the background after every ANSI reset, ensuring the background persists
@@ -2803,62 +2871,52 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 			}
 		}
 
-	case strings.Contains(name, "edit"):
-		// Show diff-like output with syntax highlighting and background
-		filePath := extractJSONField(tc.RawInput, "file_path")
-		oldStr := extractJSONField(tc.RawInput, "old_string")
-		newStr := extractJSONField(tc.RawInput, "new_string")
-		// Extract start line number from tool output (e.g. "(lines 42-45)")
-		startLine := 0
-		if tc.RawOutput != "" {
-			outputText := extractMCPText(tc.RawOutput)
-			startLine = extractStartLine(outputText)
-		}
-		diffWidth := wrapWidth - len(indent)
-		// Calculate gutter width for line numbers
-		gutterWidth := 0
-		if startLine > 0 {
-			oldLines := strings.Split(oldStr, "\n")
-			newLines := strings.Split(newStr, "\n")
-			maxLineNum := startLine + len(oldLines) - 1
-			endNew := startLine + len(newLines) - 1
-			if endNew > maxLineNum {
-				maxLineNum = endNew
+		case strings.Contains(name, "edit"):
+			// Show diff-like output with syntax highlighting and background
+			filePath := extractJSONField(tc.RawInput, "file_path")
+			oldStr := extractJSONField(tc.RawInput, "old_string")
+			newStr := extractJSONField(tc.RawInput, "new_string")
+			// Extract start line number from tool output (e.g. "(lines 42-45)")
+			startLine := 0
+			if tc.RawOutput != "" {
+				outputText := extractMCPText(tc.RawOutput)
+				startLine = extractStartLine(outputText)
 			}
-			gutterWidth = len(fmt.Sprintf("%d", maxLineNum)) + 1 // +1 for separator
-			diffWidth -= gutterWidth
-		}
-		gutterStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#666666"))
-		if oldStr != "" || newStr != "" {
-			for i, line := range strings.Split(oldStr, "\n") {
-				line = expandTabs(line, 4)
-				if len(line) > diffWidth-2 {
-					line = line[:diffWidth-5] + "..."
+			diffWidth := wrapWidth - len(indent)
+			// Calculate gutter width for line numbers
+			gutterWidth := 0
+			if startLine > 0 {
+				oldLines := strings.Split(oldStr, "\n")
+				newLines := strings.Split(newStr, "\n")
+				maxLineNum := startLine + len(oldLines) - 1
+				endNew := startLine + len(newLines) - 1
+				if endNew > maxLineNum {
+					maxLineNum = endNew
 				}
-				highlighted := highlightLineWithBackground("- "+line, filePath, m.themeName, m.styles.ToolDiffRemoveBg, diffWidth)
-				b.WriteString(indent)
-				if startLine > 0 {
-					lineNum := fmt.Sprintf("%*d ", gutterWidth-1, startLine+i)
-					b.WriteString(gutterStyle.Render(lineNum))
-				}
-				b.WriteString(highlighted)
-				b.WriteString("\n")
+				gutterWidth = len(fmt.Sprintf("%d", maxLineNum))
 			}
-			for i, line := range strings.Split(newStr, "\n") {
-				line = expandTabs(line, 4)
-				if len(line) > diffWidth-2 {
-					line = line[:diffWidth-5] + "..."
+			if oldStr != "" || newStr != "" {
+				for i, line := range strings.Split(oldStr, "\n") {
+					lineNum := 0
+					if startLine > 0 {
+						lineNum = startLine + i
+					}
+					highlighted := highlightDiffLine(lineNum, gutterWidth, line, "-", filePath, m.themeName, m.styles.ToolDiffRemoveBg, m.styles.ToolDiffRemoveLineNum, diffWidth)
+					b.WriteString(indent)
+					b.WriteString(highlighted)
+					b.WriteString("\n")
 				}
-				highlighted := highlightLineWithBackground("+ "+line, filePath, m.themeName, m.styles.ToolDiffAddBg, diffWidth)
-				b.WriteString(indent)
-				if startLine > 0 {
-					lineNum := fmt.Sprintf("%*d ", gutterWidth-1, startLine+i)
-					b.WriteString(gutterStyle.Render(lineNum))
+				for i, line := range strings.Split(newStr, "\n") {
+					lineNum := 0
+					if startLine > 0 {
+						lineNum = startLine + i
+					}
+					highlighted := highlightDiffLine(lineNum, gutterWidth, line, "+", filePath, m.themeName, m.styles.ToolDiffAddBg, m.styles.ToolDiffAddLineNum, diffWidth)
+					b.WriteString(indent)
+					b.WriteString(highlighted)
+					b.WriteString("\n")
 				}
-				b.WriteString(highlighted)
-				b.WriteString("\n")
 			}
-		}
 
 	case strings.Contains(name, "read"):
 		// Show file preview
@@ -2942,62 +3000,52 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 			}
 		}
 
-	case strings.Contains(name, "replace_lines"):
-		// Show diff-like output with syntax highlighting (similar to edit)
-		filePath := extractJSONField(tc.RawInput, "file_path")
-		newStr := extractJSONField(tc.RawInput, "new_content")
-		// Old content comes from the tool output JSON
-		oldStr := extractJSONField(extractMCPText(tc.RawOutput), "old_content")
-		// Get start line from input args
-		rlStartLine := 0
-		if s := extractJSONNumber(tc.RawInput, "start_line"); s != "" {
-			rlStartLine, _ = strconv.Atoi(s)
-		}
-		diffWidth := wrapWidth - len(indent)
-		// Calculate gutter width for line numbers
-		rlGutterWidth := 0
-		if rlStartLine > 0 {
-			oldLines := strings.Split(oldStr, "\n")
-			newLines := strings.Split(newStr, "\n")
-			maxLineNum := rlStartLine + len(oldLines) - 1
-			endNew := rlStartLine + len(newLines) - 1
-			if endNew > maxLineNum {
-				maxLineNum = endNew
+		case strings.Contains(name, "replace_lines"):
+			// Show diff-like output with syntax highlighting (similar to edit)
+			filePath := extractJSONField(tc.RawInput, "file_path")
+			newStr := extractJSONField(tc.RawInput, "new_content")
+			// Old content comes from the tool output JSON
+			oldStr := extractJSONField(extractMCPText(tc.RawOutput), "old_content")
+			// Get start line from input args
+			rlStartLine := 0
+			if s := extractJSONNumber(tc.RawInput, "start_line"); s != "" {
+				rlStartLine, _ = strconv.Atoi(s)
 			}
-			rlGutterWidth = len(fmt.Sprintf("%d", maxLineNum)) + 1
-			diffWidth -= rlGutterWidth
-		}
-		rlGutterStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#666666"))
-		if oldStr != "" || newStr != "" {
-			for i, line := range strings.Split(oldStr, "\n") {
-				line = expandTabs(line, 4)
-				if len(line) > diffWidth-2 {
-					line = line[:diffWidth-5] + "..."
+			diffWidth := wrapWidth - len(indent)
+			// Calculate gutter width for line numbers
+			rlGutterWidth := 0
+			if rlStartLine > 0 {
+				oldLines := strings.Split(oldStr, "\n")
+				newLines := strings.Split(newStr, "\n")
+				maxLineNum := rlStartLine + len(oldLines) - 1
+				endNew := rlStartLine + len(newLines) - 1
+				if endNew > maxLineNum {
+					maxLineNum = endNew
 				}
-				highlighted := highlightLineWithBackground("- "+line, filePath, m.themeName, m.styles.ToolDiffRemoveBg, diffWidth)
-				b.WriteString(indent)
-				if rlStartLine > 0 {
-					lineNum := fmt.Sprintf("%*d ", rlGutterWidth-1, rlStartLine+i)
-					b.WriteString(rlGutterStyle.Render(lineNum))
-				}
-				b.WriteString(highlighted)
-				b.WriteString("\n")
+				rlGutterWidth = len(fmt.Sprintf("%d", maxLineNum))
 			}
-			for i, line := range strings.Split(newStr, "\n") {
-				line = expandTabs(line, 4)
-				if len(line) > diffWidth-2 {
-					line = line[:diffWidth-5] + "..."
+			if oldStr != "" || newStr != "" {
+				for i, line := range strings.Split(oldStr, "\n") {
+					lineNum := 0
+					if rlStartLine > 0 {
+						lineNum = rlStartLine + i
+					}
+					highlighted := highlightDiffLine(lineNum, rlGutterWidth, line, "-", filePath, m.themeName, m.styles.ToolDiffRemoveBg, m.styles.ToolDiffRemoveLineNum, diffWidth)
+					b.WriteString(indent)
+					b.WriteString(highlighted)
+					b.WriteString("\n")
 				}
-				highlighted := highlightLineWithBackground("+ "+line, filePath, m.themeName, m.styles.ToolDiffAddBg, diffWidth)
-				b.WriteString(indent)
-				if rlStartLine > 0 {
-					lineNum := fmt.Sprintf("%*d ", rlGutterWidth-1, rlStartLine+i)
-					b.WriteString(rlGutterStyle.Render(lineNum))
+				for i, line := range strings.Split(newStr, "\n") {
+					lineNum := 0
+					if rlStartLine > 0 {
+						lineNum = rlStartLine + i
+					}
+					highlighted := highlightDiffLine(lineNum, rlGutterWidth, line, "+", filePath, m.themeName, m.styles.ToolDiffAddBg, m.styles.ToolDiffAddLineNum, diffWidth)
+					b.WriteString(indent)
+					b.WriteString(highlighted)
+					b.WriteString("\n")
 				}
-				b.WriteString(highlighted)
-				b.WriteString("\n")
 			}
-		}
 
 	case name == "plan" || strings.HasPrefix(name, "plan_update") || strings.HasPrefix(name, "plan_status"):
 		if tc.RawOutput != "" {

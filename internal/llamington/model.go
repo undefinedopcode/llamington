@@ -2776,10 +2776,22 @@ func extractJSONField(jsonStr, field string) string {
 		idx := strings.Index(jsonStr, search)
 		if idx >= 0 {
 			start := idx + len(search)
-			end := strings.Index(jsonStr[start:], `"`)
-			if end >= 0 {
-				value := jsonStr[start : start+end]
-				return unescapeJSON(value)
+			// Scan character by character to find the closing quote,
+			// properly handling escape sequences like \" and \\
+			i := start
+			for i < len(jsonStr) {
+				ch := jsonStr[i]
+				if ch == '\\' && i+1 < len(jsonStr) {
+					// Skip escaped character (including \", \\, \n, etc.)
+					i += 2
+					continue
+				}
+				if ch == '"' {
+					// Found the closing quote
+					value := jsonStr[start:i]
+					return unescapeJSON(value)
+				}
+				i++
 			}
 		}
 	}

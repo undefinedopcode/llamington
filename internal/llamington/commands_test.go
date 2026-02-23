@@ -210,3 +210,100 @@ func TestExtractHeading(t *testing.T) {
 		})
 	}
 }
+
+func TestExtractJSONField(t *testing.T) {
+	tests := []struct {
+		name    string
+		jsonStr string
+		field   string
+		want    string
+	}{
+		{
+			name:    "simple string",
+			jsonStr: `{"file_path": "main.go", "old_string": "hello", "new_string": "world"}`,
+			field:   "file_path",
+			want:    "main.go",
+		},
+		{
+			name:    "string with escaped quotes",
+			jsonStr: `{"old_string": "some \"quoted\" text", "new_string": "other text"}`,
+			field:   "old_string",
+			want:    `some "quoted" text`,
+		},
+		{
+			name:    "new_string with escaped quotes",
+			jsonStr: `{"old_string": "old", "new_string": "some \"quoted\" text"}`,
+			field:   "new_string",
+			want:    `some "quoted" text`,
+		},
+		{
+			name:    "multiline string with newlines",
+			jsonStr: `{"old_string": "line1\nline2\nline3", "new_string": "single"}`,
+			field:   "old_string",
+			want:    "line1\nline2\nline3",
+		},
+		{
+			name:    "string with backslashes",
+			jsonStr: `{"old_string": "path\\to\\file", "new_string": "other"}`,
+			field:   "old_string",
+			want:    `path\to\file`,
+		},
+		{
+			name:    "complex edit with code containing quotes",
+			jsonStr: `{"file_path": "test.go", "old_string": "fmt.Println(\"hello\")", "new_string": "fmt.Println(\"world\")"}`,
+			field:   "old_string",
+			want:    `fmt.Println("hello")`,
+		},
+		{
+			name:    "complex edit new_string with quotes",
+			jsonStr: `{"file_path": "test.go", "old_string": "old", "new_string": "fmt.Println(\"world\")"}`,
+			field:   "new_string",
+			want:    `fmt.Println("world")`,
+		},
+		{
+			name:    "field with space after colon",
+			jsonStr: `{"file_path": "main.go", "old_string": "hello"}`,
+			field:   "file_path",
+			want:    "main.go",
+		},
+		{
+			name:    "field without space after colon",
+			jsonStr: `{"file_path":"main.go","old_string":"hello"}`,
+			field:   "old_string",
+			want:    "hello",
+		},
+		{
+			name:    "empty string value",
+			jsonStr: `{"old_string": "", "new_string": "something"}`,
+			field:   "old_string",
+			want:    "",
+		},
+		{
+			name:    "field not present",
+			jsonStr: `{"file_path": "main.go"}`,
+			field:   "missing",
+			want:    "",
+		},
+		{
+			name:    "string with tabs",
+			jsonStr: `{"old_string": "col1\tcol2", "new_string": "other"}`,
+			field:   "old_string",
+			want:    "col1\tcol2",
+		},
+		{
+			name:    "string with mixed escapes",
+			jsonStr: `{"old_string": "line1\n\t\"quoted\"\nline3", "new_string": "simple"}`,
+			field:   "old_string",
+			want:    "line1\n\t\"quoted\"\nline3",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := extractJSONField(tt.jsonStr, tt.field)
+			if got != tt.want {
+				t.Errorf("extractJSONField() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

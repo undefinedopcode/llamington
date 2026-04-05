@@ -3224,6 +3224,64 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 			}
 		}
 
+	case strings.Contains(name, "recall"):
+		// Format RAG recall results
+		if tc.RawOutput != "" {
+			content := extractMCPText(tc.RawOutput)
+			if content == "" {
+				content = tc.RawOutput
+			}
+			// Count result entries (lines starting with digits like "1. **")
+			lines := strings.Split(content, "\n")
+			resultCount := 0
+			for _, line := range lines {
+				trimmed := strings.TrimSpace(line)
+				// Count lines like "1. **Section Name**"
+				if matched, _ := regexp.MatchString(`^\d+\.\s+\*\*`, trimmed); matched {
+					resultCount++
+				}
+			}
+			// Show result count
+			if resultCount > 0 {
+				b.WriteString(indent)
+				b.WriteString(m.styles.ToolSummary.Render(fmt.Sprintf("%d results", resultCount)))
+				b.WriteString("\n")
+			}
+			// Show section titles and sources
+			for _, line := range lines {
+				trimmed := strings.TrimSpace(line)
+				if trimmed == "" {
+					continue
+				}
+				// Match "1. **Section Name** (relevance: X%)"
+				if matched, _ := regexp.MatchString(`^\d+\.\s+\*\*`, trimmed); matched {
+					// Extract just the section name without the number and formatting
+					title := regexp.MustCompile(`^\d+\.\s+\*\*`).ReplaceAllString(trimmed, "")
+					title = strings.TrimSuffix(title, "**")
+					// Remove relevance part if present
+					if idx := strings.Index(title, "** (relevance:"); idx >= 0 {
+						title = title[:idx]
+					}
+					if len(title) > wrapWidth-len(indent)-3 {
+						title = title[:wrapWidth-len(indent)-6] + "..."
+					}
+					b.WriteString(indent)
+					b.WriteString(m.styles.ToolName.Render("▸ " + title))
+					b.WriteString("\n")
+				} else if strings.HasPrefix(trimmed, "Source:") {
+					// Show source info
+					source := strings.TrimPrefix(trimmed, "Source:")
+					source = strings.TrimSpace(source)
+					if len(source) > wrapWidth-len(indent)-3 {
+						source = source[:wrapWidth-len(indent)-6] + "..."
+					}
+					b.WriteString(indent)
+					b.WriteString(detailStyle.Render("   " + source))
+					b.WriteString("\n")
+				}
+			}
+		}
+
 	default:
 		// Generic output
 		if tc.RawOutput != "" && len(tc.RawOutput) < 500 {

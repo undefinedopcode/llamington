@@ -31,6 +31,7 @@ type Styles struct {
 	ToolDiffRemoveBg    string // Hex color for diff remove background (for syntax highlighting)
 	ToolDiffAddLineNum  string // Hex color for diff add line number foreground
 	ToolDiffRemoveLineNum string // Hex color for diff remove line number foreground
+	ToolDiffContextLineNum string // Hex color for diff context (equal) line number foreground
 	ToolStderr          lipgloss.Style
 
 	// Permission dialog
@@ -145,6 +146,7 @@ func DefaultStyles() Styles {
 			ToolDiffRemoveBg:    "#4a2d2d",
 			ToolDiffAddLineNum:  "#7acc7a",  // Light green for added line numbers
 			ToolDiffRemoveLineNum: "#cc7a7a", // Light red for removed line numbers
+			ToolDiffContextLineNum: "#666666",
 			ToolStderr: lipgloss.NewStyle().
 				Foreground(lipgloss.Color("#FF6B6B")),
 
@@ -245,6 +247,7 @@ func lightTheme() Styles {
 			ToolDiffRemoveBg:    "#ffebe9",
 			ToolDiffAddLineNum:  "#1a6b1a",  // Darker green for light theme
 			ToolDiffRemoveLineNum: "#8b1a1a", // Darker red for light theme
+			ToolDiffContextLineNum: "#999999",
 			ToolStderr: lipgloss.NewStyle().
 				Foreground(lipgloss.Color("#CC0000")),
 
@@ -358,6 +361,7 @@ func draculaTheme() Styles {
 			ToolDiffRemoveBg:    "#4a2d3d",
 			ToolDiffAddLineNum:  "#7acc7a",
 			ToolDiffRemoveLineNum: "#cc7a7a",
+			ToolDiffContextLineNum: "#666666",
 			ToolStderr: lipgloss.NewStyle().
 				Foreground(lipgloss.Color(red)),
 
@@ -473,6 +477,7 @@ func solarizedTheme() Styles {
 			ToolDiffRemoveBg:    "#f0d4d4",
 			ToolDiffAddLineNum:  "#1a6b1a",  // Darker green for light theme
 			ToolDiffRemoveLineNum: "#8b1a1a", // Darker red for light theme
+			ToolDiffContextLineNum: "#999999",
 			ToolStderr: lipgloss.NewStyle().
 				Foreground(lipgloss.Color(red)),
 
@@ -585,6 +590,7 @@ func monokaiTheme() Styles {
 			ToolDiffRemoveBg:    "#5a3d3d",
 			ToolDiffAddLineNum:  "#7acc7a",
 			ToolDiffRemoveLineNum: "#cc7a7a",
+			ToolDiffContextLineNum: "#666666",
 			ToolStderr: lipgloss.NewStyle().
 				Foreground(lipgloss.Color(red)),
 
@@ -697,6 +703,7 @@ func nordTheme() Styles {
 			ToolDiffRemoveBg:    "#5a3d4a",
 			ToolDiffAddLineNum:  "#7acc7a",
 			ToolDiffRemoveLineNum: "#cc7a7a",
+			ToolDiffContextLineNum: "#666666",
 			ToolStderr: lipgloss.NewStyle().
 				Foreground(lipgloss.Color(aurora0)),
 
@@ -807,6 +814,7 @@ func gruvboxTheme() Styles {
 			ToolDiffRemoveBg:    "#5a2d2d",
 			ToolDiffAddLineNum:  "#7acc7a",
 			ToolDiffRemoveLineNum: "#cc7a7a",
+			ToolDiffContextLineNum: "#666666",
 			ToolStderr: lipgloss.NewStyle().
 				Foreground(lipgloss.Color(red)),
 
@@ -918,6 +926,7 @@ func tokyonightTheme() Styles {
 			ToolDiffRemoveBg:    "#4a2d3d",
 			ToolDiffAddLineNum:  "#7acc7a",
 			ToolDiffRemoveLineNum: "#cc7a7a",
+			ToolDiffContextLineNum: "#666666",
 			ToolStderr: lipgloss.NewStyle().
 				Foreground(lipgloss.Color(red)),
 
@@ -1031,6 +1040,7 @@ func catppuccinTheme() Styles {
 			ToolDiffRemoveBg:    "#4a3d3d",
 			ToolDiffAddLineNum:  "#7acc7a",
 			ToolDiffRemoveLineNum: "#cc7a7a",
+			ToolDiffContextLineNum: "#666666",
 			ToolStderr: lipgloss.NewStyle().
 				Foreground(lipgloss.Color(red)),
 
@@ -1142,6 +1152,7 @@ func onedarkTheme() Styles {
 			ToolDiffRemoveBg:    "#4a3d3d",
 			ToolDiffAddLineNum:  "#7acc7a",
 			ToolDiffRemoveLineNum: "#cc7a7a",
+			ToolDiffContextLineNum: "#666666",
 			ToolStderr: lipgloss.NewStyle().
 				Foreground(lipgloss.Color(red)),
 
@@ -1252,6 +1263,7 @@ func githubDarkTheme() Styles {
 			ToolDiffRemoveBg:    "#4a2d2d",
 			ToolDiffAddLineNum:  "#7acc7a",
 			ToolDiffRemoveLineNum: "#cc7a7a",
+			ToolDiffContextLineNum: "#666666",
 			ToolStderr: lipgloss.NewStyle().
 				Foreground(lipgloss.Color(red)),
 

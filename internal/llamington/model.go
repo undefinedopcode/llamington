@@ -2959,39 +2959,8 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 				startLine = extractStartLine(outputText)
 			}
 			diffWidth := wrapWidth - len(indent)
-			// Calculate gutter width for line numbers
-			gutterWidth := 0
-			if startLine > 0 {
-				oldLines := strings.Split(oldStr, "\n")
-				newLines := strings.Split(newStr, "\n")
-				maxLineNum := startLine + len(oldLines) - 1
-				endNew := startLine + len(newLines) - 1
-				if endNew > maxLineNum {
-					maxLineNum = endNew
-				}
-				gutterWidth = len(fmt.Sprintf("%d", maxLineNum))
-			}
 			if oldStr != "" || newStr != "" {
-				for i, line := range strings.Split(oldStr, "\n") {
-					lineNum := 0
-					if startLine > 0 {
-						lineNum = startLine + i
-					}
-					highlighted := highlightDiffLine(lineNum, gutterWidth, line, "-", filePath, m.themeName, m.styles.ToolDiffRemoveBg, m.styles.ToolDiffRemoveLineNum, diffWidth)
-					b.WriteString(indent)
-					b.WriteString(highlighted)
-					b.WriteString("\n")
-				}
-				for i, line := range strings.Split(newStr, "\n") {
-					lineNum := 0
-					if startLine > 0 {
-						lineNum = startLine + i
-					}
-					highlighted := highlightDiffLine(lineNum, gutterWidth, line, "+", filePath, m.themeName, m.styles.ToolDiffAddBg, m.styles.ToolDiffAddLineNum, diffWidth)
-					b.WriteString(indent)
-					b.WriteString(highlighted)
-					b.WriteString("\n")
-				}
+				m.renderDiffBlock(&b, oldStr, newStr, filePath, indent, startLine, diffWidth)
 			}
 
 	case strings.Contains(name, "read"):
@@ -3088,39 +3057,8 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 				rlStartLine, _ = strconv.Atoi(s)
 			}
 			diffWidth := wrapWidth - len(indent)
-			// Calculate gutter width for line numbers
-			rlGutterWidth := 0
-			if rlStartLine > 0 {
-				oldLines := strings.Split(oldStr, "\n")
-				newLines := strings.Split(newStr, "\n")
-				maxLineNum := rlStartLine + len(oldLines) - 1
-				endNew := rlStartLine + len(newLines) - 1
-				if endNew > maxLineNum {
-					maxLineNum = endNew
-				}
-				rlGutterWidth = len(fmt.Sprintf("%d", maxLineNum))
-			}
 			if oldStr != "" || newStr != "" {
-				for i, line := range strings.Split(oldStr, "\n") {
-					lineNum := 0
-					if rlStartLine > 0 {
-						lineNum = rlStartLine + i
-					}
-					highlighted := highlightDiffLine(lineNum, rlGutterWidth, line, "-", filePath, m.themeName, m.styles.ToolDiffRemoveBg, m.styles.ToolDiffRemoveLineNum, diffWidth)
-					b.WriteString(indent)
-					b.WriteString(highlighted)
-					b.WriteString("\n")
-				}
-				for i, line := range strings.Split(newStr, "\n") {
-					lineNum := 0
-					if rlStartLine > 0 {
-						lineNum = rlStartLine + i
-					}
-					highlighted := highlightDiffLine(lineNum, rlGutterWidth, line, "+", filePath, m.themeName, m.styles.ToolDiffAddBg, m.styles.ToolDiffAddLineNum, diffWidth)
-					b.WriteString(indent)
-					b.WriteString(highlighted)
-					b.WriteString("\n")
-				}
+				m.renderDiffBlock(&b, oldStr, newStr, filePath, indent, rlStartLine, diffWidth)
 			}
 
 	case name == "plan" || strings.HasPrefix(name, "plan_update") || strings.HasPrefix(name, "plan_status"):
@@ -3511,16 +3449,18 @@ func (m Model) preparePermissionContent() []string {
 			lines = append(lines, "")
 		}
 
-		if oldStr != "" {
-			for _, line := range strings.Split(oldStr, "\n") {
-				highlighted := highlightLine(line, filePath, m.themeName)
-				lines = append(lines, m.styles.ToolDiffRemove.Render("- "+highlighted))
-			}
-		}
-		if newStr != "" {
-			for _, line := range strings.Split(newStr, "\n") {
-				highlighted := highlightLine(line, filePath, m.themeName)
-				lines = append(lines, m.styles.ToolDiffAdd.Render("+ "+highlighted))
+		if oldStr != "" || newStr != "" {
+			ops := diffLines(strings.Split(oldStr, "\n"), strings.Split(newStr, "\n"))
+			for _, op := range ops {
+				highlighted := highlightLine(op.Content, filePath, m.themeName)
+				switch op.Kind {
+				case DiffEqual:
+					lines = append(lines, m.styles.ToolDetailText.Render("  "+highlighted))
+				case DiffDelete:
+					lines = append(lines, m.styles.ToolDiffRemove.Render("- "+highlighted))
+				case DiffInsert:
+					lines = append(lines, m.styles.ToolDiffAdd.Render("+ "+highlighted))
+				}
 			}
 		}
 

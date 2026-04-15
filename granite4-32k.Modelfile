@@ -1,2 +1,0 @@
-FROM granite4:latest
-PARAMETER num_ctx 32768

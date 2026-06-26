@@ -2946,6 +2946,8 @@ func shortenToolName(title string) string {
 		return "Tree"
 	case strings.Contains(name, "stat"):
 		return "Stat"
+	case strings.Contains(name, "diff"):
+		return "Diff"
 	case strings.Contains(name, "task_"):
 		return "Task"
 	default:
@@ -3099,6 +3101,20 @@ func getToolSummary(tc *ToolCallState) string {
 	case strings.Contains(name, "stat"):
 		if path := extractJSONField(input, "file_path"); path != "" {
 			return shortPath(path)
+		}
+	case strings.Contains(name, "diff"):
+		// Summarize by counting changed files in the diff output.
+		if tc.RawOutput != "" {
+			content := extractMCPText(tc.RawOutput)
+			if content == "" {
+				content = tc.RawOutput
+			}
+			if files := strings.Count(content, "diff --git"); files > 0 {
+				if files == 1 {
+					return "1 file"
+				}
+				return fmt.Sprintf("%d files", files)
+			}
 		}
 	}
 	return ""
@@ -3619,6 +3635,53 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 					b.WriteString(detailStyle.Render("   " + source))
 					b.WriteString("\n")
 				}
+			}
+		}
+
+	case strings.Contains(name, "diff"):
+		// The `diff` tool runs `git diff` and returns the unified diff as
+		// text. There's no dedicated case above, so without this it fell
+		// through to the default branch whose `len(RawOutput) < 500` guard
+		// suppresses any real diff (almost always > 500 chars) — leaving the
+		// expanded tool body blank. Render the diff with add/remove/context
+		// coloring, capping by line count rather than byte length.
+		if tc.RawOutput != "" {
+			content := extractMCPText(tc.RawOutput)
+			if content == "" {
+				content = tc.RawOutput
+			}
+			lines := strings.Split(content, "\n")
+			maxLines := 200 // keep huge diffs from blowing up the viewport
+			truncated := false
+			if len(lines) > maxLines {
+				lines = lines[:maxLines]
+				truncated = true
+			}
+			for _, line := range lines {
+				if len(line) > wrapWidth {
+					line = line[:wrapWidth-3] + "..."
+				}
+				b.WriteString(indent)
+				switch {
+				case strings.HasPrefix(line, "diff --git") || strings.HasPrefix(line, "diff --cc"):
+					b.WriteString(m.styles.ToolName.Render(line))
+				case strings.HasPrefix(line, "+++"), strings.HasPrefix(line, "---"):
+					b.WriteString(m.styles.ToolEmphasis.Render(line))
+				case strings.HasPrefix(line, "@@"):
+					b.WriteString(m.styles.ToolSummary.Render(line))
+				case strings.HasPrefix(line, "+"):
+					b.WriteString(m.styles.ToolDiffAdd.Render(line))
+				case strings.HasPrefix(line, "-"):
+					b.WriteString(m.styles.ToolDiffRemove.Render(line))
+				default:
+					b.WriteString(detailStyle.Render(line))
+				}
+				b.WriteString("\n")
+			}
+			if truncated {
+				b.WriteString(indent)
+				b.WriteString(detailStyle.Render(fmt.Sprintf("... (%d more lines)", len(strings.Split(content, "\n"))-maxLines)))
+				b.WriteString("\n")
 			}
 		}
 

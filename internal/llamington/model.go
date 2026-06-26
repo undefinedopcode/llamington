@@ -1418,8 +1418,14 @@ const copyFlashDuration = 1500 * time.Millisecond
 
 // updateMarkdownRenderer creates or updates the markdown renderer for the current width.
 func (m *Model) updateMarkdownRenderer() {
-	// Leave room for margins
-	width := m.width - 4
+	// Leave room for margins (4) plus the "⬢ " label prefix (2 columns) that
+	// precedes the first line of every assistant message. Without subtracting
+	// the label indent, glamour wraps at m.width-4 but the first line is
+	// actually prefixed by "⬢ ", so its last word overflows the viewport's
+	// content area and soft-wraps onto an extra line — producing a spurious
+	// blank line break before the next wrapped line. Wrapping narrower by
+	// the indent keeps the first line within the content area.
+	width := m.width - 4 - 2
 	if width < 40 {
 		width = 40
 	}

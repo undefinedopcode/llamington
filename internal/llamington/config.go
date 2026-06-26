@@ -85,8 +85,11 @@ type Config struct {
 	// MCPServers to connect in each session
 	MCPServers []acp.MCPServer `json:"mcpServers,omitempty"`
 
-	// AllowedBashPrefixes is a list of command prefixes that are auto-approved
+	// AllowedBashPrefixes is a list of command prefixes that are auto-approved.
 	// Example: ["git status", "git log", "git diff", "ls", "cat"]
+	// Matching is conservative: prefixes match only at a token boundary, and a
+	// command containing shell metacharacters (; | & > ` $() etc.) is never
+	// auto-approved — it must be confirmed interactively. See internal/permcheck.
 	AllowedBashPrefixes []string `json:"allowedBashPrefixes,omitempty"`
 
 	// Theme is the UI color theme name
@@ -99,7 +102,7 @@ type Config struct {
 	// Example: ["edit"] to disable the edit tool
 	HiddenTools []string `json:"hiddenTools,omitempty"`
 
-	// MaxTurns is the maximum number of agent turns per prompt (default: 100)
+	// MaxTurns is the maximum number of agent turns per prompt (default: 300)
 	MaxTurns int `json:"maxTurns,omitempty"`
 
 	// selectedIndex tracks the currently active model (runtime only, not persisted)
@@ -149,17 +152,6 @@ func lastIndex(s string, c byte) int {
 		}
 	}
 	return -1
-}
-
-// IsBashCommandAllowed checks if a bash command matches an allowed prefix.
-func (c *Config) IsBashCommandAllowed(command string) bool {
-	command = strings.TrimSpace(command)
-	for _, prefix := range c.AllowedBashPrefixes {
-		if strings.HasPrefix(command, prefix) {
-			return true
-		}
-	}
-	return false
 }
 
 // DefaultConfig returns the default configuration.

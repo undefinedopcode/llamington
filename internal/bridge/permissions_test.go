@@ -690,7 +690,6 @@ func TestIsUnderFolder(t *testing.T) {
 	}
 }
 
-
 // --- normalizeCommand tests ---
 
 func TestNormalizeCommand(t *testing.T) {
@@ -834,6 +833,7 @@ func TestBuildOptionsNormalizesCommand(t *testing.T) {
 		t.Errorf("description should not contain cd prefix, got %q", opts[1].Description)
 	}
 }
+
 // --- Existing bridge tests ---
 
 func TestFilterHiddenToolsEmptyList(t *testing.T) {

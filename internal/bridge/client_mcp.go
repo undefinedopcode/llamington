@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/undefinedopcode/ollama-acp/internal/acp"
-	"github.com/undefinedopcode/ollama-acp/internal/transport"
 	mcp "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
+	"github.com/undefinedopcode/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/transport"
 )
 
 // ClientMCPServer implements an MCP server that delegates to the ACP client.

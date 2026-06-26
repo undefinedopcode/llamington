@@ -4,7 +4,7 @@ import "github.com/undefinedopcode/ollama-acp/pkg/jsonrpc"
 
 // ACP-specific error codes (in addition to standard JSON-RPC codes).
 const (
-	ErrAuthRequired    = -32000
+	ErrAuthRequired     = -32000
 	ErrResourceNotFound = -32002
 	ErrSessionNotFound  = -32003
 	ErrPermissionDenied = -32004

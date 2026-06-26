@@ -1,8 +1,8 @@
 package bridge
 
 import (
-	"github.com/undefinedopcode/ollama-acp/internal/acp"
 	mcp "github.com/mark3labs/mcp-go/mcp"
+	"github.com/undefinedopcode/ollama-acp/internal/acp"
 )
 
 // Tool names used in MCP

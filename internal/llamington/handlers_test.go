@@ -15,7 +15,7 @@ func TestTaskHandlers(t *testing.T) {
 
 	// Test: Start a task that will run for a while
 	t.Log("=== Starting a long-running task ===")
-	
+
 	req := acp.TaskStartRequest{
 		Command: "bash",
 		Args:    []string{"-c", "for i in 1 2 3 4 5; do echo \"Iteration $i\"; sleep 1; done; echo \"Done!\""},

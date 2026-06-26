@@ -3,6 +3,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -185,6 +186,12 @@ func (s *Session) Prompt(ctx context.Context, text string, callbacks PromptCallb
 	if err != nil {
 		if promptCtx.Err() != nil {
 			return "", acp.StopReasonCancelled, nil
+		}
+		// Hitting the turn cap is an expected terminal state, not a failure:
+		// report it with the dedicated stop reason (so the UI can say so) and
+		// keep whatever partial content was produced.
+		if errors.Is(err, agent.ErrMaxTurnsExceeded) {
+			return response, acp.StopReasonMaxTurnRequests, nil
 		}
 		return "", acp.StopReasonRefusal, err
 	}

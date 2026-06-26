@@ -3,10 +3,17 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
 )
+
+// ErrMaxTurnsExceeded is returned (wrapped) by Run/RunStreaming when the agent
+// loop hits the configured turn limit before the model finished. Callers can
+// detect it with errors.Is to distinguish a turn-cap stop from a genuine
+// refusal or other failure.
+var ErrMaxTurnsExceeded = errors.New("max turns exceeded")
 
 // RAGQueryFunc is a function that queries RAG for relevant context.
 type RAGQueryFunc func(ctx context.Context, prompt string, topK int) string
@@ -29,12 +36,12 @@ type Agent struct {
 
 // CacheStats tracks prompt caching performance for Anthropic API.
 type CacheStats struct {
-	TotalRequests         int // Total API requests made
-	CacheWriteTokens      int // Tokens written to cache (cache misses)
-	CacheReadTokens       int // Tokens read from cache (cache hits)
-	LastCacheWriteTokens  int // Cache write tokens from last request
-	LastCacheReadTokens   int // Cache read tokens from last request
-	ProviderSupported     bool // Whether the current provider supports caching
+	TotalRequests        int  // Total API requests made
+	CacheWriteTokens     int  // Tokens written to cache (cache misses)
+	CacheReadTokens      int  // Tokens read from cache (cache hits)
+	LastCacheWriteTokens int  // Cache write tokens from last request
+	LastCacheReadTokens  int  // Cache read tokens from last request
+	ProviderSupported    bool // Whether the current provider supports caching
 }
 
 // Option configures an Agent.
@@ -91,7 +98,7 @@ func New(provider Provider, opts ...Option) *Agent {
 	// Check if provider supports caching (currently only Anthropic)
 	_, isAnthropicProvider := provider.(*AnthropicProvider)
 	a.cacheStats.ProviderSupported = isAnthropicProvider
-	
+
 	for _, opt := range opts {
 		opt(a)
 	}
@@ -126,7 +133,7 @@ func (a *Agent) RunStreaming(ctx context.Context, prompt string, callbacks *Agen
 
 	for {
 		if a.maxTurns > 0 && turns >= a.maxTurns {
-			return finalContent, fmt.Errorf("max turns (%d) exceeded", a.maxTurns)
+			return finalContent, fmt.Errorf("%w (%d)", ErrMaxTurnsExceeded, a.maxTurns)
 		}
 		turns++
 
@@ -187,19 +194,18 @@ func (a *Agent) RunStreaming(ctx context.Context, prompt string, callbacks *Agen
 
 		slog.Debug("agent got response", "content_len", len(resp.Content), "tool_calls", len(resp.ToolCalls))
 
-			// Track cache usage stats if available (Anthropic only)
-			if resp.Usage != nil {
-				a.cacheStats.TotalRequests++
-				a.cacheStats.CacheWriteTokens += resp.Usage.CacheWriteTokens
-				a.cacheStats.CacheReadTokens += resp.Usage.CacheReadTokens
-				a.cacheStats.LastCacheWriteTokens = resp.Usage.CacheWriteTokens
-				a.cacheStats.LastCacheReadTokens = resp.Usage.CacheReadTokens
-				// Mark as supported if we've seen any cache activity
-				if resp.Usage.CacheWriteTokens > 0 || resp.Usage.CacheReadTokens > 0 {
-					a.cacheStats.ProviderSupported = true
-				}
+		// Track cache usage stats if available (Anthropic only)
+		if resp.Usage != nil {
+			a.cacheStats.TotalRequests++
+			a.cacheStats.CacheWriteTokens += resp.Usage.CacheWriteTokens
+			a.cacheStats.CacheReadTokens += resp.Usage.CacheReadTokens
+			a.cacheStats.LastCacheWriteTokens = resp.Usage.CacheWriteTokens
+			a.cacheStats.LastCacheReadTokens = resp.Usage.CacheReadTokens
+			// Mark as supported if we've seen any cache activity
+			if resp.Usage.CacheWriteTokens > 0 || resp.Usage.CacheReadTokens > 0 {
+				a.cacheStats.ProviderSupported = true
 			}
-
+		}
 
 		// Build assistant message
 		assistantMsg := Message{

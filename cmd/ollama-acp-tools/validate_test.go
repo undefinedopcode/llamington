@@ -251,28 +251,29 @@ func main() {
 	}
 }
 
-func TestHandleInsert(t *testing.T) {
-	ctx := context.Background()
-	tmpDir := t.TempDir()
-	testFile := filepath.Join(tmpDir, "test.go")
-
-	initial := `package main
+// insertFixture is a small file whose marker comment sits on line 3.
+const insertFixture = `package main
 
 // --- Marker ---
 
 func main() {
 }
 `
-	if err := os.WriteFile(testFile, []byte(initial), 0644); err != nil {
+
+func TestHandleInsert(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	testFile := filepath.Join(tmpDir, "test.go")
+
+	if err := os.WriteFile(testFile, []byte(insertFixture), 0644); err != nil {
 		t.Fatalf("failed to write test file: %v", err)
 	}
 
-	// Test insert before marker
+	// Insert before the marker (line 3).
 	req := mcp.CallToolRequest{}
 	req.Params.Arguments = map[string]any{
 		"file_path": testFile,
-		"marker":    "// --- Marker ---",
-		"position":  "before",
+		"line":      float64(3),
 		"content":   "// inserted before",
 	}
 
@@ -286,7 +287,7 @@ func main() {
 
 	content, _ := os.ReadFile(testFile)
 	if !strings.Contains(string(content), "// inserted before\n// --- Marker ---") {
-		t.Errorf("content not inserted before marker: %s", content)
+		t.Errorf("content not inserted before line 3: %s", content)
 	}
 }
 
@@ -295,22 +296,15 @@ func TestHandleInsertAfter(t *testing.T) {
 	tmpDir := t.TempDir()
 	testFile := filepath.Join(tmpDir, "test.go")
 
-	initial := `package main
-
-// --- Marker ---
-
-func main() {
-}
-`
-	if err := os.WriteFile(testFile, []byte(initial), 0644); err != nil {
+	if err := os.WriteFile(testFile, []byte(insertFixture), 0644); err != nil {
 		t.Fatalf("failed to write test file: %v", err)
 	}
 
+	// Inserting before line 4 places content immediately after the marker.
 	req := mcp.CallToolRequest{}
 	req.Params.Arguments = map[string]any{
 		"file_path": testFile,
-		"marker":    "// --- Marker ---",
-		"position":  "after",
+		"line":      float64(4),
 		"content":   "// inserted after",
 	}
 
@@ -324,34 +318,24 @@ func main() {
 
 	content, _ := os.ReadFile(testFile)
 	if !strings.Contains(string(content), "// --- Marker ---\n// inserted after") {
-		t.Errorf("content not inserted after marker: %s", content)
+		t.Errorf("content not inserted after the marker: %s", content)
 	}
 }
 
-func TestHandleInsertDuplicateMarker(t *testing.T) {
+func TestHandleInsertRequiresLine(t *testing.T) {
 	ctx := context.Background()
 	tmpDir := t.TempDir()
 	testFile := filepath.Join(tmpDir, "test.go")
 
-	// File with duplicate markers
-	initial := `package main
-
-// --- Marker ---
-func foo() {}
-
-// --- Marker ---
-func bar() {}
-`
-	if err := os.WriteFile(testFile, []byte(initial), 0644); err != nil {
+	if err := os.WriteFile(testFile, []byte(insertFixture), 0644); err != nil {
 		t.Fatalf("failed to write test file: %v", err)
 	}
 
+	// Omitting the required line number should produce a parameter error.
 	req := mcp.CallToolRequest{}
 	req.Params.Arguments = map[string]any{
 		"file_path": testFile,
-		"marker":    "// --- Marker ---",
-		"position":  "before",
-		"content":   "// should fail",
+		"content":   "// no line given",
 	}
 
 	result, err := handleInsert(ctx, req)
@@ -359,11 +343,35 @@ func bar() {}
 		t.Fatalf("handleInsert error: %v", err)
 	}
 	if !result.IsError {
-		t.Fatal("expected error for duplicate marker")
+		t.Fatal("expected error when line is missing")
+	}
+	text := result.Content[0].(mcp.TextContent).Text
+	if !strings.Contains(text, "line") {
+		t.Errorf("error should mention the missing 'line' parameter, got: %s", text)
+	}
+}
+
+func TestHandleInsertBeyondEOF(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	testFile := filepath.Join(tmpDir, "test.go")
+
+	if err := os.WriteFile(testFile, []byte(insertFixture), 0644); err != nil {
+		t.Fatalf("failed to write test file: %v", err)
 	}
 
-	text := result.Content[0].(mcp.TextContent).Text
-	if !strings.Contains(text, "found 2 times") {
-		t.Errorf("error should mention duplicate count, got: %s", text)
+	req := mcp.CallToolRequest{}
+	req.Params.Arguments = map[string]any{
+		"file_path": testFile,
+		"line":      float64(9999),
+		"content":   "// too far",
+	}
+
+	result, err := handleInsert(ctx, req)
+	if err != nil {
+		t.Fatalf("handleInsert error: %v", err)
+	}
+	if !result.IsError {
+		t.Fatal("expected error for line beyond end of file")
 	}
 }

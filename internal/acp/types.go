@@ -186,7 +186,7 @@ type NewSessionRequest struct {
 
 // NewSessionResponse returns the created session.
 type NewSessionResponse struct {
-	SessionID string           `json:"sessionId"`
+	SessionID string            `json:"sessionId"`
 	Modes     *SessionModeState `json:"modes,omitempty"`
 }
 
@@ -285,11 +285,11 @@ type ResourceData struct {
 type StopReason string
 
 const (
-	StopReasonEndTurn          StopReason = "end_turn"
-	StopReasonMaxTokens        StopReason = "max_tokens"
-	StopReasonMaxTurnRequests  StopReason = "max_turn_requests"
-	StopReasonRefusal          StopReason = "refusal"
-	StopReasonCancelled        StopReason = "cancelled"
+	StopReasonEndTurn         StopReason = "end_turn"
+	StopReasonMaxTokens       StopReason = "max_tokens"
+	StopReasonMaxTurnRequests StopReason = "max_turn_requests"
+	StopReasonRefusal         StopReason = "refusal"
+	StopReasonCancelled       StopReason = "cancelled"
 )
 
 // --- Session Update (notification to client) ---
@@ -418,6 +418,24 @@ type PermissionOutcome struct {
 	OptionID string `json:"optionId,omitempty"`
 }
 
+// PermissionRuleInfo summarizes one cached permission decision for display.
+type PermissionRuleInfo struct {
+	Kind      string `json:"kind"`      // tool kind (execute, edit, ...)
+	MatchType string `json:"matchType"` // blanket, command, path, folder
+	Pattern   string `json:"pattern,omitempty"`
+	Allowed   bool   `json:"allowed"`
+}
+
+// ListPermissionsResponse returns a session's cached permission rules.
+type ListPermissionsResponse struct {
+	Rules []PermissionRuleInfo `json:"rules"`
+}
+
+// ClearPermissionsResponse reports how many cached rules were removed.
+type ClearPermissionsResponse struct {
+	Cleared int `json:"cleared"`
+}
+
 // --- File System ---
 
 // ReadTextFileRequest reads a file.
@@ -515,7 +533,7 @@ type TerminalReleaseResponse struct {
 type TaskStartRequest struct {
 	SessionID string            `json:"sessionId"`
 	Command   string            `json:"command"`
-	Args      []string         `json:"args,omitempty"`
+	Args      []string          `json:"args,omitempty"`
 	CWD       string            `json:"cwd,omitempty"`
 	Env       map[string]string `json:"env,omitempty"`
 	Name      string            `json:"name,omitempty"`

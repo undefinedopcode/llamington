@@ -15,15 +15,16 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
 	"github.com/undefinedopcode/ollama-acp/internal/agent"
 	"github.com/undefinedopcode/ollama-acp/internal/bridge"
 	"github.com/undefinedopcode/ollama-acp/internal/config"
+	"github.com/undefinedopcode/ollama-acp/internal/permcheck"
 	"github.com/undefinedopcode/ollama-acp/internal/rag"
 	"github.com/undefinedopcode/ollama-acp/internal/session"
 	"github.com/undefinedopcode/ollama-acp/internal/transcript"
 	"github.com/undefinedopcode/ollama-acp/internal/transport"
-	"github.com/google/uuid"
 )
 
 const (
@@ -164,6 +165,30 @@ func (s *Server) registerHandlers() {
 	s.handler.Register(acp.MethodSessionCancel, s.handleSessionCancel)
 	s.handler.Register(acp.MethodSessionGetPrompt, s.handleGetSystemPrompt)
 	s.handler.Register(acp.MethodSessionSetPrompt, s.handleSetSystemPrompt)
+	s.handler.Register(acp.MethodSessionListPermissions, s.handleListPermissions)
+	s.handler.Register(acp.MethodSessionClearPermissions, s.handleClearPermissions)
+}
+
+// handleListPermissions returns the cached permission rules for a session.
+func (s *Server) handleListPermissions(ctx context.Context, params json.RawMessage) (any, error) {
+	var req struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, fmt.Errorf("unmarshal session/list_permissions request: %w", err)
+	}
+	return &acp.ListPermissionsResponse{Rules: s.bridge.ListPermissions(req.SessionID)}, nil
+}
+
+// handleClearPermissions clears the cached permission rules for a session.
+func (s *Server) handleClearPermissions(ctx context.Context, params json.RawMessage) (any, error) {
+	var req struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, fmt.Errorf("unmarshal session/clear_permissions request: %w", err)
+	}
+	return &acp.ClearPermissionsResponse{Cleared: s.bridge.ClearPermissions(req.SessionID)}, nil
 }
 
 // handleInitialize handles the initialize method.
@@ -195,7 +220,7 @@ func (s *Server) handleInitialize(ctx context.Context, params json.RawMessage) (
 				{Name: "model", Description: "Show or switch model (preserves context)", Args: "[name]"},
 				{Name: "models", Description: "List available Ollama models"},
 				{Name: "time", Description: "Display current time"},
-		{Name: "rag", Description: "Show RAG status or manage knowledge", Args: "[reload|search <query>]"},
+				{Name: "rag", Description: "Show RAG status or manage knowledge", Args: "[reload|search <query>]"},
 			},
 		},
 		AgentInfo: &acp.Implementation{
@@ -378,16 +403,17 @@ func (s *Server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 	// Create callbacks for streaming updates
 	callbacks := session.PromptCallbacks{
 		OnToolApproval: func(toolName, toolArgs string) (bool, error) {
-			// Server-side auto-approval for allowed bash commands
+			// Server-side auto-approval for allowed bash commands. Uses
+			// conservative matching (no shell metacharacters, token-boundary
+			// prefixes) so an allowlist entry can't be widened by command
+			// chaining — see permcheck.
 			if toolName == "bash" && len(sess.AllowedBashPrefixes) > 0 {
 				var args struct {
 					Command string `json:"command"`
 				}
-				if err := json.Unmarshal([]byte(toolArgs), &args); err == nil && args.Command != "" {
-					for _, prefix := range sess.AllowedBashPrefixes {
-						if strings.HasPrefix(args.Command, prefix) {
-							return true, nil
-						}
+				if err := json.Unmarshal([]byte(toolArgs), &args); err == nil {
+					if permcheck.IsCommandAllowed(args.Command, sess.AllowedBashPrefixes) {
+						return true, nil
 					}
 				}
 			}
@@ -688,7 +714,7 @@ func (s *Server) handleSlashCommand(ctx context.Context, sess *session.Session, 
 				if totalCacheTokens > 0 {
 					hitRate = float64(stats.CacheReadTokens) / float64(totalCacheTokens) * 100
 				}
-				
+
 				result = fmt.Sprintf("Prompt Cache Statistics:\n"+
 					"Total requests: %d\n"+
 					"Cache write tokens: %d (cache misses)\n"+
@@ -708,7 +734,6 @@ func (s *Server) handleSlashCommand(ctx context.Context, sess *session.Session, 
 		} else {
 			result = "No active session."
 		}
-
 
 	case "model":
 		// Show or switch model

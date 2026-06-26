@@ -269,7 +269,7 @@ func (h *Handlers) handleTaskStart(ctx context.Context, params json.RawMessage) 
 		Name:      req.Name,
 		Command:   req.Command,
 		StartedAt: time.Now().UnixMilli(),
-		terminal: t,
+		terminal:  t,
 	}
 
 	h.terminalsMu.Lock()

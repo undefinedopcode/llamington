@@ -49,9 +49,9 @@ type PermissionManager struct {
 // NewPermissionManager creates a new permission manager.
 func NewPermissionManager(handler *transport.Handler) *PermissionManager {
 	return &PermissionManager{
-		handler:     handler,
-		rules:       make(map[string][]PermissionRule),
-		sessionCWD:  make(map[string]string),
+		handler:    handler,
+		rules:      make(map[string][]PermissionRule),
+		sessionCWD: make(map[string]string),
 	}
 }
 
@@ -104,18 +104,33 @@ func (pm *PermissionManager) findMatchingRule(sessionID string, toolCall acp.Too
 				return r
 			}
 		case MatchPath:
-			p := extractPath(toolCall.RawInput)
-			if p == r.Pattern {
+			p := normalizePath(extractPath(toolCall.RawInput), cwd)
+			if p != "" && p == r.Pattern {
 				return r
 			}
 		case MatchFolder:
-			p := extractPath(toolCall.RawInput)
+			p := normalizePath(extractPath(toolCall.RawInput), cwd)
 			if p != "" && isUnderFolder(p, r.Pattern) {
 				return r
 			}
 		}
 	}
 	return nil
+}
+
+// normalizePath resolves p to a cleaned absolute path, using cwd as the base
+// for relative paths. Models pass file paths inconsistently (sometimes relative
+// to the project root, sometimes absolute); normalizing both the stored rule
+// pattern and the candidate path ensures an "allow this file/folder" decision
+// keeps matching regardless of which form a later call uses.
+func normalizePath(p, cwd string) string {
+	if p == "" {
+		return ""
+	}
+	if !filepath.IsAbs(p) && cwd != "" {
+		p = filepath.Join(cwd, p)
+	}
+	return filepath.Clean(p)
 }
 
 // isUnderFolder checks if filePath is under folderPath.
@@ -385,7 +400,7 @@ func (pm *PermissionManager) requestPermission(ctx context.Context, sessionID st
 			})
 		}
 	case acp.PermissionAllowPath:
-		p := extractPath(toolCall.RawInput)
+		p := normalizePath(extractPath(toolCall.RawInput), cwd)
 		if p != "" {
 			pm.cacheRule(sessionID, PermissionRule{
 				Kind:      toolCall.Kind,
@@ -395,7 +410,7 @@ func (pm *PermissionManager) requestPermission(ctx context.Context, sessionID st
 			})
 		}
 	case acp.PermissionAllowFolder:
-		p := extractPath(toolCall.RawInput)
+		p := normalizePath(extractPath(toolCall.RawInput), cwd)
 		if p != "" {
 			pm.cacheRule(sessionID, PermissionRule{
 				Kind:      toolCall.Kind,
@@ -428,6 +443,27 @@ func (pm *PermissionManager) SetSessionCWD(sessionID, cwd string) {
 // Caller must hold sessionCWDMu (at least RLock).
 func (pm *PermissionManager) getSessionCWD(sessionID string) string {
 	return pm.sessionCWD[sessionID]
+}
+
+// ListRules returns a copy of the cached permission rules for a session.
+func (pm *PermissionManager) ListRules(sessionID string) []PermissionRule {
+	pm.rulesMu.RLock()
+	defer pm.rulesMu.RUnlock()
+	rules := pm.rules[sessionID]
+	out := make([]PermissionRule, len(rules))
+	copy(out, rules)
+	return out
+}
+
+// ClearRules removes cached permission rules for a session and returns how many
+// were removed. Unlike ClearSession it preserves the session's CWD, so the
+// session keeps working — the user just goes back to being prompted.
+func (pm *PermissionManager) ClearRules(sessionID string) int {
+	pm.rulesMu.Lock()
+	defer pm.rulesMu.Unlock()
+	n := len(pm.rules[sessionID])
+	delete(pm.rules, sessionID)
+	return n
 }
 
 // ClearSession removes cached permissions for a session.

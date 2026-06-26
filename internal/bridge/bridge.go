@@ -63,33 +63,33 @@ func (b *Bridge) SetRAGConfig(cfg *rag.Config) {
 
 // toolDescriptions maps tool names to their system prompt descriptions.
 var toolDescriptions = map[string]string{
-	"recall":        "Search project knowledge base for conventions, patterns, or documentation. Use when unsure how something works in this codebase.",
-	"bash":          "Run **shell** commands (git, make, npm, go build). Output is rendered through a virtual terminal for clean text.",
-	"glob":          "Find files by name pattern. Examples: \"**/*.go\", \"src/**/*.ts\". Tip: Simple filenames automatically search recursively.",
-	"tree":          "Display directory structure in a tree-like format. Shows visual hierarchy of directories and files.",
-	"stat":          "Get file metadata (size, line count, type) without reading content. Use BEFORE read for large files to check size.",
-	"grep":          "Search inside files with regex. Args: pattern (required), glob (filter files), path",
-	"read":          "View file contents with line numbers. Args: file_path, offset, limit. Example: offset=100, limit=50 for lines 100-150.",
-	"diff":          "Show git diff for current changes. Use to preview changes before committing or after editing to verify what changed.",
-	"insert":        "Insert new content into EXISTING file at a specific line number. Use symbols first to find line numbers. Content inserted BEFORE the specified line. Args: file_path, line, content",
-	"replace_lines": "Replace line range in EXISTING file. Use when you know the line range (from symbols). For text-based replacement, use edit instead.",
-	"symbols":       "Parse file structure to get functions/classes with line ranges. Use this BEFORE editing to find exact line numbers for insert or replace_lines.",
-	"edit":          "Replace text in EXISTING file. Use when you know the exact text to replace. MUST read first. Args: file_path, old_string (must match exactly), new_string",
-	"undo":          "Revert file changes using git checkout. Use when an edit went wrong. WARNING: Discards all uncommitted changes to the file.",
-	"write":         "Create NEW file only. Args: file_path, content",
-	"web_search":    "Search the web via DuckDuckGo. Returns titles, URLs, and snippets. Use to find docs, APIs, or answers.",
-	"web_fetch":     "Fetch a URL and convert to markdown. Use web_search first to find relevant URLs. Args: url (required), offset, limit",
-	"plan":          "Create a step-by-step plan for multi-step tasks. Break complex work into concrete, actionable steps.",
-	"plan_update":   "Update the status of a plan step as you work through it.",
-	"plan_status":   "Check current plan progress and remaining steps.",
-	"task_start":    "Start a long-running background task that runs asynchronously. Returns a task_id for tracking.",
-	"task_list":    "List all running and completed background tasks.",
-	"task_stop":    "Stop a running background task by its task_id.",
-	"task_logs":    "Get the current output from a background task by its task_id.",
-	"task_read":    "Read only new output from a background task since the last read. More efficient than task_logs for polling.",
-	"task_input":          "Send input to a running background task's stdin. Use \\n for newline, \\x03 for Ctrl+C.",
-	"task_release":        "Release resources for a completed background task.",
-	"ask_user_question":   "Ask the user a clarifying question with structured multiple-choice options. Use when you need user input to proceed.",
+	"recall":            "Search project knowledge base for conventions, patterns, or documentation. Use when unsure how something works in this codebase.",
+	"bash":              "Run **shell** commands (git, make, npm, go build). Output is rendered through a virtual terminal for clean text.",
+	"glob":              "Find files by name pattern. Examples: \"**/*.go\", \"src/**/*.ts\". Tip: Simple filenames automatically search recursively.",
+	"tree":              "Display directory structure in a tree-like format. Shows visual hierarchy of directories and files.",
+	"stat":              "Get file metadata (size, line count, type) without reading content. Use BEFORE read for large files to check size.",
+	"grep":              "Search inside files with regex. Args: pattern (required), glob (filter files), path",
+	"read":              "View file contents with line numbers. Args: file_path, offset, limit. Example: offset=100, limit=50 for lines 100-150.",
+	"diff":              "Show git diff for current changes. Use to preview changes before committing or after editing to verify what changed.",
+	"insert":            "Insert new content into EXISTING file at a specific line number. Use symbols first to find line numbers. Content inserted BEFORE the specified line. Args: file_path, line, content",
+	"replace_lines":     "Replace line range in EXISTING file. Use when you know the line range (from symbols). For text-based replacement, use edit instead.",
+	"symbols":           "Parse file structure to get functions/classes with line ranges. Use this BEFORE editing to find exact line numbers for insert or replace_lines.",
+	"edit":              "Replace text in EXISTING file. Use when you know the exact text to replace. MUST read first. Args: file_path, old_string (must match exactly), new_string",
+	"undo":              "Revert file changes using git checkout. Use when an edit went wrong. WARNING: Discards all uncommitted changes to the file.",
+	"write":             "Create NEW file only. Args: file_path, content",
+	"web_search":        "Search the web via DuckDuckGo. Returns titles, URLs, and snippets. Use to find docs, APIs, or answers.",
+	"web_fetch":         "Fetch a URL and convert to markdown. Use web_search first to find relevant URLs. Args: url (required), offset, limit",
+	"plan":              "Create a step-by-step plan for multi-step tasks. Break complex work into concrete, actionable steps.",
+	"plan_update":       "Update the status of a plan step as you work through it.",
+	"plan_status":       "Check current plan progress and remaining steps.",
+	"task_start":        "Start a long-running background task that runs asynchronously. Returns a task_id for tracking.",
+	"task_list":         "List all running and completed background tasks.",
+	"task_stop":         "Stop a running background task by its task_id.",
+	"task_logs":         "Get the current output from a background task by its task_id.",
+	"task_read":         "Read only new output from a background task since the last read. More efficient than task_logs for polling.",
+	"task_input":        "Send input to a running background task's stdin. Use \\n for newline, \\x03 for Ctrl+C.",
+	"task_release":      "Release resources for a completed background task.",
+	"ask_user_question": "Ask the user a clarifying question with structured multiple-choice options. Use when you need user input to proceed.",
 }
 
 // toolOrder defines the order tools appear in the system prompt.
@@ -173,13 +173,13 @@ Current directory: %s
 
 ## Planning
 
-For tasks that require more than 2 steps, ALWAYS create a plan first using the ` + "`plan`" + ` tool before starting work. This helps you stay organized and ensures nothing is missed.
+For tasks that require more than 2 steps, ALWAYS create a plan first using the `+"`plan`"+` tool before starting work. This helps you stay organized and ensures nothing is missed.
 
 Planning workflow:
-1. Analyze the task and create a plan with ` + "`plan`" + `
-2. Set each step to "in_progress" before starting it with ` + "`plan_update`" + `
-3. Set each step to "completed" after finishing it with ` + "`plan_update`" + `
-4. Use ` + "`plan_status`" + ` to review progress if you lose track
+1. Analyze the task and create a plan with `+"`plan`"+`
+2. Set each step to "in_progress" before starting it with `+"`plan_update`"+`
+3. Set each step to "completed" after finishing it with `+"`plan_update`"+`
+4. Use `+"`plan_status`"+` to review progress if you lose track
 
 Keep plans concise — each step should be a single concrete action.
 
@@ -414,7 +414,7 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 	// Create agent
 	maxTurns := sess.MaxTurns
 	if maxTurns <= 0 {
-		maxTurns = 100 // Default
+		maxTurns = 300 // Default — high enough for complex multi-tool tasks
 	}
 
 	// Resolve context size: explicit global config > per-model override > auto-detect > default
@@ -566,6 +566,28 @@ func (b *Bridge) SendCommandOutput(ctx context.Context, sessionID string, output
 			Text: output,
 		},
 	})
+}
+
+// ListPermissions returns the cached permission rules for a session as ACP
+// display info.
+func (b *Bridge) ListPermissions(sessionID string) []acp.PermissionRuleInfo {
+	rules := b.permManager.ListRules(sessionID)
+	out := make([]acp.PermissionRuleInfo, 0, len(rules))
+	for _, r := range rules {
+		out = append(out, acp.PermissionRuleInfo{
+			Kind:      string(r.Kind),
+			MatchType: string(r.MatchType),
+			Pattern:   r.Pattern,
+			Allowed:   r.Allowed,
+		})
+	}
+	return out
+}
+
+// ClearPermissions removes the cached permission rules for a session and
+// returns how many were removed.
+func (b *Bridge) ClearPermissions(sessionID string) int {
+	return b.permManager.ClearRules(sessionID)
 }
 
 // ApproveToolCall checks if a tool call should be allowed, requesting permission if needed.
@@ -1169,82 +1191,71 @@ func (b *Bridge) createAskUserQuestionTool(sessionID string) agent.Tool {
 	}
 }
 
-// GetToolKindFromName determines the tool kind based on tool name patterns.
+// toolKinds maps built-in tool names to their ACP kind. The kind drives
+// auto-allow behaviour: read/search tools never prompt, edit/execute/fetch/
+// delete tools require permission. Keep destructive tools (e.g. undo, which
+// runs `git checkout`) out of the read/search set so they stay gated.
+//
+// To add a tool, add one entry here — there is no fall-through guessing beyond
+// the safe default below.
+var toolKinds = map[string]acp.ToolKind{
+	// Read-only inspection
+	"read":    acp.ToolKindRead,
+	"symbols": acp.ToolKindRead,
+	"stat":    acp.ToolKindRead,
+	"diff":    acp.ToolKindRead, // `git diff`, read-only — was previously gated by accident
+
+	// Search / discovery
+	"recall":     acp.ToolKindSearch,
+	"glob":       acp.ToolKindSearch,
+	"grep":       acp.ToolKindSearch,
+	"tree":       acp.ToolKindSearch,
+	"web_search": acp.ToolKindSearch,
+
+	// File mutations
+	"edit":          acp.ToolKindEdit,
+	"insert":        acp.ToolKindEdit,
+	"replace_lines": acp.ToolKindEdit,
+	"write":         acp.ToolKindEdit,
+
+	// Execution / side effects
+	"bash": acp.ToolKindExecute,
+
+	// Network fetch
+	"web_fetch": acp.ToolKindFetch,
+
+	// Task management — read vs execute
+	"task_list":    acp.ToolKindRead,
+	"task_logs":    acp.ToolKindRead,
+	"task_read":    acp.ToolKindRead,
+	"task_start":   acp.ToolKindExecute,
+	"task_stop":    acp.ToolKindExecute,
+	"task_release": acp.ToolKindExecute,
+	"task_input":   acp.ToolKindExecute,
+
+	// Plan tools — internal state, auto-allow
+	"plan":        acp.ToolKindRead,
+	"plan_update": acp.ToolKindRead,
+	"plan_status": acp.ToolKindRead,
+
+	// Interactive — user always sees the dialog, so it's safe to auto-allow
+	"ask_user_question": acp.ToolKindRead,
+
+	// Kate editor MCP tools
+	"kate__katecode_read":      acp.ToolKindRead,
+	"kate__katecode_documents": acp.ToolKindRead,
+	"kate__kate_test":          acp.ToolKindRead,
+	"kate__katecode_write":     acp.ToolKindEdit,
+	"kate__katecode_edit":      acp.ToolKindEdit,
+}
+
+// GetToolKindFromName determines the tool kind based on the tool name.
 func GetToolKindFromName(name string) acp.ToolKind {
-	// Built-in recall tool (RAG lookup)
-	if name == "recall" {
-		return acp.ToolKindSearch
-	}
-	// Bash tool (vterm-based)
-	if name == "bash" {
-		return acp.ToolKindExecute
-	}
-	if name == "glob" {
-		return acp.ToolKindSearch
-	}
-	if name == "grep" {
-		return acp.ToolKindSearch
-	}
-	if name == "read" {
-		return acp.ToolKindRead
-	}
-	if name == "symbols" {
-		return acp.ToolKindRead
-	}
-	if name == "edit" {
-		return acp.ToolKindEdit
-	}
-	if name == "insert" {
-		return acp.ToolKindEdit
-	}
-	if name == "replace_lines" {
-		return acp.ToolKindEdit
-	}
-	if name == "write" {
-		return acp.ToolKindEdit
-	}
-	// Task management tools - read operations
-	if name == "task_list" || name == "task_logs" || name == "task_read" {
-		return acp.ToolKindRead
-	}
-	// Task management tools - execute operations
-	if name == "task_start" || name == "task_stop" || name == "task_release" || name == "task_input" {
-		return acp.ToolKindExecute
-	}
-	// Plan tools - internal state management, auto-allow
-	if name == "plan" || name == "plan_update" || name == "plan_status" {
-		return acp.ToolKindRead
-	}
-	// Ask user question - interactive, always safe (user sees dialog)
-	if name == "ask_user_question" {
-		return acp.ToolKindRead
+	if kind, ok := toolKinds[name]; ok {
+		return kind
 	}
 	// Todo tools - internal state, auto-allow
 	if strings.HasPrefix(name, "todo_") {
-		return acp.ToolKindRead
-	}
-	// Kate tools - read operations
-	if name == "kate__katecode_read" || name == "kate__katecode_documents" || name == "kate__kate_test" {
-		return acp.ToolKindRead
-	}
-	// Kate tools - write operations
-	if name == "kate__katecode_write" || name == "kate__katecode_edit" {
-		return acp.ToolKindEdit
-	}
-	// Web fetch tool - fetching external/network data
-	if name == "web_fetch" {
-		return acp.ToolKindFetch
-	}
-	// Web search tool - searching the web
-	if name == "web_search" {
-		return acp.ToolKindSearch
-	}
-	// Tree tool - directory structure visualization
-	if name == "tree" {
-		return acp.ToolKindSearch
-	}
-	// Stat tool - file metadata
-	if name == "stat" {
 		return acp.ToolKindRead
 	}
 	// Default to execute for unknown tools (requires permission)

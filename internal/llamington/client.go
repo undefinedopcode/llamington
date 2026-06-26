@@ -355,6 +355,39 @@ func (c *Client) SetSystemPrompt(ctx context.Context, sessionID, prompt string) 
 	return err
 }
 
+// ListPermissions returns the cached permission rules for a session.
+func (c *Client) ListPermissions(ctx context.Context, sessionID string) ([]acp.PermissionRuleInfo, error) {
+	resp, err := c.Call(ctx, acp.MethodSessionListPermissions, map[string]string{"sessionId": sessionID})
+	if err != nil {
+		return nil, err
+	}
+	if resp.Error != nil {
+		return nil, resp.Error
+	}
+	var result acp.ListPermissionsResponse
+	if err := resp.UnmarshalResult(&result); err != nil {
+		return nil, err
+	}
+	return result.Rules, nil
+}
+
+// ClearPermissions removes the cached permission rules for a session and
+// returns how many were removed.
+func (c *Client) ClearPermissions(ctx context.Context, sessionID string) (int, error) {
+	resp, err := c.Call(ctx, acp.MethodSessionClearPermissions, map[string]string{"sessionId": sessionID})
+	if err != nil {
+		return 0, err
+	}
+	if resp.Error != nil {
+		return 0, resp.Error
+	}
+	var result acp.ClearPermissionsResponse
+	if err := resp.UnmarshalResult(&result); err != nil {
+		return 0, err
+	}
+	return result.Cleared, nil
+}
+
 // LoadContext loads conversation history into the session's agent context.
 func (c *Client) LoadContext(ctx context.Context, sessionID string, messages []acp.ContextMessage) error {
 	req := acp.SessionLoadRequest{

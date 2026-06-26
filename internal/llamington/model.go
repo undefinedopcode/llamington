@@ -5,13 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"sort"
 	"log/slog"
 	"math/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -20,11 +20,13 @@ import (
 	"github.com/alecthomas/chroma/v2/formatters"
 	"github.com/alecthomas/chroma/v2/lexers"
 	"github.com/alecthomas/chroma/v2/styles"
+	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/glamour"
+	gstyles "github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/reflow/wordwrap"
 
@@ -43,6 +45,13 @@ type ChatMessage struct {
 	Content   string
 	Timestamp time.Time
 	ToolCall  *ToolCallState
+
+	// Mouse hit-testing (click-to-copy). RenderY is the true line offset of
+	// this message's block within the rendered chat string; RenderHeight is its
+	// line span. Set by renderChat from the builder's newline counts so the
+	// range can never drift from the actual layout.
+	RenderY      int
+	RenderHeight int
 }
 
 // ToolCallState tracks a tool call's status.
@@ -107,12 +116,12 @@ type TaskDialog struct {
 type QuestionDialog struct {
 	RequestID *jsonrpc.RequestID
 	Questions []acp.UserQuestion
-	CurrentQ  int            // index of current question
-	Selected  int            // cursor position in options list
-	Toggled   map[int]bool   // for multiSelect: toggled option indices
+	CurrentQ  int               // index of current question
+	Selected  int               // cursor position in options list
+	Toggled   map[int]bool      // for multiSelect: toggled option indices
 	Answers   map[string]string // accumulated answers (question -> answer)
-	OtherMode bool           // user is typing custom "Other" text
-	OtherText string         // accumulated custom text
+	OtherMode bool              // user is typing custom "Other" text
+	OtherText string            // accumulated custom text
 }
 
 // SessionItem represents a session in the resume picker.
@@ -147,10 +156,10 @@ type Model struct {
 	toolCalls     map[string]*ToolCallState
 
 	// Components
-	viewport  viewport.Model
-	textarea  textarea.Model
-	spinner   spinner.Model
-	styles    Styles
+	viewport viewport.Model
+	textarea textarea.Model
+	spinner  spinner.Model
+	styles   Styles
 
 	// Permission dialog (nil if not showing)
 	permDialog *PermissionDialog
@@ -182,6 +191,10 @@ type Model struct {
 	// Error state
 	lastError string
 
+	// Transient "Copied N chars" confirmation shown in the status line after a
+	// click-to-copy; cleared by a CopyFlashClearMsg tick.
+	copyFlash string
+
 	// Slash commands from agent
 	commands []acp.SlashCommand
 
@@ -198,23 +211,35 @@ type Model struct {
 	customCommands []CustomCommand
 
 	// Status line info
-	gitBranch       string
-	turnCount       int
-	contextTokens   int // Estimated tokens used
+	gitBranch        string
+	turnCount        int
+	contextTokens    int // Estimated tokens used
 	contextMaxTokens int // Max context size
 
 	// Dynamic reasoning RAG (experimental)
-	ragManager        *rag.Manager
-	intentBuffer      *strings.Builder // Accumulates text for sentence detection
-	lastIntentLookup  string           // Last intent we looked up (to avoid duplicates)
-	intentPatterns    []*regexp.Regexp // Patterns to detect intent statements
-	pendingIntent     string           // Intent detected, pending RAG lookup
+	ragManager       *rag.Manager
+	intentBuffer     *strings.Builder // Accumulates text for sentence detection
+	lastIntentLookup string           // Last intent we looked up (to avoid duplicates)
+	intentPatterns   []*regexp.Regexp // Patterns to detect intent statements
+	pendingIntent    string           // Intent detected, pending RAG lookup
 
 	// Listener guard: ensures only one goroutine reads teaChan at a time.
 	// Without this, every Update() call spawns a new blocking goroutine,
 	// leaking thousands of goroutines over a session and causing GC freezes.
 	listening *atomic.Bool
+
+	// Live-streaming render state. During a turn the committed transcript is
+	// rendered once and cached in streamStatic; each throttled StreamTickMsg
+	// then re-renders only the growing streamBuffer on top of that prefix, so
+	// we never re-render the whole transcript per token.
+	streamStatic        string // cached render of committed messages (the prefix)
+	streamStaticValid   bool   // whether streamStatic is current
+	streamRenderPending bool   // a StreamTickMsg is already scheduled
 }
+
+// streamRenderInterval throttles live streaming re-renders (~10 fps): fast
+// enough to feel responsive, slow enough that token bursts don't peg the CPU.
+const streamRenderInterval = 100 * time.Millisecond
 
 // NewModel creates a new TUI model.
 func NewModel(client *Client, handlers *Handlers, config *Config, teaChan chan tea.Msg, cwd, acpPath string) Model {
@@ -452,6 +477,44 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 			}
+		case tea.KeyPgUp:
+			// Scroll the chat viewport up one page, but only when the input is
+			// single-line so we don't steal PgUp from multi-line editing.
+			if strings.Count(m.textarea.Value(), "\n") == 0 {
+				m.viewport.PageUp()
+				return m, nil
+			}
+		case tea.KeyPgDown:
+			if strings.Count(m.textarea.Value(), "\n") == 0 {
+				m.viewport.PageDown()
+				return m, nil
+			}
+		case tea.KeyCtrlU:
+			// Half-page up — only when not typing a Ctrl+U literally in
+			// multi-line input. Bubble Tea delivers Ctrl+U as a KeyMsg, and
+			// the textarea treats it as a line delete in some setups; to keep
+			// this simple, bind it only for single-line input.
+			if strings.Count(m.textarea.Value(), "\n") == 0 {
+				m.viewport.HalfPageUp()
+				return m, nil
+			}
+		case tea.KeyCtrlD:
+			if strings.Count(m.textarea.Value(), "\n") == 0 {
+				m.viewport.HalfPageDown()
+				return m, nil
+			}
+		case tea.KeyHome:
+			// Home/End: jump to top/bottom of chat when input is single-line;
+			// otherwise let the textarea move the caret within the input.
+			if strings.Count(m.textarea.Value(), "\n") == 0 {
+				m.viewport.GotoTop()
+				return m, nil
+			}
+		case tea.KeyEnd:
+			if strings.Count(m.textarea.Value(), "\n") == 0 {
+				m.viewport.GotoBottom()
+				return m, nil
+			}
 		case tea.KeyRunes:
 			// Check if "/" is typed at the start of empty input to show command picker
 			if len(msg.Runes) == 1 && msg.Runes[0] == '/' && m.textarea.Value() == "" && !m.pendingPrompt {
@@ -466,8 +529,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Check if click is in viewport area (not status bar or input)
 			viewportHeight := m.height - 6 // Same as viewport creation
 			if msg.Y < viewportHeight {
+				// Tool blocks take precedence: a click on a tool header toggles
+				// its expansion and is not also treated as copy-to-clipboard.
 				if m.handleToolClick(msg.Y) {
 					m.viewport.SetContent(m.renderChat())
+				} else if cmd := m.handleMessageClick(msg.Y); cmd != nil {
+					// Copy the clicked message's text to the clipboard. The
+					// actual clipboard write runs as a tea.Cmd (a goroutine)
+					// so shelling out to pbcopy/xclip/wl-copy can't block the
+					// UI. The Cmd returns a CopyFlashMsg carrying either a
+					// "✓ Copied N chars" confirmation or a failure reason,
+					// which the CopyFlashMsg case renders and schedules to
+					// clear.
+					cmds = append(cmds, cmd)
 				}
 			}
 		}
@@ -484,6 +558,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.viewport = viewport.New(msg.Width, msg.Height-6)
 		m.textarea.SetWidth(msg.Width - 2)
 		m.updateMarkdownRenderer()
+		// Width changed: the cached streaming prefix was wrapped to the old
+		// width and must be rebuilt.
+		m.streamStaticValid = false
 		// Show banner on first size message (before connection completes)
 		if !m.bannerShown {
 			m.bannerShown = true
@@ -535,6 +612,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				Name:        "tasks",
 				Description: "Show background tasks",
 			},
+			acp.SlashCommand{
+				Name:        "permissions",
+				Description: "List or clear saved permission rules",
+				Args:        "[clear]",
+			},
 		)
 		// Sort commands alphabetically
 		sort.Slice(m.commands, func(i, j int) bool {
@@ -550,15 +632,46 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 
 	case SessionUpdateMsg:
-		m.handleSessionUpdate(msg.Update)
-		m.viewport.SetContent(m.renderChat())
-		m.viewport.GotoBottom()
+		// A re-render here only happens when the update changed committed
+		// transcript content (tool calls, command output, a flushed message).
+		// Streaming text chunks accumulate into streamBuffer and are drawn by
+		// the throttled StreamTickMsg path instead, so we never re-render the
+		// whole transcript per token (that was the O(chunks × transcript) CPU
+		// storm).
+		if m.handleSessionUpdate(msg.Update) {
+			content := m.renderChat()
+			m.streamStatic = content
+			m.streamStaticValid = true
+			m.viewport.SetContent(content)
+			m.viewport.GotoBottom()
+		} else if m.pendingPrompt && m.streamBuffer.Len() > 0 && !m.streamRenderPending {
+			// New streaming text arrived — schedule one throttled render.
+			m.streamRenderPending = true
+			cmds = append(cmds, tea.Tick(streamRenderInterval, func(time.Time) tea.Msg {
+				return StreamTickMsg{}
+			}))
+		}
 
 		// Check for pending intent from dynamic reasoning
 		if m.pendingIntent != "" {
 			intent := m.pendingIntent
 			m.pendingIntent = ""
 			return m, tea.Batch(m.listenForMessages(), m.performDynamicRAGLookup(intent))
+		}
+
+	case StreamTickMsg:
+		// Throttled live render of the in-progress streaming text. Compose the
+		// cached committed-transcript prefix with a fresh render of the growing
+		// buffer (re-rendered each tick so partial markdown reflows as it
+		// completes), without touching the rest of the transcript.
+		m.streamRenderPending = false
+		if m.pendingPrompt && m.streamBuffer.Len() > 0 {
+			if !m.streamStaticValid {
+				m.streamStatic = m.renderChat()
+				m.streamStaticValid = true
+			}
+			m.viewport.SetContent(m.streamStatic + m.renderStreamingBlock())
+			m.viewport.GotoBottom()
 		}
 
 	case DynamicRAGResultMsg:
@@ -583,21 +696,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			})
 			m.streamBuffer.Reset()
 		}
+		// Surface an abnormal stop reason so the turn doesn't end silently
+		// (e.g. hitting the turn cap, which previously just stopped).
+		if note := stopReasonNote(msg.StopReason); note != "" {
+			m.messages = append(m.messages, ChatMessage{
+				Role:      "system",
+				Content:   note,
+				Timestamp: time.Now(),
+			})
+		}
 		m.viewport.SetContent(m.renderChat())
 		m.viewport.GotoBottom()
 
 	case PermissionRequestMsg:
-		// Check if this is a bash command matching an allowed prefix
-		if m.shouldAutoApprove(msg.Request.ToolCall) {
-			resp := &acp.RequestPermissionResponse{
-				Outcome: acp.PermissionOutcome{
-					Type:     "selected",
-					OptionID: acp.PermissionAllowOnce,
-				},
-			}
-			m.client.RespondToRequest(msg.RequestID, resp)
-			return m, m.listenForMessages()
-		}
+		// The server auto-approves allowlisted bash commands before a request
+		// is ever sent (see permcheck), so any permission request that reaches
+		// the client genuinely needs the user's decision — show the dialog.
 		// Calculate max visible based on window height
 		maxVisible := m.height/2 - 8
 		if maxVisible < 8 {
@@ -820,6 +934,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.spinner, cmd = m.spinner.Update(msg)
 		cmds = append(cmds, cmd)
 		// Spinner shows in status line — no chat re-render needed
+
+	case CopyFlashMsg:
+		// Clipboard write completed (in the goroutine spawned by the click
+		// handler). Show whatever it reported — either the success count or a
+		// failure reason — and schedule it to clear.
+		m.copyFlash = msg.Text
+		cmds = append(cmds, m.scheduleCopyFlashClear())
+
+	case CopyFlashClearMsg:
+		// Clear the transient confirmation. Don't overwrite a newer flash
+		// that may have arrived since this tick was scheduled.
+		m.copyFlash = ""
 	}
 
 	// Update textarea
@@ -829,10 +955,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, cmd)
 	}
 
-	// Update viewport
-	var cmd tea.Cmd
-	m.viewport, cmd = m.viewport.Update(msg)
-	cmds = append(cmds, cmd)
+	// Update viewport — but only with mouse events.
+	//
+	// We handle wheel scrolling ourselves above (LineUp/LineDown) and the
+	// viewport's own mouse handler isn't needed either, but forwarding mouse
+	// messages is harmless. Critically, we must NOT forward tea.KeyMsg here:
+	// the viewport's DefaultKeyMap binds single letters (j/k/u/d/b/f/h/l and
+	// even the spacebar) to paging actions, so every such keystroke typed
+	// into the chat input would also scroll the chat viewport, making the
+	// scroll position jump around while typing. Keyboard scrolling is instead
+	// handled explicitly in the KeyMsg switch above (PgUp/PgDn/etc.) so the
+	// textarea keeps ownership of ordinary typing.
+	if mm, ok := msg.(tea.MouseMsg); ok {
+		var cmd tea.Cmd
+		m.viewport, cmd = m.viewport.Update(mm)
+		cmds = append(cmds, cmd)
+	}
 
 	// Keep listening for messages
 	cmds = append(cmds, m.listenForMessages())
@@ -856,6 +994,8 @@ func (m Model) sendPrompt() (tea.Model, tea.Cmd) {
 	}
 
 	m.pendingPrompt = true
+	// New turn: the previous turn's cached streaming prefix is stale.
+	m.streamStaticValid = false
 	m.messages = append(m.messages, ChatMessage{
 		Role:      "user",
 		Content:   text,
@@ -864,20 +1004,17 @@ func (m Model) sendPrompt() (tea.Model, tea.Cmd) {
 	m.viewport.SetContent(m.renderChat())
 	m.viewport.GotoBottom()
 
-	// Route PromptDoneMsg through teaChan so it's ordered after all chunk
-	// messages in the same FIFO queue. WaitForNotifications ensures all
-	// in-flight notification goroutines have sent their chunks to teaChan
-	// before we enqueue PromptDoneMsg.
+	// Deliver PromptDoneMsg directly as the Cmd result (not via teaChan) so it
+	// is processed promptly when the turn ends, instead of being queued behind
+	// any backlog of streaming chunk messages still draining from teaChan.
+	// Clearing pendingPrompt promptly lets the stray-chunk guard in
+	// handleSessionUpdate drop the leftovers.
 	return m, func() tea.Msg {
 		stopReason, err := m.client.Prompt(context.Background(), m.sessionID, text)
 		if err != nil {
-			m.client.WaitForNotifications()
-			m.teaChan <- ErrorMsg{Err: err}
-			return nil
+			return ErrorMsg{Err: err}
 		}
-		m.client.WaitForNotifications()
-		m.teaChan <- PromptDoneMsg{StopReason: stopReason}
-		return nil
+		return PromptDoneMsg{StopReason: stopReason}
 	}
 }
 
@@ -941,8 +1078,11 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 		// Show session resume picker
 		return true, *m, m.showSessionDialog()
 
-	case "/tasks":
-		return true, *m, m.showTaskDialog()
+	case "/permissions", "/perms":
+		m.handlePermissionsCommand(parts)
+		m.viewport.SetContent(m.renderChat())
+		m.viewport.GotoBottom()
+		return true, *m, m.listenForMessages()
 
 	case "/rag":
 		// Handle /rag dynamic locally, pass others to server
@@ -1043,6 +1183,8 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 				userArgs := strings.TrimSpace(text[len("/"+cc.Name):])
 				// Send the command's markdown content as a normal user prompt
 				m.pendingPrompt = true
+				// New turn: the previous turn's cached streaming prefix is stale.
+				m.streamStaticValid = false
 				m.messages = append(m.messages, ChatMessage{
 					Role:      "user",
 					Content:   "/" + cc.Name,
@@ -1055,17 +1197,93 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 				return true, *m, func() tea.Msg {
 					stopReason, err := m.client.Prompt(context.Background(), m.sessionID, promptContent)
 					if err != nil {
-						m.client.WaitForNotifications()
-						m.teaChan <- ErrorMsg{Err: err}
-						return nil
+						return ErrorMsg{Err: err}
 					}
-					m.client.WaitForNotifications()
-					m.teaChan <- PromptDoneMsg{StopReason: stopReason}
-					return nil
+					return PromptDoneMsg{StopReason: stopReason}
 				}
 			}
 		}
 		return false, *m, nil
+	}
+}
+
+// handlePermissionsCommand handles "/permissions" (list) and
+// "/permissions clear" (reset) by querying/clearing the session's cached
+// permission rules on the server. It appends a result message to the chat.
+func (m *Model) handlePermissionsCommand(parts []string) {
+	add := func(content string) {
+		m.messages = append(m.messages, ChatMessage{
+			Role:      "command",
+			Content:   content,
+			Timestamp: time.Now(),
+		})
+	}
+
+	if m.sessionID == "" {
+		add("Permissions are unavailable until connected.")
+		return
+	}
+
+	ctx := context.Background()
+
+	if len(parts) >= 2 && (parts[1] == "clear" || parts[1] == "reset") {
+		n, err := m.client.ClearPermissions(ctx, m.sessionID)
+		if err != nil {
+			add("Failed to clear permissions: " + err.Error())
+			return
+		}
+		switch n {
+		case 0:
+			add("No saved permission rules to clear.")
+		case 1:
+			add("Cleared 1 saved permission rule. You'll be prompted again as needed.")
+		default:
+			add(fmt.Sprintf("Cleared %d saved permission rules. You'll be prompted again as needed.", n))
+		}
+		return
+	}
+
+	rules, err := m.client.ListPermissions(ctx, m.sessionID)
+	if err != nil {
+		add("Failed to load permissions: " + err.Error())
+		return
+	}
+	if len(rules) == 0 {
+		add("No saved permission rules for this session.\nDecisions you make in permission dialogs (\"Allow always\", \"Allow this folder\", etc.) appear here. Use /permissions clear to reset them.")
+		return
+	}
+
+	var b strings.Builder
+	b.WriteString("Saved permission rules for this session:\n")
+	for _, r := range rules {
+		b.WriteString("  " + formatPermissionRule(r) + "\n")
+	}
+	b.WriteString("\nUse /permissions clear to reset them.")
+	add(strings.TrimSuffix(b.String(), "\n"))
+}
+
+// formatPermissionRule renders a permission rule as a human-readable line.
+func formatPermissionRule(r acp.PermissionRuleInfo) string {
+	decision := "allow"
+	if !r.Allowed {
+		decision = "deny"
+	}
+	// MatchType values mirror the bridge package's MatchType constants
+	// ("blanket", "command", "path", "folder").
+	switch r.MatchType {
+	case "blanket":
+		return fmt.Sprintf("%s — all %s operations", decision, r.Kind)
+	case "command":
+		return fmt.Sprintf("%s — command %q", decision, r.Pattern)
+	case "path":
+		return fmt.Sprintf("%s — file %s", decision, r.Pattern)
+	case "folder":
+		return fmt.Sprintf("%s — folder %s/", decision, r.Pattern)
+	default:
+		if r.Pattern != "" {
+			return fmt.Sprintf("%s — %s %s (%s)", decision, r.Kind, r.Pattern, r.MatchType)
+		}
+		return fmt.Sprintf("%s — %s", decision, r.Kind)
 	}
 }
 
@@ -1105,18 +1323,21 @@ func (m *Model) toggleAllToolExpansion() {
 
 // handleToolClick checks if a click hit a tool call and toggles it.
 func (m *Model) handleToolClick(screenY int) bool {
-	// The viewport starts at Y=0, so screenY directly maps to viewport line
-	// Add scroll offset to get content line
+	// screenY maps directly to a viewport line; add the scroll offset to get
+	// the corresponding line in the rendered chat content.
 	contentY := screenY + m.viewport.YOffset
 
-	// Search in reverse order (most recent first) and use generous bounds
+	// Search in reverse order (most recent first). RenderY/RenderHeight are now
+	// exact (measured from the builder's newline counts in renderChat), so we
+	// match against the precise block range — no generous +2 fudge, which
+	// previously let adjacent tool boxes overlap and made clicks toggle the
+	// wrong tool.
 	for i := len(m.messages) - 1; i >= 0; i-- {
 		if m.messages[i].Role == "tool" && m.messages[i].ToolCall != nil {
 			tc := m.messages[i].ToolCall
-			// Use generous bounds - the box styling may add extra space
 			startY := tc.RenderY
-			endY := tc.RenderY + tc.RenderHeight + 2
-			if contentY >= startY && contentY <= endY {
+			endY := tc.RenderY + tc.RenderHeight // exclusive upper bound
+			if contentY >= startY && contentY < endY {
 				tc.Expanded = !tc.Expanded
 				return true
 			}
@@ -1125,22 +1346,75 @@ func (m *Model) handleToolClick(screenY int) bool {
 	return false
 }
 
-// shouldAutoApprove checks if a tool call should be auto-approved based on config.
-func (m *Model) shouldAutoApprove(toolCall acp.ToolCallInfo) bool {
-	// Only check bash commands
-	name := strings.ToLower(toolCall.Name)
-	if !strings.Contains(name, "bash") {
-		return false
-	}
+// handleMessageClick resolves which (non-tool, non-banner) message a click
+// landed on and returns a tea.Cmd that copies its plain text to the clipboard
+// and reports the result as a CopyFlashMsg. It returns nil when the click hit
+// no message (or the message had no text). The clipboard write runs inside
+// the Cmd's goroutine so shelling out to pbcopy/xclip/wl-copy never blocks the
+// UI loop.
+func (m *Model) handleMessageClick(screenY int) tea.Cmd {
+	contentY := screenY + m.viewport.YOffset
 
-	// Extract command from raw input
-	command := extractJSONField(toolCall.RawInput, "command")
-	if command == "" {
-		return false
+	// Search newest-first; RenderY/RenderHeight are exact.
+	for i := len(m.messages) - 1; i >= 0; i-- {
+		msg := &m.messages[i]
+		if msg.Role == "tool" || msg.Role == "banner" {
+			continue
+		}
+		if msg.RenderHeight <= 0 {
+			continue
+		}
+		startY := msg.RenderY
+		endY := msg.RenderY + msg.RenderHeight // exclusive
+		if contentY >= startY && contentY < endY {
+			text := messagePlainText(msg)
+			if text == "" {
+				return nil
+			}
+			captured := text // copy for the closure
+			return func() tea.Msg {
+				if err := clipboard.WriteAll(captured); err != nil {
+					return CopyFlashMsg{Text: "Copy failed: " + err.Error()}
+				}
+				return CopyFlashMsg{Text: fmt.Sprintf("✓ Copied %d chars", len([]rune(captured)))}
+			}
+		}
 	}
-
-	return m.config.IsBashCommandAllowed(command)
+	return nil
 }
+
+// messagePlainText returns the plain (unstyled) text of a chat message,
+// suitable for copying to the clipboard. For assistant messages the markdown
+// source is used (preserving code blocks) rather than the ANSI-styled render.
+func messagePlainText(msg *ChatMessage) string {
+	switch msg.Role {
+	case "tool":
+		// Tool blocks own their own click handler; we don't reach here, but
+		// keep a sane fallback.
+		if msg.ToolCall != nil {
+			return msg.ToolCall.Title
+		}
+		return ""
+	case "user", "system", "command", "error", "reasoning":
+		return strings.TrimSpace(msg.Content)
+	case "assistant":
+		return strings.TrimSpace(msg.Content)
+	default:
+		return strings.TrimSpace(msg.Content)
+	}
+}
+
+// scheduleCopyFlashClear returns a command that fires a CopyFlashClearMsg
+// after a short delay, clearing the transient "✓ Copied" confirmation from the
+// status line so it doesn't linger.
+func (m Model) scheduleCopyFlashClear() tea.Cmd {
+	return tea.Tick(copyFlashDuration, func(time.Time) tea.Msg {
+		return CopyFlashClearMsg{}
+	})
+}
+
+// copyFlashDuration is how long the "✓ Copied" confirmation stays on screen.
+const copyFlashDuration = 1500 * time.Millisecond
 
 // updateMarkdownRenderer creates or updates the markdown renderer for the current width.
 func (m *Model) updateMarkdownRenderer() {
@@ -1151,13 +1425,22 @@ func (m *Model) updateMarkdownRenderer() {
 	}
 
 	// Use light or dark glamour style based on theme
-	style := "dark"
+	styleName := "dark"
 	if IsLightTheme(m.themeName) {
-		style = "light"
+		styleName = "light"
 	}
 
+	// Glamour's "dark"/"light" standard styles apply a 2-space document
+	// margin to every rendered line. That margin is applied per-line and
+	// wrapped in ANSI colour escapes, which made it difficult to strip after
+	// rendering. Instead, start from the standard style config and disable
+	// the document margin outright so output starts flush at column 0.
+	cfg := *gstyles.DefaultStyles[styleName]
+	margin := uint(0)
+	cfg.Document.Margin = &margin
+
 	renderer, _ := glamour.NewTermRenderer(
-		glamour.WithStandardStyle(style),
+		glamour.WithStyles(cfg),
 		glamour.WithWordWrap(width),
 	)
 	m.mdRenderer = renderer
@@ -2065,7 +2348,12 @@ func (m *Model) switchModel(modelIndex int) tea.Cmd {
 	}
 }
 
-func (m *Model) handleSessionUpdate(update acp.SessionUpdate) {
+// handleSessionUpdate applies a session update to the model and reports
+// whether the visible transcript changed and therefore needs a re-render.
+// Streaming text chunks return false because they only accumulate into the
+// (unrendered) streamBuffer; rendering them every chunk is what caused the
+// 100% CPU / stuck-turn behaviour.
+func (m *Model) handleSessionUpdate(update acp.SessionUpdate) bool {
 	switch update.SessionUpdate {
 	case acp.UpdateTypeToolCall, acp.UpdateTypeToolCallUpdate:
 		// Flush stream buffer when a new tool call starts - this creates a natural
@@ -2124,11 +2412,19 @@ func (m *Model) handleSessionUpdate(update acp.SessionUpdate) {
 				ToolCall:  tc,
 			})
 		}
+		// Tool state and/or a flushed assistant message changed the transcript.
+		return true
 
 	case acp.UpdateTypeAgentMessageChunk:
 		// Extract text from content
 		if cb, ok := update.Content.(map[string]any); ok {
 			if text, ok := cb["text"].(string); ok {
+				// Ignore stray chunks that arrive after the turn already ended.
+				// This can happen when a streaming chunk notification is in
+				// flight while the JSON-RPC response has already completed.
+				if !m.pendingPrompt {
+					return false
+				}
 				m.streamBuffer.WriteString(text)
 
 				// Dynamic reasoning: detect intent statements (disabled - too noisy)
@@ -2140,6 +2436,9 @@ func (m *Model) handleSessionUpdate(update acp.SessionUpdate) {
 				// }
 			}
 		}
+		// Streaming text only lands in streamBuffer, which renderChat does not
+		// draw — no visible change, so skip the re-render.
+		return false
 
 	case acp.UpdateTypeCommandOutput:
 		// Command output renders with grey border
@@ -2150,13 +2449,19 @@ func (m *Model) handleSessionUpdate(update acp.SessionUpdate) {
 					Content:   text,
 					Timestamp: time.Now(),
 				})
+				return true
 			}
 		}
+		return false
 
 	case acp.UpdateTypeContextInfo:
+		// Token counts only affect the status line, which View redraws every
+		// frame anyway — no transcript re-render needed.
 		m.contextTokens = update.EstimatedTokens
 		m.contextMaxTokens = update.MaxTokens
+		return false
 	}
+	return false
 }
 
 // View renders the UI.
@@ -2248,7 +2553,6 @@ func (m Model) overlayDialog(output, dialog string) string {
 
 func (m Model) renderChat() string {
 	var b strings.Builder
-	currentLine := 0
 
 	// Reserve some space for borders/padding
 	wrapWidth := m.width - 4
@@ -2258,34 +2562,32 @@ func (m Model) renderChat() string {
 
 	for i := range m.messages {
 		msg := &m.messages[i]
+		// True line offset of this message block within the rendered chat
+		// string, measured from the builder's actual newline count. Used for
+		// click-to-copy hit-testing; can never drift from the real layout.
+		startY := strings.Count(b.String(), "\n")
+
 		switch msg.Role {
 		case "banner":
 			b.WriteString(msg.Content)
-			currentLine += strings.Count(msg.Content, "\n") + 1
 		case "user":
 			b.WriteString(m.styles.UserLabel.Render("❱ "))
 			wrapped := wordwrap.String(msg.Content, wrapWidth-5)
 			b.WriteString(m.styles.UserMessage.Render(wrapped))
-			currentLine += strings.Count(wrapped, "\n") + 1
 		case "assistant":
 			b.WriteString(m.styles.AssistantLabel.UnsetBold().Render("⬢") + " ")
-			rendered := m.renderMarkdown(msg.Content)
-			b.WriteString(rendered)
-			currentLine += strings.Count(rendered, "\n") + 1
+			b.WriteString(m.renderMarkdown(msg.Content))
 		case "system":
 			wrapped := wordwrap.String(msg.Content, wrapWidth)
 			b.WriteString(m.styles.SystemMessage.Render(wrapped))
-			currentLine += strings.Count(wrapped, "\n") + 1
 		case "command":
 			wrapped := wordwrap.String(msg.Content, wrapWidth-3) // Account for border
 			b.WriteString(m.styles.CommandOutput.Render(wrapped))
 			b.WriteString("\n")
-			currentLine += strings.Count(wrapped, "\n") + 2
 		case "error":
 			wrapped := wordwrap.String(msg.Content, wrapWidth-3) // Account for border
 			b.WriteString(m.styles.ErrorBox.Render(wrapped))
 			b.WriteString("\n")
-			currentLine += strings.Count(wrapped, "\n") + 2
 		case "reasoning":
 			// Dynamic reasoning RAG context (blue border)
 			header := m.styles.ReasoningLabel.Render("RAG Context")
@@ -2293,22 +2595,60 @@ func (m Model) renderChat() string {
 			content := m.styles.ReasoningText.Render(wrapped)
 			b.WriteString(m.styles.ReasoningBorder.Render(header + "\n" + content))
 			b.WriteString("\n")
-			currentLine += strings.Count(wrapped, "\n") + 3
 		case "tool":
 			if msg.ToolCall != nil {
-				msg.ToolCall.RenderY = currentLine
+				// The tool block's own hit-box (click to expand/collapse),
+				// measured from the builder's actual newline count so it can
+				// never drift from the real layout.
+				msg.ToolCall.RenderY = strings.Count(b.String(), "\n")
 				rendered := m.renderToolCall(msg.ToolCall)
 				b.WriteString(rendered)
-				height := strings.Count(rendered, "\n") + 2 // +2 for box borders
-				msg.ToolCall.RenderHeight = height
-				currentLine += height
+				msg.ToolCall.RenderHeight = strings.Count(rendered, "\n") + 1
 			}
 		}
+
+		// Record the message-level hit-box for click-to-copy. It spans from
+		// startY through (but not including) the trailing "\n\n" separator we
+		// add below — i.e. just the message content, so a click on blank space
+		// between messages doesn't count as hitting the prior message. Tool
+		// blocks own their own hit-box (handled in handleToolClick), so we
+		// exclude them here to avoid a single click both toggling a tool and
+		// copying its parent message.
+		endY := strings.Count(b.String(), "\n")
+		if msg.Role != "tool" && msg.Role != "banner" {
+			msg.RenderY = startY
+			msg.RenderHeight = endY - startY
+		}
 		b.WriteString("\n\n")
-		currentLine += 2
 	}
 
 	return b.String()
+}
+
+// renderStreamingBlock renders the in-progress assistant text held in
+// streamBuffer using the same label and markdown rendering as a committed
+// assistant message. It is composed onto the cached transcript prefix during
+// throttled live streaming.
+func (m Model) renderStreamingBlock() string {
+	label := m.styles.AssistantLabel.UnsetBold().Render("⬢") + " "
+	return label + m.renderMarkdown(m.streamBuffer.String())
+}
+
+// stopReasonNote returns a user-facing note for a turn stop reason that needs
+// explaining, or "" for normal endings. end_turn is the expected case, and
+// cancelled is already surfaced by the Ctrl+C path, so both are silent here.
+func stopReasonNote(reason string) string {
+	switch reason {
+	case string(acp.StopReasonMaxTurnRequests):
+		return "⚠ Stopped: reached the max turns limit before finishing. " +
+			"Increase `maxTurns` in your llamington config (or send another message to continue) to allow longer tasks."
+	case string(acp.StopReasonMaxTokens):
+		return "⚠ Stopped: reached the model's maximum output length."
+	case string(acp.StopReasonRefusal):
+		return "⚠ Stopped: the model declined to continue (refusal)."
+	default:
+		return ""
+	}
 }
 
 // formatConnectionError formats an error message with helpful suggestions.
@@ -2377,7 +2717,7 @@ func (m Model) renderBanner() string {
 	// Generate random sprinkle positions for coconut flakes
 	// The ░ characters are at positions 1-9 in lines 2 and 4
 	sprinkleChars := []string{"░", "·", "•", "°"}
-	
+
 	// Line 2 sprinkles (top chocolate layer)
 	line2 := "│"
 	for i := 0; i < 9; i++ {
@@ -2389,7 +2729,7 @@ func (m Model) renderBanner() string {
 	}
 	line2 += "│"
 
-	// Line 4 sprinkles (bottom chocolate layer)  
+	// Line 4 sprinkles (bottom chocolate layer)
 	line4 := "│"
 	for i := 0; i < 9; i++ {
 		if rand.Intn(4) == 0 {
@@ -2947,21 +3287,21 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 			}
 		}
 
-		case strings.Contains(name, "edit"):
-			// Show diff-like output with syntax highlighting and background
-			filePath := extractJSONField(tc.RawInput, "file_path")
-			oldStr := extractJSONField(tc.RawInput, "old_string")
-			newStr := extractJSONField(tc.RawInput, "new_string")
-			// Extract start line number from tool output (e.g. "(lines 42-45)")
-			startLine := 0
-			if tc.RawOutput != "" {
-				outputText := extractMCPText(tc.RawOutput)
-				startLine = extractStartLine(outputText)
-			}
-			diffWidth := wrapWidth - len(indent)
-			if oldStr != "" || newStr != "" {
-				m.renderDiffBlock(&b, oldStr, newStr, filePath, indent, startLine, diffWidth)
-			}
+	case strings.Contains(name, "edit"):
+		// Show diff-like output with syntax highlighting and background
+		filePath := extractJSONField(tc.RawInput, "file_path")
+		oldStr := extractJSONField(tc.RawInput, "old_string")
+		newStr := extractJSONField(tc.RawInput, "new_string")
+		// Extract start line number from tool output (e.g. "(lines 42-45)")
+		startLine := 0
+		if tc.RawOutput != "" {
+			outputText := extractMCPText(tc.RawOutput)
+			startLine = extractStartLine(outputText)
+		}
+		diffWidth := wrapWidth - len(indent)
+		if oldStr != "" || newStr != "" {
+			m.renderDiffBlock(&b, oldStr, newStr, filePath, indent, startLine, diffWidth)
+		}
 
 	case strings.Contains(name, "read"):
 		// Show file preview
@@ -3045,21 +3385,21 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 			}
 		}
 
-		case strings.Contains(name, "replace_lines"):
-			// Show diff-like output with syntax highlighting (similar to edit)
-			filePath := extractJSONField(tc.RawInput, "file_path")
-			newStr := extractJSONField(tc.RawInput, "new_content")
-			// Old content comes from the tool output JSON
-			oldStr := extractJSONField(extractMCPText(tc.RawOutput), "old_content")
-			// Get start line from input args
-			rlStartLine := 0
-			if s := extractJSONNumber(tc.RawInput, "start_line"); s != "" {
-				rlStartLine, _ = strconv.Atoi(s)
-			}
-			diffWidth := wrapWidth - len(indent)
-			if oldStr != "" || newStr != "" {
-				m.renderDiffBlock(&b, oldStr, newStr, filePath, indent, rlStartLine, diffWidth)
-			}
+	case strings.Contains(name, "replace_lines"):
+		// Show diff-like output with syntax highlighting (similar to edit)
+		filePath := extractJSONField(tc.RawInput, "file_path")
+		newStr := extractJSONField(tc.RawInput, "new_content")
+		// Old content comes from the tool output JSON
+		oldStr := extractJSONField(extractMCPText(tc.RawOutput), "old_content")
+		// Get start line from input args
+		rlStartLine := 0
+		if s := extractJSONNumber(tc.RawInput, "start_line"); s != "" {
+			rlStartLine, _ = strconv.Atoi(s)
+		}
+		diffWidth := wrapWidth - len(indent)
+		if oldStr != "" || newStr != "" {
+			m.renderDiffBlock(&b, oldStr, newStr, filePath, indent, rlStartLine, diffWidth)
+		}
 
 	case name == "plan" || strings.HasPrefix(name, "plan_update") || strings.HasPrefix(name, "plan_status"):
 		if tc.RawOutput != "" {
@@ -3398,8 +3738,14 @@ func (m Model) renderStatus() string {
 
 	result := b.String()
 
-	// Append error on a new line if present
-	if m.lastError != "" {
+	// Append a single extra line below the status bar for transient notices.
+	// Prefer the copy confirmation while it's active; otherwise show the last
+	// error. Keeping them mutually exclusive avoids pushing the textarea down
+	// by more than one line (the viewport is sized for height-6 assuming a
+	// single status line, so we never stack both).
+	if m.copyFlash != "" {
+		result += "\n" + m.styles.StatusInfo.Render(m.copyFlash)
+	} else if m.lastError != "" {
 		result += "\n" + m.styles.ErrorStyle.Render("Error: "+m.lastError)
 	}
 

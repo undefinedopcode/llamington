@@ -64,6 +64,11 @@ type ErrorMsg struct {
 // PromptSendingMsg indicates a prompt is being sent.
 type PromptSendingMsg struct{}
 
+// StreamTickMsg drives throttled re-rendering of the in-progress streaming
+// buffer so live text appears without re-rendering the whole transcript on
+// every token.
+type StreamTickMsg struct{}
+
 // ModelSwitchedMsg is sent when model switch completes successfully.
 type ModelSwitchedMsg struct {
 	SessionID string
@@ -74,3 +79,13 @@ type ModelSwitchedMsg struct {
 type ModelSwitchErrorMsg struct {
 	Err error
 }
+
+// CopyFlashMsg shows a transient confirmation in the status line after the
+// user clicks a message to copy its text to the clipboard. A scheduled
+// CopyFlashClearMsg later clears it so the line doesn't linger forever.
+type CopyFlashMsg struct {
+	Text string // short confirmation, e.g. "Copied 142 chars"
+}
+
+// CopyFlashClearMsg clears a transient copy confirmation.
+type CopyFlashClearMsg struct{}

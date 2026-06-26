@@ -107,10 +107,10 @@ func TestLoadCommands_IgnoresNonMD(t *testing.T) {
 
 func TestParseCommandMeta(t *testing.T) {
 	tests := []struct {
-		name         string
-		content      string
-		wantArgs     string
-		wantContent  string
+		name        string
+		content     string
+		wantArgs    string
+		wantContent string
 	}{
 		{
 			"no args line",

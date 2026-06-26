@@ -18,21 +18,21 @@ type Styles struct {
 	ReasoningText   lipgloss.Style
 
 	// Tool calls - horizontal accent line style
-	ToolName        lipgloss.Style // Bright/bold tool name (all statuses)
-	ToolAccentGray  lipgloss.Style // Gray accent for pending/running
-	ToolAccentGreen lipgloss.Style // Green accent for completed
-	ToolAccentRed   lipgloss.Style // Red accent for failed
-	ToolEmphasis    lipgloss.Style // Highlight for plan/todo in-progress items
-	ToolSummary     lipgloss.Style
-	ToolDetailText      lipgloss.Style
-	ToolDiffAdd         lipgloss.Style
-	ToolDiffRemove      lipgloss.Style
-	ToolDiffAddBg       string // Hex color for diff add background (for syntax highlighting)
-	ToolDiffRemoveBg    string // Hex color for diff remove background (for syntax highlighting)
-	ToolDiffAddLineNum  string // Hex color for diff add line number foreground
-	ToolDiffRemoveLineNum string // Hex color for diff remove line number foreground
+	ToolName               lipgloss.Style // Bright/bold tool name (all statuses)
+	ToolAccentGray         lipgloss.Style // Gray accent for pending/running
+	ToolAccentGreen        lipgloss.Style // Green accent for completed
+	ToolAccentRed          lipgloss.Style // Red accent for failed
+	ToolEmphasis           lipgloss.Style // Highlight for plan/todo in-progress items
+	ToolSummary            lipgloss.Style
+	ToolDetailText         lipgloss.Style
+	ToolDiffAdd            lipgloss.Style
+	ToolDiffRemove         lipgloss.Style
+	ToolDiffAddBg          string // Hex color for diff add background (for syntax highlighting)
+	ToolDiffRemoveBg       string // Hex color for diff remove background (for syntax highlighting)
+	ToolDiffAddLineNum     string // Hex color for diff add line number foreground
+	ToolDiffRemoveLineNum  string // Hex color for diff remove line number foreground
 	ToolDiffContextLineNum string // Hex color for diff context (equal) line number foreground
-	ToolStderr          lipgloss.Style
+	ToolStderr             lipgloss.Style
 
 	// Permission dialog
 	DialogBox   lipgloss.Style
@@ -41,10 +41,10 @@ type Styles struct {
 	SelectedOpt lipgloss.Style
 
 	// Input area
-	InputBox    lipgloss.Style
-	StatusBar   lipgloss.Style
-	ErrorStyle  lipgloss.Style
-	ErrorBox    lipgloss.Style // Error messages with left border
+	InputBox   lipgloss.Style
+	StatusBar  lipgloss.Style
+	ErrorStyle lipgloss.Style
+	ErrorBox   lipgloss.Style // Error messages with left border
 
 	// Status line (tool-header style)
 	StatusAccent lipgloss.Style // Blue accent for hexagon, fill, gradient
@@ -138,17 +138,17 @@ func DefaultStyles() Styles {
 			Foreground(lipgloss.Color("#888888")),
 		ToolDetailText: lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#888888")),
-			ToolDiffAdd: lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#32CD32")),
-			ToolDiffRemove: lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#FF6B6B")),
-			ToolDiffAddBg:       "#2d4a2d",
-			ToolDiffRemoveBg:    "#4a2d2d",
-			ToolDiffAddLineNum:  "#7acc7a",  // Light green for added line numbers
-			ToolDiffRemoveLineNum: "#cc7a7a", // Light red for removed line numbers
-			ToolDiffContextLineNum: "#666666",
-			ToolStderr: lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#FF6B6B")),
+		ToolDiffAdd: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#32CD32")),
+		ToolDiffRemove: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#FF6B6B")),
+		ToolDiffAddBg:          "#2d4a2d",
+		ToolDiffRemoveBg:       "#4a2d2d",
+		ToolDiffAddLineNum:     "#7acc7a", // Light green for added line numbers
+		ToolDiffRemoveLineNum:  "#cc7a7a", // Light red for removed line numbers
+		ToolDiffContextLineNum: "#666666",
+		ToolStderr: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#FF6B6B")),
 
 		DialogBox: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
@@ -239,17 +239,17 @@ func lightTheme() Styles {
 			Foreground(lipgloss.Color("#666666")),
 		ToolDetailText: lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#666666")),
-			ToolDiffAdd: lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#228B22")),
-			ToolDiffRemove: lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#CC0000")),
-			ToolDiffAddBg:       "#e6ffec",
-			ToolDiffRemoveBg:    "#ffebe9",
-			ToolDiffAddLineNum:  "#1a6b1a",  // Darker green for light theme
-			ToolDiffRemoveLineNum: "#8b1a1a", // Darker red for light theme
-			ToolDiffContextLineNum: "#999999",
-			ToolStderr: lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#CC0000")),
+		ToolDiffAdd: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#228B22")),
+		ToolDiffRemove: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#CC0000")),
+		ToolDiffAddBg:          "#e6ffec",
+		ToolDiffRemoveBg:       "#ffebe9",
+		ToolDiffAddLineNum:     "#1a6b1a", // Darker green for light theme
+		ToolDiffRemoveLineNum:  "#8b1a1a", // Darker red for light theme
+		ToolDiffContextLineNum: "#999999",
+		ToolStderr: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#CC0000")),
 
 		DialogBox: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
@@ -353,17 +353,17 @@ func draculaTheme() Styles {
 			Foreground(lipgloss.Color(comment)),
 		ToolDetailText: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(comment)),
-			ToolDiffAdd: lipgloss.NewStyle().
-				Foreground(lipgloss.Color(green)),
-			ToolDiffRemove: lipgloss.NewStyle().
-				Foreground(lipgloss.Color(red)),
-			ToolDiffAddBg:       "#2d4a3d",
-			ToolDiffRemoveBg:    "#4a2d3d",
-			ToolDiffAddLineNum:  "#7acc7a",
-			ToolDiffRemoveLineNum: "#cc7a7a",
-			ToolDiffContextLineNum: "#666666",
-			ToolStderr: lipgloss.NewStyle().
-				Foreground(lipgloss.Color(red)),
+		ToolDiffAdd: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(green)),
+		ToolDiffRemove: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(red)),
+		ToolDiffAddBg:          "#2d4a3d",
+		ToolDiffRemoveBg:       "#4a2d3d",
+		ToolDiffAddLineNum:     "#7acc7a",
+		ToolDiffRemoveLineNum:  "#cc7a7a",
+		ToolDiffContextLineNum: "#666666",
+		ToolStderr: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(red)),
 
 		DialogBox: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
@@ -469,17 +469,17 @@ func solarizedTheme() Styles {
 			Foreground(lipgloss.Color(base01)),
 		ToolDetailText: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(base01)),
-			ToolDiffAdd: lipgloss.NewStyle().
-				Foreground(lipgloss.Color(green)),
-			ToolDiffRemove: lipgloss.NewStyle().
-				Foreground(lipgloss.Color(red)),
-			ToolDiffAddBg:       "#e2f0d4",
-			ToolDiffRemoveBg:    "#f0d4d4",
-			ToolDiffAddLineNum:  "#1a6b1a",  // Darker green for light theme
-			ToolDiffRemoveLineNum: "#8b1a1a", // Darker red for light theme
-			ToolDiffContextLineNum: "#999999",
-			ToolStderr: lipgloss.NewStyle().
-				Foreground(lipgloss.Color(red)),
+		ToolDiffAdd: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(green)),
+		ToolDiffRemove: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(red)),
+		ToolDiffAddBg:          "#e2f0d4",
+		ToolDiffRemoveBg:       "#f0d4d4",
+		ToolDiffAddLineNum:     "#1a6b1a", // Darker green for light theme
+		ToolDiffRemoveLineNum:  "#8b1a1a", // Darker red for light theme
+		ToolDiffContextLineNum: "#999999",
+		ToolStderr: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(red)),
 
 		DialogBox: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
@@ -582,17 +582,17 @@ func monokaiTheme() Styles {
 			Foreground(lipgloss.Color(comment)),
 		ToolDetailText: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(comment)),
-			ToolDiffAdd: lipgloss.NewStyle().
-				Foreground(lipgloss.Color(green)),
-			ToolDiffRemove: lipgloss.NewStyle().
-				Foreground(lipgloss.Color(red)),
-			ToolDiffAddBg:       "#3d5a3d",
-			ToolDiffRemoveBg:    "#5a3d3d",
-			ToolDiffAddLineNum:  "#7acc7a",
-			ToolDiffRemoveLineNum: "#cc7a7a",
-			ToolDiffContextLineNum: "#666666",
-			ToolStderr: lipgloss.NewStyle().
-				Foreground(lipgloss.Color(red)),
+		ToolDiffAdd: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(green)),
+		ToolDiffRemove: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(red)),
+		ToolDiffAddBg:          "#3d5a3d",
+		ToolDiffRemoveBg:       "#5a3d3d",
+		ToolDiffAddLineNum:     "#7acc7a",
+		ToolDiffRemoveLineNum:  "#cc7a7a",
+		ToolDiffContextLineNum: "#666666",
+		ToolStderr: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(red)),
 
 		DialogBox: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
@@ -695,17 +695,17 @@ func nordTheme() Styles {
 			Foreground(lipgloss.Color(polar3)),
 		ToolDetailText: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(polar3)),
-			ToolDiffAdd: lipgloss.NewStyle().
-				Foreground(lipgloss.Color(aurora3)),
-			ToolDiffRemove: lipgloss.NewStyle().
-				Foreground(lipgloss.Color(aurora0)),
-			ToolDiffAddBg:       "#3d5a4a",
-			ToolDiffRemoveBg:    "#5a3d4a",
-			ToolDiffAddLineNum:  "#7acc7a",
-			ToolDiffRemoveLineNum: "#cc7a7a",
-			ToolDiffContextLineNum: "#666666",
-			ToolStderr: lipgloss.NewStyle().
-				Foreground(lipgloss.Color(aurora0)),
+		ToolDiffAdd: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(aurora3)),
+		ToolDiffRemove: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(aurora0)),
+		ToolDiffAddBg:          "#3d5a4a",
+		ToolDiffRemoveBg:       "#5a3d4a",
+		ToolDiffAddLineNum:     "#7acc7a",
+		ToolDiffRemoveLineNum:  "#cc7a7a",
+		ToolDiffContextLineNum: "#666666",
+		ToolStderr: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(aurora0)),
 
 		DialogBox: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
@@ -806,17 +806,17 @@ func gruvboxTheme() Styles {
 			Foreground(lipgloss.Color(gray)),
 		ToolDetailText: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(gray)),
-			ToolDiffAdd: lipgloss.NewStyle().
-				Foreground(lipgloss.Color(green)),
-			ToolDiffRemove: lipgloss.NewStyle().
-				Foreground(lipgloss.Color(red)),
-			ToolDiffAddBg:       "#4a5a2d",
-			ToolDiffRemoveBg:    "#5a2d2d",
-			ToolDiffAddLineNum:  "#7acc7a",
-			ToolDiffRemoveLineNum: "#cc7a7a",
-			ToolDiffContextLineNum: "#666666",
-			ToolStderr: lipgloss.NewStyle().
-				Foreground(lipgloss.Color(red)),
+		ToolDiffAdd: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(green)),
+		ToolDiffRemove: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(red)),
+		ToolDiffAddBg:          "#4a5a2d",
+		ToolDiffRemoveBg:       "#5a2d2d",
+		ToolDiffAddLineNum:     "#7acc7a",
+		ToolDiffRemoveLineNum:  "#cc7a7a",
+		ToolDiffContextLineNum: "#666666",
+		ToolStderr: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(red)),
 
 		DialogBox: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
@@ -918,17 +918,17 @@ func tokyonightTheme() Styles {
 			Foreground(lipgloss.Color(comment)),
 		ToolDetailText: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(comment)),
-			ToolDiffAdd: lipgloss.NewStyle().
-				Foreground(lipgloss.Color(green)),
-			ToolDiffRemove: lipgloss.NewStyle().
-				Foreground(lipgloss.Color(red)),
-			ToolDiffAddBg:       "#2d4a3d",
-			ToolDiffRemoveBg:    "#4a2d3d",
-			ToolDiffAddLineNum:  "#7acc7a",
-			ToolDiffRemoveLineNum: "#cc7a7a",
-			ToolDiffContextLineNum: "#666666",
-			ToolStderr: lipgloss.NewStyle().
-				Foreground(lipgloss.Color(red)),
+		ToolDiffAdd: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(green)),
+		ToolDiffRemove: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(red)),
+		ToolDiffAddBg:          "#2d4a3d",
+		ToolDiffRemoveBg:       "#4a2d3d",
+		ToolDiffAddLineNum:     "#7acc7a",
+		ToolDiffRemoveLineNum:  "#cc7a7a",
+		ToolDiffContextLineNum: "#666666",
+		ToolStderr: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(red)),
 
 		DialogBox: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
@@ -1032,17 +1032,17 @@ func catppuccinTheme() Styles {
 			Foreground(lipgloss.Color(subtext0)),
 		ToolDetailText: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(subtext0)),
-			ToolDiffAdd: lipgloss.NewStyle().
-				Foreground(lipgloss.Color(green)),
-			ToolDiffRemove: lipgloss.NewStyle().
-				Foreground(lipgloss.Color(red)),
-			ToolDiffAddBg:       "#3d4a3d",
-			ToolDiffRemoveBg:    "#4a3d3d",
-			ToolDiffAddLineNum:  "#7acc7a",
-			ToolDiffRemoveLineNum: "#cc7a7a",
-			ToolDiffContextLineNum: "#666666",
-			ToolStderr: lipgloss.NewStyle().
-				Foreground(lipgloss.Color(red)),
+		ToolDiffAdd: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(green)),
+		ToolDiffRemove: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(red)),
+		ToolDiffAddBg:          "#3d4a3d",
+		ToolDiffRemoveBg:       "#4a3d3d",
+		ToolDiffAddLineNum:     "#7acc7a",
+		ToolDiffRemoveLineNum:  "#cc7a7a",
+		ToolDiffContextLineNum: "#666666",
+		ToolStderr: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(red)),
 
 		DialogBox: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
@@ -1144,17 +1144,17 @@ func onedarkTheme() Styles {
 			Foreground(lipgloss.Color(comment)),
 		ToolDetailText: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(comment)),
-			ToolDiffAdd: lipgloss.NewStyle().
-				Foreground(lipgloss.Color(green)),
-			ToolDiffRemove: lipgloss.NewStyle().
-				Foreground(lipgloss.Color(red)),
-			ToolDiffAddBg:       "#3d4a3d",
-			ToolDiffRemoveBg:    "#4a3d3d",
-			ToolDiffAddLineNum:  "#7acc7a",
-			ToolDiffRemoveLineNum: "#cc7a7a",
-			ToolDiffContextLineNum: "#666666",
-			ToolStderr: lipgloss.NewStyle().
-				Foreground(lipgloss.Color(red)),
+		ToolDiffAdd: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(green)),
+		ToolDiffRemove: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(red)),
+		ToolDiffAddBg:          "#3d4a3d",
+		ToolDiffRemoveBg:       "#4a3d3d",
+		ToolDiffAddLineNum:     "#7acc7a",
+		ToolDiffRemoveLineNum:  "#cc7a7a",
+		ToolDiffContextLineNum: "#666666",
+		ToolStderr: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(red)),
 
 		DialogBox: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
@@ -1255,17 +1255,17 @@ func githubDarkTheme() Styles {
 			Foreground(lipgloss.Color(muted)),
 		ToolDetailText: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(muted)),
-			ToolDiffAdd: lipgloss.NewStyle().
-				Foreground(lipgloss.Color(green)),
-			ToolDiffRemove: lipgloss.NewStyle().
-				Foreground(lipgloss.Color(red)),
-			ToolDiffAddBg:       "#2d4a2d",
-			ToolDiffRemoveBg:    "#4a2d2d",
-			ToolDiffAddLineNum:  "#7acc7a",
-			ToolDiffRemoveLineNum: "#cc7a7a",
-			ToolDiffContextLineNum: "#666666",
-			ToolStderr: lipgloss.NewStyle().
-				Foreground(lipgloss.Color(red)),
+		ToolDiffAdd: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(green)),
+		ToolDiffRemove: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(red)),
+		ToolDiffAddBg:          "#2d4a2d",
+		ToolDiffRemoveBg:       "#4a2d2d",
+		ToolDiffAddLineNum:     "#7acc7a",
+		ToolDiffRemoveLineNum:  "#cc7a7a",
+		ToolDiffContextLineNum: "#666666",
+		ToolStderr: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(red)),
 
 		DialogBox: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).

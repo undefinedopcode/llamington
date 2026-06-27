@@ -2457,9 +2457,17 @@ func (m *Model) switchModel(modelIndex int) tea.Cmd {
 func (m *Model) handleSessionUpdate(update acp.SessionUpdate) bool {
 	switch update.SessionUpdate {
 	case acp.UpdateTypeToolCall, acp.UpdateTypeToolCallUpdate:
-		// Flush stream buffer when a new tool call starts - this creates a natural
-		// break point for rendering accumulated assistant text (including <think> tags)
-		if update.Status == acp.ToolStatusPending && m.streamBuffer.Len() > 0 {
+		// Flush the stream buffer on the FIRST tool-call update of this run,
+		// regardless of status. Pending/InProgress/Completed are all valid
+		// "first" signals: the interactive-approval path sends Pending, but the
+		// auto-approval paths (allowed-bash-prefix allowlist, auto-mode
+		// VerdictAllow/VerdictDeny) skip Pending and emit InProgress/Completed
+		// directly. Without flushing on those, the buffered assistant text
+		// would vanish the moment a tool update triggered a renderChat() (which
+		// does not draw the in-flight streamBuffer). The Len()>0 guard makes
+		// this idempotent: once flushed the buffer is empty, so later updates
+		// for the same or subsequent tools in the turn are no-ops.
+		if m.streamBuffer.Len() > 0 {
 			m.messages = append(m.messages, ChatMessage{
 				Role:      "assistant",
 				Content:   m.streamBuffer.String(),

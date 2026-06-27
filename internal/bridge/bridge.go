@@ -9,11 +9,15 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
 	"github.com/undefinedopcode/ollama-acp/internal/agent"
+	"github.com/undefinedopcode/ollama-acp/internal/memory"
 	"github.com/undefinedopcode/ollama-acp/internal/planner"
 	"github.com/undefinedopcode/ollama-acp/internal/rag"
+	"github.com/undefinedopcode/ollama-acp/internal/riskcheck"
 	"github.com/undefinedopcode/ollama-acp/internal/session"
 	"github.com/undefinedopcode/ollama-acp/internal/transport"
 )
@@ -38,7 +42,17 @@ type Bridge struct {
 	modelContextSizes map[string]int
 	ragConfig         *rag.Config
 	ragManagers       map[string]*rag.Manager // sessionID -> RAGManager
+	memoryConfig      *memory.Config
+	memoryManagers    map[string]*memory.Manager // sessionID -> MemoryManager
 	planner           *planner.Planner
+
+	// riskAssessors holds per-session LLM risk assessors for auto mode.
+	// A nil entry (or absent key) means auto mode is off for that session;
+	// the approval waterfall skips straight to the interactive dialog.
+	// riskMu guards the map; it can be mutated at runtime by the /auto
+	// command while a prompt's approval callback concurrently reads it.
+	riskAssessors map[string]riskcheck.Assessor
+	riskMu        sync.RWMutex
 }
 
 // NewBridge creates a new bridge.
@@ -52,6 +66,8 @@ func NewBridge(handler *transport.Handler, cfg BridgeConfig) *Bridge {
 		contextSize:       cfg.ContextSize,
 		modelContextSizes: cfg.ModelContextSizes,
 		ragManagers:       make(map[string]*rag.Manager),
+		memoryManagers:    make(map[string]*memory.Manager),
+		riskAssessors:     make(map[string]riskcheck.Assessor),
 		planner:           planner.NewPlanner(),
 	}
 }
@@ -61,27 +77,44 @@ func (b *Bridge) SetRAGConfig(cfg *rag.Config) {
 	b.ragConfig = cfg
 }
 
+// SetMemoryConfig sets the memory configuration for new sessions.
+func (b *Bridge) SetMemoryConfig(cfg *memory.Config) {
+	b.memoryConfig = cfg
+}
+
 // toolDescriptions maps tool names to their system prompt descriptions.
 var toolDescriptions = map[string]string{
 	"recall":            "Search project knowledge base for conventions, patterns, or documentation. Use when unsure how something works in this codebase.",
+	"memory.remember":   "Store a fact, decision, or preference worth keeping across sessions. Use only for genuinely reusable knowledge, not transient task state. Recall first to avoid duplicates.",
+	"memory.recall":     "Retrieve memories previously stored with memory.remember. Returns the most relevant entries (facts, decisions, preferences).",
+	"memory.update":     "Modify an existing memory entry's content and/or importance by ID. Use to refine or correct a remembered fact.",
+	"memory.forget":     "Permanently delete a memory entry by ID. Use when a memory is outdated or wrong. Destructive — prefer memory.update when possible.",
 	"bash":              "Run **shell** commands (git, make, npm, go build). Output is rendered through a virtual terminal for clean text.",
 	"glob":              "Find files by name pattern. Examples: \"**/*.go\", \"src/**/*.ts\". Tip: Simple filenames automatically search recursively.",
 	"tree":              "Display directory structure in a tree-like format. Shows visual hierarchy of directories and files.",
 	"stat":              "Get file metadata (size, line count, type) without reading content. Use BEFORE read for large files to check size.",
 	"grep":              "Search inside files with regex. Args: pattern (required), glob (filter files), path",
 	"read":              "View file contents with line numbers. Args: file_path, offset, limit. Example: offset=100, limit=50 for lines 100-150.",
+	"read_files":        "Read multiple files in one call. Args: file_paths (array), plus shared offset/limit/line_numbers. Faster than N read calls for batch workflows; per-file errors are reported inline.",
 	"diff":              "Show git diff for current changes. Use to preview changes before committing or after editing to verify what changed.",
 	"insert":            "Insert new content into EXISTING file at a specific line number. Use symbols first to find line numbers. Content inserted BEFORE the specified line. Args: file_path, line, content",
 	"replace_lines":     "Replace line range in EXISTING file. Use when you know the line range (from symbols). For text-based replacement, use edit instead.",
 	"symbols":           "Parse file structure to get functions/classes with line ranges. Use this BEFORE editing to find exact line numbers for insert or replace_lines.",
 	"edit":              "Replace text in EXISTING file. Use when you know the exact text to replace. MUST read first. Args: file_path, old_string (must match exactly), new_string",
 	"undo":              "Revert file changes using git checkout. Use when an edit went wrong. WARNING: Discards all uncommitted changes to the file.",
+	"restore_last_edit": "Revert the agent's most recent edit to a file via the in-process edit journal, without touching git. Falls back to undo if no journal snapshot exists. Prefer this over undo when only the last edit should be reverted.",
 	"write":             "Create NEW file only. Args: file_path, content",
+	"move":              "Move or rename a file or directory. Args: src, dst (both required). Fails if dst exists.",
+	"copy":              "Copy a file or directory (recursively). Args: src, dst (both required). Fails if dst exists.",
+	"delete":            "Delete a file or directory. Args: file_path (required), recursive (for dirs, optional). Permanent — not undoable.",
 	"web_search":        "Search the web via DuckDuckGo. Returns titles, URLs, and snippets. Use to find docs, APIs, or answers.",
 	"web_fetch":         "Fetch a URL and convert to markdown. Use web_search first to find relevant URLs. Args: url (required), offset, limit",
 	"plan":              "Create a step-by-step plan for multi-step tasks. Break complex work into concrete, actionable steps.",
 	"plan_update":       "Update the status of a plan step as you work through it.",
 	"plan_status":       "Check current plan progress and remaining steps.",
+	"plan_insert_step":  "Insert a new step into the current plan (append, or after a given step id).",
+	"plan_remove_step":  "Remove a step from the current plan when it's unnecessary (rather than skipping it).",
+	"plan_move_step":    "Reorder a step in the current plan to appear after another step (or at the front).",
 	"task_start":        "Start a long-running background task that runs asynchronously. Returns a task_id for tracking.",
 	"task_list":         "List all running and completed background tasks.",
 	"task_stop":         "Stop a running background task by its task_id.",
@@ -95,24 +128,36 @@ var toolDescriptions = map[string]string{
 // toolOrder defines the order tools appear in the system prompt.
 var toolOrder = []string{
 	"recall",
+	"memory.remember",
+	"memory.recall",
+	"memory.update",
+	"memory.forget",
 	"bash",
 	"glob",
 	"tree",
 	"stat",
 	"grep",
 	"read",
+	"read_files",
 	"diff",
 	"insert",
 	"replace_lines",
 	"symbols",
 	"edit",
 	"undo",
+	"restore_last_edit",
 	"write",
+	"move",
+	"copy",
+	"delete",
 	"web_search",
 	"web_fetch",
 	"plan",
 	"plan_update",
 	"plan_status",
+	"plan_insert_step",
+	"plan_remove_step",
+	"plan_move_step",
 	"task_start",
 	"task_list",
 	"task_stop",
@@ -161,13 +206,16 @@ Current directory: %s
 - Find files by name: Use glob specifying pattern.
 - Search inside files: Use grep, specifying match pattern.
 - View contents of file: read
+- Read several files at once: read_files (batch; per-file errors reported inline)
 - Check file size before reading: stat
 - Find line numbers for editing: symbols
 - Preview changes before/after editing: use diff
 - EXISTING file with known text: read THEN edit (old_string must match exactly)
 - EXISTING file with known line number: symbols THEN insert (to add new content) or replace_lines (to replace existing content)
 - Create a new file: use write
-- Undo a bad edit: use undo to revert file to last committed version
+- Rename/move or copy a file: use move or copy (not bash mv/cp — these are permission-gated and CWD-aware)
+- Delete a file or directory: use delete (permanent — not undoable; for reversible removals prefer git rm via bash)
+- Undo a bad edit: use restore_last_edit to revert only the agent's most recent edit (preferred), or undo to revert to the last committed version (discards ALL uncommitted changes)
 - Look up documentation, APIs, or external info: use web_search then web_fetch on relevant results.
 - Always verify correct tool parameters.
 
@@ -212,6 +260,9 @@ var supportedTransports = map[string]bool{
 func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, clientRAG *acp.SessionRAGConfig) error {
 	// Register session CWD with permission manager for command normalization
 	b.permManager.SetSessionCWD(sess.ID, sess.CWD)
+
+	// Configure the LLM risk assessor for auto mode (no-op if disabled).
+	b.setupRiskAssessor(sess)
 
 	// Create MCP manager and connect to servers
 	mcpMgr := agent.NewMCPManager()
@@ -390,6 +441,41 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 		}
 	}
 
+	// Initialize memory (persistent writable store) if configured.
+	var memOpts []agent.Option
+	if b.memoryConfig != nil && b.memoryConfig.Enabled {
+		memCfg := *b.memoryConfig
+		// Inherit embedding endpoint from RAG config when unspecified, so a single
+		// Ollama instance serves both unless explicitly overridden.
+		if memCfg.EmbeddingURL == "" && effectiveRAG != nil && effectiveRAG.EmbeddingURL != "" {
+			memCfg.EmbeddingURL = effectiveRAG.EmbeddingURL
+		}
+		if memCfg.EmbeddingModel == "" && effectiveRAG != nil && effectiveRAG.EmbeddingModel != "" {
+			memCfg.EmbeddingModel = effectiveRAG.EmbeddingModel
+		}
+		memMgr := memory.NewManager(memCfg)
+		if err := memMgr.Open(ctx, sess.CWD); err != nil {
+			slog.Warn("memory initialization failed", "error", err)
+		}
+		// Always store so /memory can show status.
+		b.memoryManagers[sess.ID] = memMgr
+		if memMgr.Enabled() {
+			slog.Debug("memory enabled for session", "session", sess.ID, "entries", memMgr.Status().EntryCount)
+			// Register the four memory tools.
+			tools = append(tools, b.createMemoryRememberTool(memMgr, sess.ID))
+			tools = append(tools, b.createMemoryRecallTool(memMgr))
+			tools = append(tools, b.createMemoryUpdateTool(memMgr))
+			tools = append(tools, b.createMemoryForgetTool(memMgr))
+			// Opt-in auto-recall: inject top memories before each chat call.
+			if memCfg.AutoRecall {
+				memOpts = append(memOpts, agent.WithMemory(memoryRecallAdapter(memMgr), memCfg.MaxResults))
+			}
+		} else {
+			s := memMgr.Status()
+			slog.Warn("memory not functional", "error", s.Error)
+		}
+	}
+
 	// Wrap non-plan tools to inject plan reminders after each tool result
 	planToolNames := map[string]bool{"plan": true, "plan_update": true, "plan_status": true}
 	for i, tool := range tools {
@@ -445,6 +531,7 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 		agent.WithMaxTurns(maxTurns),
 	}
 	opts = append(opts, ragOpts...)
+	opts = append(opts, memOpts...)
 	a := agent.New(provider, opts...)
 
 	sess.SetAgent(a, mcpMgr)
@@ -496,12 +583,138 @@ func filterHiddenTools(tools []agent.Tool, hidden []string) []agent.Tool {
 func (b *Bridge) CleanupSession(sessionID string) {
 	b.permManager.ClearSession(sessionID)
 	delete(b.ragManagers, sessionID)
+	if mgr, ok := b.memoryManagers[sessionID]; ok {
+		mgr.Close()
+		delete(b.memoryManagers, sessionID)
+	}
+	b.riskMu.Lock()
+	delete(b.riskAssessors, sessionID)
+	b.riskMu.Unlock()
 	b.planner.RemoveSession(sessionID)
+}
+
+// RiskAssessor returns the LLM risk assessor for a session, or nil if auto
+// mode is not enabled for that session.
+func (b *Bridge) RiskAssessor(sessionID string) riskcheck.Assessor {
+	b.riskMu.RLock()
+	defer b.riskMu.RUnlock()
+	return b.riskAssessors[sessionID]
+}
+
+// newAssessorProvider builds an agent.Provider for the risk assessor, using the
+// auto-mode config's model prefix to pick Ollama / OpenAI / Anthropic. It
+// defaults to reusing the bridge's main provider URL/API key when the config
+// omits them, so users only have to set a model name in the common case.
+func (b *Bridge) newAssessorProvider(cfg *acp.SessionAutoModeConfig) agent.Provider {
+	url := cfg.AssessorProviderURL
+	if url == "" {
+		url = b.providerURL
+		if url == "" {
+			if strings.HasPrefix(cfg.AssessorModel, "mistral:") {
+				url = "https://api.mistral.ai"
+			} else if strings.HasPrefix(cfg.AssessorModel, "anthropic:") {
+				url = "https://api.anthropic.com"
+			} else {
+				url = "http://localhost:11434"
+			}
+		}
+	}
+	key := cfg.AssessorAPIKey
+	if key == "" {
+		key = b.apiKey
+	}
+
+	switch {
+	case strings.HasPrefix(cfg.AssessorModel, "anthropic:") || strings.Contains(url, "anthropic.com"):
+		return agent.NewAnthropicProvider(url, key)
+	case strings.HasPrefix(cfg.AssessorModel, "openai:") || strings.HasPrefix(cfg.AssessorModel, "mistral:") ||
+		strings.Contains(url, "openai.com") || strings.Contains(url, "mistral.ai") || strings.Contains(url, "/v1"):
+		return agent.NewOpenAIProvider(url, key)
+	default:
+		return agent.NewOllamaProvider(url)
+	}
+}
+
+// setupRiskAssessor builds and stores an LLM risk assessor for the session if
+// auto mode is enabled and an assessor model is configured. Otherwise no
+// assessor is stored, which means auto mode is inactive for the session.
+func (b *Bridge) setupRiskAssessor(sess *session.Session) {
+	cfg := sess.AutoMode
+	if cfg == nil || !cfg.Enabled || cfg.AssessorModel == "" {
+		return
+	}
+	b.storeAssessor(sess.ID, cfg)
+	slog.Info("auto mode enabled", "session", sess.ID, "assessor_model", cfg.AssessorModel)
+}
+
+// SetAutoMode enables or disables auto mode for a session at runtime (the
+// /auto slash command). enable=true builds and stores an assessor from cfg
+// (requires a configured AssessorModel); enable=false removes any stored
+// assessor so the approval waterfall skips straight to the interactive dialog.
+// The cfg argument is required so an enable can construct the assessor even
+// if the session was created with auto mode off (config forwarded but
+// disabled); pass the session's current sess.AutoMode.
+func (b *Bridge) SetAutoMode(sessionID string, cfg *acp.SessionAutoModeConfig, enable bool) error {
+	if enable {
+		if cfg == nil || cfg.AssessorModel == "" {
+			return fmt.Errorf("auto mode requires an assessorModel (set autoMode.assessorModel in config)")
+		}
+		b.storeAssessor(sessionID, cfg)
+		slog.Info("auto mode enabled", "session", sessionID, "assessor_model", cfg.AssessorModel)
+		return nil
+	}
+	b.riskMu.Lock()
+	delete(b.riskAssessors, sessionID)
+	b.riskMu.Unlock()
+	slog.Info("auto mode disabled", "session", sessionID)
+	return nil
+}
+
+// storeAssessor builds an assessor from cfg and stores it under sessionID.
+// Caller must have validated cfg has an AssessorModel.
+func (b *Bridge) storeAssessor(sessionID string, cfg *acp.SessionAutoModeConfig) {
+	opts := []riskcheck.AssessorOption{
+		riskcheck.WithTimeout(time.Duration(cfg.TimeoutMs) * time.Millisecond),
+		riskcheck.WithExtraDenyPatterns(cfg.DenyPatterns),
+	}
+	if cfg.AllowConfidenceThreshold > 0 {
+		opts = append(opts, riskcheck.WithAllowConfidenceThreshold(cfg.AllowConfidenceThreshold))
+	}
+	b.riskMu.Lock()
+	b.riskAssessors[sessionID] = riskcheck.NewLLMAssessor(
+		b.newAssessorProvider(cfg),
+		cfg.AssessorModel,
+		opts...,
+	)
+	b.riskMu.Unlock()
 }
 
 // RAGManager returns the RAG manager for a session, or nil if not enabled.
 func (b *Bridge) RAGManager(sessionID string) *rag.Manager {
 	return b.ragManagers[sessionID]
+}
+
+// MemoryManager returns the memory manager for a session, or nil if not enabled.
+func (b *Bridge) MemoryManager(sessionID string) *memory.Manager {
+	return b.memoryManagers[sessionID]
+}
+
+// SetAutoRecall toggles auto memory recall for a session at runtime (the
+// /memory autorecall slash command). enable=true activates per-turn memory
+// injection; enable=false suspends it (the memory.recall tool still works for
+// explicit lookups). Returns an error if memory is not configured for the
+// session or the agent is unavailable.
+func (b *Bridge) SetAutoRecall(sessionID string, a *agent.Agent, enable bool) error {
+	memMgr := b.memoryManagers[sessionID]
+	if memMgr == nil || !memMgr.Enabled() {
+		return fmt.Errorf("memory is not configured for this session")
+	}
+	if a == nil {
+		return fmt.Errorf("no active agent for this session")
+	}
+	a.SetAutoRecallEnabled(enable)
+	slog.Info("auto-recall toggled", "session", sessionID, "enabled", enable)
+	return nil
 }
 
 // SendUpdate sends a session update notification to the client.
@@ -591,7 +804,10 @@ func (b *Bridge) ClearPermissions(sessionID string) int {
 }
 
 // ApproveToolCall checks if a tool call should be allowed, requesting permission if needed.
-func (b *Bridge) ApproveToolCall(ctx context.Context, sessionID, toolCallID, toolName, toolArgs string) (bool, error) {
+// It returns (approved, reason, err). reason is non-empty only when the call is
+// denied by a non-interactive path (e.g. a cached reject rule); the interactive
+// dialog path returns an empty reason since the user made an explicit choice.
+func (b *Bridge) ApproveToolCall(ctx context.Context, sessionID, toolCallID, toolName, toolArgs string) (bool, string, error) {
 	toolCall := acp.ToolCallInfo{
 		ToolCallID: toolCallID,
 		Name:       toolName,
@@ -599,7 +815,19 @@ func (b *Bridge) ApproveToolCall(ctx context.Context, sessionID, toolCallID, too
 		Kind:       GetToolKindFromName(toolName),
 		RawInput:   toolArgs,
 	}
-	return b.permManager.CheckPermission(ctx, sessionID, toolCall)
+	allowed, err := b.permManager.CheckPermission(ctx, sessionID, toolCall)
+	if err != nil {
+		return false, "", err
+	}
+	if !allowed {
+		// Distinguish a cached reject from a user "reject once" choice: a
+		// cached blanket/command reject rule means "this session rejects this
+		// category automatically", which warrants a reason string.
+		if r := b.permManager.FindMatchingRejectRule(sessionID, toolCall); r != nil {
+			return false, "A saved permission rule auto-rejects this operation.", nil
+		}
+	}
+	return allowed, "", nil
 }
 
 // createRecallTool creates the built-in recall tool for RAG lookups.
@@ -640,6 +868,128 @@ func (b *Bridge) createRecallTool(ragMgr *rag.Manager) agent.Tool {
 	}
 }
 
+// memoryRecallAdapter wraps a memory.Manager so it satisfies the agent's
+// MemoryRecallFunc signature (returning formatted context text, empty if none).
+func memoryRecallAdapter(m *memory.Manager) agent.MemoryRecallFunc {
+	return func(ctx context.Context, prompt string, topK int) string {
+		entries := m.Recall(ctx, prompt, topK)
+		if len(entries) == 0 {
+			return ""
+		}
+		return memory.FormatEntries(entries)
+	}
+}
+
+// createMemoryRememberTool builds the memory.remember tool.
+func (b *Bridge) createMemoryRememberTool(m *memory.Manager, sessionID string) agent.Tool {
+	return agent.Tool{
+		Name:        memory.ToolRemember,
+		Description: memory.ToolDescriptions[memory.ToolRemember],
+		Parameters:  json.RawMessage(memory.SchemaRemember),
+		Handler: func(ctx context.Context, args map[string]any) (string, error) {
+			kindStr, _ := args["kind"].(string)
+			content, _ := args["content"].(string)
+			if content == "" {
+				return "Error: content is required", nil
+			}
+			importance := float32(0.5)
+			if v, ok := args["importance"].(float64); ok {
+				importance = float32(v)
+			}
+			var tags []string
+			if raw, ok := args["tags"].([]any); ok {
+				for _, t := range raw {
+					if s, ok := t.(string); ok && s != "" {
+						tags = append(tags, s)
+					}
+				}
+			}
+			entry, created, err := m.Remember(ctx, memory.RememberArgs{
+				Kind:       memory.Kind(kindStr),
+				Content:    content,
+				Importance: importance,
+				Tags:       tags,
+				Origin:     sessionID,
+			})
+			if err != nil {
+				return "Error: " + err.Error(), nil
+			}
+			if !created {
+				return fmt.Sprintf("A similar memory already exists (id=%s, kind=%s). Use memory.update to revise it.\nExisting: %s", entry.ID, entry.Kind, entry.Content), nil
+			}
+			return fmt.Sprintf("Remembered (%s, id=%s):\n%s", entry.Kind, entry.ID, entry.Content), nil
+		},
+	}
+}
+
+// createMemoryRecallTool builds the memory.recall tool.
+func (b *Bridge) createMemoryRecallTool(m *memory.Manager) agent.Tool {
+	return agent.Tool{
+		Name:        memory.ToolRecall,
+		Description: memory.ToolDescriptions[memory.ToolRecall],
+		Parameters:  json.RawMessage(memory.SchemaRecall),
+		Handler: func(ctx context.Context, args map[string]any) (string, error) {
+			query, _ := args["query"].(string)
+			if query == "" {
+				return "Error: query parameter is required", nil
+			}
+			k := 0
+			if v, ok := args["k"].(float64); ok {
+				k = int(v)
+			}
+			entries := m.Recall(ctx, query, k)
+			if len(entries) == 0 {
+				return "No memories found for: " + query, nil
+			}
+			return fmt.Sprintf("Memories for %q:\n\n%s", query, memory.FormatEntries(entries)), nil
+		},
+	}
+}
+
+// createMemoryUpdateTool builds the memory.update tool.
+func (b *Bridge) createMemoryUpdateTool(m *memory.Manager) agent.Tool {
+	return agent.Tool{
+		Name:        memory.ToolUpdate,
+		Description: memory.ToolDescriptions[memory.ToolUpdate],
+		Parameters:  json.RawMessage(memory.SchemaUpdate),
+		Handler: func(ctx context.Context, args map[string]any) (string, error) {
+			id, _ := args["id"].(string)
+			if id == "" {
+				return "Error: id is required", nil
+			}
+			content, _ := args["content"].(string)
+			var importance *float32
+			if v, ok := args["importance"].(float64); ok {
+				f := float32(v)
+				importance = &f
+			}
+			entry, err := m.Update(ctx, id, content, importance)
+			if err != nil {
+				return "Error: " + err.Error(), nil
+			}
+			return fmt.Sprintf("Updated (id=%s):\n%s", entry.ID, entry.Content), nil
+		},
+	}
+}
+
+// createMemoryForgetTool builds the memory.forget tool.
+func (b *Bridge) createMemoryForgetTool(m *memory.Manager) agent.Tool {
+	return agent.Tool{
+		Name:        memory.ToolForget,
+		Description: memory.ToolDescriptions[memory.ToolForget],
+		Parameters:  json.RawMessage(memory.SchemaForget),
+		Handler: func(ctx context.Context, args map[string]any) (string, error) {
+			id, _ := args["id"].(string)
+			if id == "" {
+				return "Error: id is required", nil
+			}
+			if err := m.Forget(ctx, id); err != nil {
+				return "Error: " + err.Error(), nil
+			}
+			return fmt.Sprintf("Forgot memory %s", id), nil
+		},
+	}
+}
 // createBashTool creates the built-in bash tool that uses vterm via client terminal handlers.
 func (b *Bridge) createBashTool(sessionID string) agent.Tool {
 	return agent.Tool{
@@ -1200,23 +1550,34 @@ func (b *Bridge) createAskUserQuestionTool(sessionID string) agent.Tool {
 // the safe default below.
 var toolKinds = map[string]acp.ToolKind{
 	// Read-only inspection
-	"read":    acp.ToolKindRead,
-	"symbols": acp.ToolKindRead,
-	"stat":    acp.ToolKindRead,
-	"diff":    acp.ToolKindRead, // `git diff`, read-only — was previously gated by accident
+	"read":       acp.ToolKindRead,
+	"read_files": acp.ToolKindRead,
+	"symbols":    acp.ToolKindRead,
+	"stat":       acp.ToolKindRead,
+	"diff":       acp.ToolKindRead, // `git diff`, read-only — was previously gated by accident
 
 	// Search / discovery
-	"recall":     acp.ToolKindSearch,
-	"glob":       acp.ToolKindSearch,
-	"grep":       acp.ToolKindSearch,
-	"tree":       acp.ToolKindSearch,
-	"web_search": acp.ToolKindSearch,
+	"recall":          acp.ToolKindSearch,
+	"memory.recall":   acp.ToolKindSearch, // read-only retrieval from memory store
+	"memory.remember": acp.ToolKindSearch, // writes to local memory store only, no project impact
+	"glob":            acp.ToolKindSearch,
+	"grep":            acp.ToolKindSearch,
+	"tree":            acp.ToolKindSearch,
+	"web_search":      acp.ToolKindSearch,
 
 	// File mutations
-	"edit":          acp.ToolKindEdit,
-	"insert":        acp.ToolKindEdit,
-	"replace_lines": acp.ToolKindEdit,
-	"write":         acp.ToolKindEdit,
+	"edit":            acp.ToolKindEdit,
+	"insert":          acp.ToolKindEdit,
+	"replace_lines":   acp.ToolKindEdit,
+	"write":           acp.ToolKindEdit,
+	"move":            acp.ToolKindEdit,
+	"copy":            acp.ToolKindEdit,
+	"restore_last_edit": acp.ToolKindEdit, // reverts an edit — gated so restores are visible
+	"memory.forget":   acp.ToolKindEdit,   // destructive delete — keep gated
+	"memory.update":   acp.ToolKindEdit,   // mutates stored content — gated for review
+
+	// Deletion — destructive, always gated
+	"delete": acp.ToolKindDelete,
 
 	// Execution / side effects
 	"bash": acp.ToolKindExecute,
@@ -1234,9 +1595,12 @@ var toolKinds = map[string]acp.ToolKind{
 	"task_input":   acp.ToolKindExecute,
 
 	// Plan tools — internal state, auto-allow
-	"plan":        acp.ToolKindRead,
-	"plan_update": acp.ToolKindRead,
-	"plan_status": acp.ToolKindRead,
+	"plan":             acp.ToolKindRead,
+	"plan_update":      acp.ToolKindRead,
+	"plan_status":      acp.ToolKindRead,
+	"plan_insert_step": acp.ToolKindRead,
+	"plan_remove_step": acp.ToolKindRead,
+	"plan_move_step":   acp.ToolKindRead,
 
 	// Interactive — user always sees the dialog, so it's safe to auto-allow
 	"ask_user_question": acp.ToolKindRead,

@@ -20,7 +20,8 @@ type Session struct {
 	ClientCaps          *acp.ClientCapabilities
 	HiddenTools         []string // Tools to hide from the LLM
 	MaxTurns            int      // Maximum agent turns per prompt
-	AllowedBashPrefixes []string // Bash command prefixes to auto-approve
+	AllowedBashPrefixes []string                  // Bash command prefixes to auto-approve
+	AutoMode            *acp.SessionAutoModeConfig // LLM risk-assessment config for bash
 	CreatedAt           time.Time
 
 	// Agent instance for this session
@@ -38,7 +39,7 @@ type Session struct {
 }
 
 // NewSession creates a new session.
-func NewSession(id string, cwd string, mcpServers []acp.MCPServer, clientCaps *acp.ClientCapabilities, hiddenTools []string, maxTurns int, allowedBashPrefixes []string) *Session {
+func NewSession(id string, cwd string, mcpServers []acp.MCPServer, clientCaps *acp.ClientCapabilities, hiddenTools []string, maxTurns int, allowedBashPrefixes []string, autoMode *acp.SessionAutoModeConfig) *Session {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Session{
 		ID:                  id,
@@ -48,6 +49,7 @@ func NewSession(id string, cwd string, mcpServers []acp.MCPServer, clientCaps *a
 		HiddenTools:         hiddenTools,
 		MaxTurns:            maxTurns,
 		AllowedBashPrefixes: allowedBashPrefixes,
+		AutoMode:            autoMode,
 		CreatedAt:           time.Now(),
 		ctx:                 ctx,
 		cancel:              cancel,
@@ -117,7 +119,7 @@ type PromptCallbacks struct {
 	OnToolCall     func(name, args string)
 	OnToolResult   func(name, args, result string, isError bool)
 	OnChunk        func(chunk string)
-	OnToolApproval func(toolName, toolArgs string) (bool, error)
+	OnToolApproval func(toolName, toolArgs string) (approved bool, reason string, err error)
 	OnCompacted    func(summary string, tokensBefore, tokensAfter int)
 }
 
@@ -161,7 +163,7 @@ func (s *Session) Prompt(ctx context.Context, text string, callbacks PromptCallb
 		}
 	}
 	if callbacks.OnToolApproval != nil {
-		agentCallbacks.OnApproval = func(call agent.ToolCall) (bool, error) {
+		agentCallbacks.OnApproval = func(call agent.ToolCall) (bool, string, error) {
 			return callbacks.OnToolApproval(call.Name, string(call.Args))
 		}
 	}

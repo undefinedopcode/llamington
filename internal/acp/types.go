@@ -174,14 +174,29 @@ type SessionRAGConfig struct {
 	ChunkSize      int     `json:"chunkSize,omitempty"`
 }
 
+// SessionAutoModeConfig holds auto-mode settings forwarded from the client.
+// When Enabled is true, bash tool calls that are not auto-approved by the static
+// allowlist (permcheck) are classified by an LLM risk assessor before falling
+// through to the interactive permission dialog.
+type SessionAutoModeConfig struct {
+	Enabled                   bool     `json:"enabled"`
+	AssessorModel             string   `json:"assessorModel,omitempty"`
+	AssessorProviderURL       string   `json:"assessorProviderUrl,omitempty"`
+	AssessorAPIKey            string   `json:"assessorApiKey,omitempty"`
+	TimeoutMs                 int      `json:"timeoutMs,omitempty"`
+	AllowConfidenceThreshold  float64  `json:"allowConfidenceThreshold,omitempty"`
+	DenyPatterns              []string `json:"denyPatterns,omitempty"`
+}
+
 // NewSessionRequest creates a new session.
 type NewSessionRequest struct {
-	CWD                 string            `json:"cwd"`
-	MCPServers          []MCPServer       `json:"mcpServers,omitempty"`
-	HiddenTools         []string          `json:"hiddenTools,omitempty"`
-	MaxTurns            int               `json:"maxTurns,omitempty"`
-	RAG                 *SessionRAGConfig `json:"rag,omitempty"`
-	AllowedBashPrefixes []string          `json:"allowedBashPrefixes,omitempty"`
+	CWD                  string               `json:"cwd"`
+	MCPServers           []MCPServer          `json:"mcpServers,omitempty"`
+	HiddenTools          []string             `json:"hiddenTools,omitempty"`
+	MaxTurns             int                  `json:"maxTurns,omitempty"`
+	RAG                  *SessionRAGConfig    `json:"rag,omitempty"`
+	AllowedBashPrefixes  []string             `json:"allowedBashPrefixes,omitempty"`
+	AutoMode             *SessionAutoModeConfig `json:"autoMode,omitempty"`
 }
 
 // NewSessionResponse returns the created session.

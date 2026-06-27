@@ -31,6 +31,48 @@ type RAGConfig struct {
 	ChunkSize int `yaml:"chunkSize"`
 }
 
+// MemoryConfig holds configuration for the persistent agent memory store.
+// Memory is a writable, cross-session store the model populates via tools
+// (memory.remember/recall/update/forget), distinct from RAG's read-only
+// knowledge fragments.
+type MemoryConfig struct {
+	// Enabled controls whether the memory store is active
+	Enabled bool `yaml:"enabled"`
+
+	// EmbeddingModel is the Ollama model to use for embeddings. Defaults to the
+	// RAG embedding model when empty.
+	EmbeddingModel string `yaml:"embeddingModel"`
+
+	// EmbeddingURL is the Ollama URL for embeddings. Defaults to the RAG
+	// embedding URL when empty.
+	EmbeddingURL string `yaml:"embeddingUrl"`
+
+	// AutoRecall, when true, automatically injects the top relevant memories
+	// before each chat call (in addition to the explicit memory.recall tool).
+	AutoRecall bool `yaml:"autoRecall"`
+
+	// MaxResults is the default number of memories to retrieve per recall
+	MaxResults int `yaml:"maxResults"`
+
+	// MinSimilarity is the minimum similarity threshold for retrieved memories
+	MinSimilarity float32 `yaml:"minSimilarity"`
+
+	// HalfLifeDays is the recency-decay half-life for decaying memory kinds
+	// (episodes). Facts, preferences, and decisions do not decay.
+	HalfLifeDays float64 `yaml:"halfLifeDays"`
+
+	// TaskHalfLifeDays is the faster decay half-life for task-type memories.
+	TaskHalfLifeDays float64 `yaml:"taskHalfLifeDays"`
+
+	// DedupSimilarity is the similarity above which memory.remember nudges the
+	// caller to update an existing entry instead of creating a duplicate.
+	DedupSimilarity float32 `yaml:"dedupSimilarity"`
+
+	// MaxEntries is the soft cap on stored memories; oldest low-importance
+	// entries are pruned beyond this.
+	MaxEntries int `yaml:"maxEntries"`
+}
+
 // Config holds application configuration.
 type Config struct {
 	// Model to use (e.g., "ollama:llama3.1" or "openai:gpt-4")
@@ -56,6 +98,9 @@ type Config struct {
 
 	// RAG holds retrieval-augmented generation settings
 	RAG *RAGConfig `yaml:"rag"`
+
+	// Memory holds persistent agent memory settings
+	Memory *MemoryConfig `yaml:"memory"`
 }
 
 // DefaultConfig returns the default configuration.
@@ -70,6 +115,16 @@ func DefaultConfig() *Config {
 			MaxFragments:   3,
 			MinSimilarity:  0.4,
 			ChunkSize:      2000,
+		},
+		Memory: &MemoryConfig{
+			Enabled:           true,
+			AutoRecall:        false,
+			MaxResults:        5,
+			MinSimilarity:     0.35,
+			HalfLifeDays:      14,
+			TaskHalfLifeDays:  2,
+			DedupSimilarity:   0.85,
+			MaxEntries:        1000,
 		},
 	}
 }
@@ -119,6 +174,33 @@ func Load(path string) (*Config, error) {
 		}
 		if cfg.RAG.ChunkSize == 0 {
 			cfg.RAG.ChunkSize = defaults.ChunkSize
+		}
+	}
+
+	// Apply memory defaults if not specified in config
+	if cfg.Memory == nil {
+		cfg.Memory = DefaultConfig().Memory
+	} else {
+		memDefaults := DefaultConfig().Memory
+		if memDefaults != nil {
+			if cfg.Memory.MaxResults == 0 {
+				cfg.Memory.MaxResults = memDefaults.MaxResults
+			}
+			if cfg.Memory.MinSimilarity == 0 {
+				cfg.Memory.MinSimilarity = memDefaults.MinSimilarity
+			}
+			if cfg.Memory.HalfLifeDays == 0 {
+				cfg.Memory.HalfLifeDays = memDefaults.HalfLifeDays
+			}
+			if cfg.Memory.TaskHalfLifeDays == 0 {
+				cfg.Memory.TaskHalfLifeDays = memDefaults.TaskHalfLifeDays
+			}
+			if cfg.Memory.DedupSimilarity == 0 {
+				cfg.Memory.DedupSimilarity = memDefaults.DedupSimilarity
+			}
+			if cfg.Memory.MaxEntries == 0 {
+				cfg.Memory.MaxEntries = memDefaults.MaxEntries
+			}
 		}
 	}
 

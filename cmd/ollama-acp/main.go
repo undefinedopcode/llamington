@@ -20,8 +20,10 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/agent"
 	"github.com/undefinedopcode/ollama-acp/internal/bridge"
 	"github.com/undefinedopcode/ollama-acp/internal/config"
+	"github.com/undefinedopcode/ollama-acp/internal/memory"
 	"github.com/undefinedopcode/ollama-acp/internal/permcheck"
 	"github.com/undefinedopcode/ollama-acp/internal/rag"
+	"github.com/undefinedopcode/ollama-acp/internal/riskcheck"
 	"github.com/undefinedopcode/ollama-acp/internal/session"
 	"github.com/undefinedopcode/ollama-acp/internal/transcript"
 	"github.com/undefinedopcode/ollama-acp/internal/transport"
@@ -106,18 +108,35 @@ func main() {
 		ModelContextSizes: cfg.ModelContextSizes,
 	})
 
-	// Configure RAG if enabled
-	if cfg.RAG != nil {
-		ragCfg := &rag.Config{
-			Enabled:        cfg.RAG.Enabled,
-			EmbeddingModel: cfg.RAG.EmbeddingModel,
-			EmbeddingURL:   cfg.RAG.EmbeddingURL,
-			MaxFragments:   cfg.RAG.MaxFragments,
-			MinSimilarity:  cfg.RAG.MinSimilarity,
-			ChunkSize:      cfg.RAG.ChunkSize,
+		// Configure RAG if enabled
+		if cfg.RAG != nil {
+			ragCfg := &rag.Config{
+				Enabled:        cfg.RAG.Enabled,
+				EmbeddingModel: cfg.RAG.EmbeddingModel,
+				EmbeddingURL:   cfg.RAG.EmbeddingURL,
+				MaxFragments:   cfg.RAG.MaxFragments,
+				MinSimilarity:  cfg.RAG.MinSimilarity,
+				ChunkSize:      cfg.RAG.ChunkSize,
+			}
+			brg.SetRAGConfig(ragCfg)
 		}
-		brg.SetRAGConfig(ragCfg)
-	}
+
+		// Configure persistent memory if present
+		if cfg.Memory != nil {
+			memCfg := &memory.Config{
+				Enabled:           cfg.Memory.Enabled,
+				EmbeddingModel:    cfg.Memory.EmbeddingModel,
+				EmbeddingURL:      cfg.Memory.EmbeddingURL,
+				AutoRecall:        cfg.Memory.AutoRecall,
+				MaxResults:        cfg.Memory.MaxResults,
+				MinSimilarity:     cfg.Memory.MinSimilarity,
+				HalfLifeDays:      cfg.Memory.HalfLifeDays,
+				TaskHalfLifeDays:  cfg.Memory.TaskHalfLifeDays,
+				DedupSimilarity:   cfg.Memory.DedupSimilarity,
+				MaxEntries:        cfg.Memory.MaxEntries,
+			}
+			brg.SetMemoryConfig(memCfg)
+		}
 
 	// Create server and register handlers
 	srv := &Server{
@@ -221,6 +240,8 @@ func (s *Server) handleInitialize(ctx context.Context, params json.RawMessage) (
 				{Name: "models", Description: "List available Ollama models"},
 				{Name: "time", Description: "Display current time"},
 				{Name: "rag", Description: "Show RAG status or manage knowledge", Args: "[reload|search <query>]"},
+				{Name: "memory", Description: "Show memory status or list entries", Args: "[list|search <query>|decay|autorecall [on|off]]"},
+				{Name: "auto", Description: "Show or toggle LLM auto-approval mode for bash", Args: "[on|off]"},
 			},
 		},
 		AgentInfo: &acp.Implementation{
@@ -402,9 +423,9 @@ func (s *Server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 
 	// Create callbacks for streaming updates
 	callbacks := session.PromptCallbacks{
-		OnToolApproval: func(toolName, toolArgs string) (bool, error) {
-			// Server-side auto-approval for allowed bash commands. Uses
-			// conservative matching (no shell metacharacters, token-boundary
+		OnToolApproval: func(toolName, toolArgs string) (bool, string, error) {
+			// Tier 1: server-side auto-approval for allowed bash commands.
+			// Uses conservative matching (no shell metacharacters, token-boundary
 			// prefixes) so an allowlist entry can't be widened by command
 			// chaining — see permcheck.
 			if toolName == "bash" && len(sess.AllowedBashPrefixes) > 0 {
@@ -413,11 +434,62 @@ func (s *Server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 				}
 				if err := json.Unmarshal([]byte(toolArgs), &args); err == nil {
 					if permcheck.IsCommandAllowed(args.Command, sess.AllowedBashPrefixes) {
-						return true, nil
+						return true, "", nil
 					}
 				}
 			}
 
+			// Tier 2: LLM risk assessment (auto mode). For bash commands only,
+			// ask the session's risk assessor to classify the command. An
+			// "allow" verdict auto-runs it; a "deny" verdict blocks it with a
+			// rationale surfaced to the model and user; "ask" falls through to
+			// the interactive dialog. Any assessor error fails closed to "ask".
+			if toolName == "bash" {
+				if assessor := s.bridge.RiskAssessor(sess.ID); assessor != nil {
+					var args struct {
+						Command string `json:"command"`
+						Cwd     string `json:"cwd"`
+					}
+					if err := json.Unmarshal([]byte(toolArgs), &args); err == nil {
+						cwd := args.Cwd
+						if cwd == "" {
+							cwd = sess.CWD
+						}
+						assessment, assessErr := assessor.Assess(ctx, args.Command, cwd)
+						if assessErr != nil {
+							slog.Warn("auto-mode assessor error", "error", assessErr)
+							// Fall through to interactive dialog.
+						} else {
+							switch assessment.Verdict {
+							case riskcheck.VerdictAllow:
+								slog.Info("auto-mode approved", "command", args.Command, "confidence", assessment.Confidence, "rationale", assessment.Rationale)
+								return true, "", nil
+							case riskcheck.VerdictDeny:
+								reason := "Auto-mode denied this command."
+								if assessment.Rationale != "" {
+									reason = "Auto-mode denied: " + assessment.Rationale
+								}
+								slog.Info("auto-mode denied", "command", args.Command, "rationale", assessment.Rationale)
+								// Generate the tool call ID so the denial is
+								// tracked like any other tool result.
+								id := getToolCallID(toolName, toolArgs)
+								s.bridge.SendToolCallUpdate(ctx, sess.ID, acp.ToolCallUpdate{
+									ToolCallID: id,
+									Title:      toolName,
+									Kind:       bridge.GetToolKindFromName(toolName),
+									Status:     acp.ToolStatusFailed,
+									RawInput:   json.RawMessage(toolArgs),
+								})
+								return false, reason, nil
+							}
+							// VerdictAsk: fall through to interactive dialog.
+							slog.Info("auto-mode asked", "command", args.Command, "confidence", assessment.Confidence, "rationale", assessment.Rationale)
+						}
+					}
+				}
+			}
+
+			// Tier 3: interactive permission dialog on the client.
 			// Generate ID here first (approval happens before OnToolCall)
 			id := getToolCallID(toolName, toolArgs)
 			// Send pending status before requesting permission
@@ -653,6 +725,12 @@ func (s *Server) handleSlashCommand(ctx context.Context, sess *session.Session, 
 		result += "  /rag            - Show RAG status\n"
 		result += "  /rag reload     - Reload knowledge from LLAMINGTON.md\n"
 		result += "  /rag search <q> - Debug: search for matching fragments"
+		result += "  /memory         - Show memory status\n"
+		result += "  /memory list    - List stored memories\n"
+		result += "  /memory search <q> - Search memories\n"
+		result += "  /memory decay   - Remove stale memories\n"
+		result += "  /memory autorecall [on|off] - Show or toggle auto memory injection"
+		result += "  /auto [on|off]  - Show or toggle LLM auto-approval mode for bash"
 
 	case "clear":
 		// Clear the agent's message history
@@ -837,6 +915,152 @@ func (s *Server) handleSlashCommand(ctx context.Context, sess *session.Session, 
 			}
 		}
 
+	case "memory":
+		// Memory management commands.
+		memMgr := s.bridge.MemoryManager(sess.ID)
+
+		if len(args) == 0 {
+			if memMgr == nil {
+				result = "Memory: not configured for this session"
+			} else {
+				result = memMgr.Status().FormatStatus()
+			}
+		} else {
+			switch args[0] {
+			case "list":
+				if memMgr == nil {
+					result = "Memory: not configured for this session"
+				} else {
+					entries := memMgr.List()
+					if len(entries) == 0 {
+						result = "No memories stored."
+					} else {
+						var sb strings.Builder
+						sb.WriteString(fmt.Sprintf("%d memories:\n\n", len(entries)))
+						for i, e := range entries {
+							if i >= 50 {
+								sb.WriteString(fmt.Sprintf("... and %d more (use /memory search <query> to filter)\n", len(entries)-50))
+								break
+							}
+							content := e.Content
+							if len(content) > 80 {
+								content = content[:80] + "..."
+							}
+							tags := ""
+							if len(e.Tags) > 0 {
+								tags = " [" + strings.Join(e.Tags, ", ") + "]"
+							}
+							sb.WriteString(fmt.Sprintf("- %s [%s] imp=%.2f%s: %s\n", e.ID, e.Kind, e.Importance, tags, content))
+						}
+						result = strings.TrimRight(sb.String(), "\n")
+					}
+				}
+			case "search":
+				if memMgr == nil {
+					result = "Memory: not configured for this session"
+				} else if len(args) < 2 {
+					result = "Usage: /memory search <query>"
+				} else {
+					query := strings.Join(args[1:], " ")
+					entries := memMgr.Recall(ctx, query, 5)
+					if len(entries) == 0 {
+						result = "No matching memories found."
+					} else {
+						var sb strings.Builder
+						sb.WriteString(fmt.Sprintf("Top %d memories for %q:\n\n", len(entries), query))
+						for i, e := range entries {
+							content := e.Content
+							if len(content) > 120 {
+								content = content[:120] + "..."
+							}
+							sb.WriteString(fmt.Sprintf("%d. %s [%s] %.2f\n   %s\n\n", i+1, e.ID, e.Kind, e.Similarity, content))
+						}
+						result = strings.TrimRight(sb.String(), "\n")
+					}
+				}
+			case "decay":
+				if memMgr == nil {
+					result = "Memory: not configured for this session"
+				} else {
+					removed, err := memMgr.Decay(ctx)
+					if err != nil {
+						result = fmt.Sprintf("Decay failed: %v", err)
+					} else {
+						result = fmt.Sprintf("Decay complete: removed %d stale memories.", removed)
+					}
+				}
+			case "autorecall":
+				// Toggle auto memory recall at runtime (mirrors /auto for bash
+				// auto-approval). Requires memory to be configured; the agent
+				// must exist (it always does by the time a prompt runs).
+				//   /memory autorecall        - show current status
+				//   /memory autorecall on     - inject top memories before each chat call
+				//   /memory autorecall off    - suspend auto-injection (explicit recall tool still works)
+				a := sess.Agent()
+				if memMgr == nil || !memMgr.Enabled() {
+					result = "Auto-recall: unavailable (memory not configured for this session)"
+				} else if len(args) < 2 {
+					if a != nil && a.AutoRecallEnabled() {
+						result = "Auto-recall: ON (top memories injected before each chat call)"
+					} else {
+						result = "Auto-recall: OFF (use /memory autorecall on to enable)"
+					}
+				} else {
+					switch args[1] {
+					case "on":
+						if err := s.bridge.SetAutoRecall(sess.ID, a, true); err != nil {
+							result = fmt.Sprintf("Could not enable auto-recall: %v", err)
+						} else {
+							result = "Auto-recall enabled. Top memories will be injected before each chat call."
+						}
+					case "off":
+						if err := s.bridge.SetAutoRecall(sess.ID, a, false); err != nil {
+							result = fmt.Sprintf("Could not disable auto-recall: %v", err)
+						} else {
+							result = "Auto-recall disabled. Use the memory.recall tool for explicit lookups."
+						}
+					default:
+						result = "Usage: /memory autorecall [on|off]"
+					}
+				}
+			default:
+				result = "Unknown memory subcommand. Use: /memory, /memory list, /memory search <query>, /memory decay, /memory autorecall [on|off]"
+			}
+		}
+
+	case "auto":
+		// Toggle LLM risk-assessment auto mode at runtime.
+		//   /auto        - show current status
+		//   /auto on     - enable (requires autoMode.assessorModel in config)
+		//   /auto off    - disable (fall back to interactive permission dialog)
+		cfg := sess.AutoMode
+		if len(args) == 0 {
+			if s.bridge.RiskAssessor(sess.ID) != nil {
+				result = fmt.Sprintf("Auto mode: ON (assessor %s)", autoModeModel(cfg))
+			} else if cfg != nil && cfg.AssessorModel != "" {
+				result = fmt.Sprintf("Auto mode: OFF (assessor %s configured — /auto on)", cfg.AssessorModel)
+			} else {
+				result = "Auto mode: OFF (no assessorModel configured — set autoMode.assessorModel in config)"
+			}
+		} else {
+			switch args[0] {
+			case "on":
+				if err := s.bridge.SetAutoMode(sess.ID, cfg, true); err != nil {
+					result = fmt.Sprintf("Could not enable auto mode: %v", err)
+				} else {
+					result = fmt.Sprintf("Auto mode enabled (assessor %s). Safe bash commands run without a prompt.", autoModeModel(cfg))
+				}
+			case "off":
+				if err := s.bridge.SetAutoMode(sess.ID, cfg, false); err != nil {
+					result = fmt.Sprintf("Could not disable auto mode: %v", err)
+				} else {
+					result = "Auto mode disabled. Bash commands will prompt for approval."
+				}
+			default:
+				result = "Usage: /auto [on|off]"
+			}
+		}
+
 	default:
 		result = fmt.Sprintf("Unknown command: /%s\nType /help for available commands.", cmd)
 	}
@@ -845,6 +1069,15 @@ func (s *Server) handleSlashCommand(ctx context.Context, sess *session.Session, 
 	s.bridge.SendCommandOutput(ctx, sess.ID, result)
 
 	return &acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+}
+
+// autoModeModel returns the assessor model name from a session auto-mode
+// config, or a placeholder if the config or model is unset.
+func autoModeModel(cfg *acp.SessionAutoModeConfig) string {
+	if cfg == nil || cfg.AssessorModel == "" {
+		return "(unconfigured)"
+	}
+	return cfg.AssessorModel
 }
 
 // unloadOllamaModel unloads a model from memory to free VRAM.

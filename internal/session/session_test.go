@@ -13,7 +13,7 @@ func TestNewSession(t *testing.T) {
 	mcpServers := []acp.MCPServer{{Name: "test-server"}}
 	clientCaps := &acp.ClientCapabilities{Terminal: true}
 
-	sess := NewSession(id, cwd, mcpServers, clientCaps, nil, 0, nil)
+	sess := NewSession(id, cwd, mcpServers, clientCaps, nil, 0, nil, nil)
 
 	if sess.ID != id {
 		t.Errorf("expected ID %q, got %q", id, sess.ID)
@@ -41,7 +41,7 @@ func TestNewSession(t *testing.T) {
 }
 
 func TestSessionContext(t *testing.T) {
-	sess := NewSession("test", "/tmp", nil, nil, nil, 0, nil)
+	sess := NewSession("test", "/tmp", nil, nil, nil, 0, nil, nil)
 
 	ctx := sess.Context()
 	if ctx == nil {
@@ -58,7 +58,7 @@ func TestSessionContext(t *testing.T) {
 }
 
 func TestSessionActivePrompt(t *testing.T) {
-	sess := NewSession("test", "/tmp", nil, nil, nil, 0, nil)
+	sess := NewSession("test", "/tmp", nil, nil, nil, 0, nil, nil)
 
 	// Initially not active
 	if sess.IsActivePrompt() {
@@ -79,7 +79,7 @@ func TestSessionActivePrompt(t *testing.T) {
 }
 
 func TestSessionAgentGetSet(t *testing.T) {
-	sess := NewSession("test", "/tmp", nil, nil, nil, 0, nil)
+	sess := NewSession("test", "/tmp", nil, nil, nil, 0, nil, nil)
 
 	// Initially nil
 	if sess.Agent() != nil {
@@ -91,7 +91,7 @@ func TestSessionAgentGetSet(t *testing.T) {
 }
 
 func TestSessionClose(t *testing.T) {
-	sess := NewSession("test", "/tmp", nil, nil, nil, 0, nil)
+	sess := NewSession("test", "/tmp", nil, nil, nil, 0, nil, nil)
 
 	err := sess.Close()
 	if err != nil {
@@ -254,7 +254,7 @@ func TestManagerNewSessionInheritsCapabilities(t *testing.T) {
 
 func TestNewSessionWithHiddenTools(t *testing.T) {
 	hiddenTools := []string{"edit", "write"}
-	sess := NewSession("test", "/tmp", nil, nil, hiddenTools, 0, nil)
+	sess := NewSession("test", "/tmp", nil, nil, hiddenTools, 0, nil, nil)
 
 	if len(sess.HiddenTools) != 2 {
 		t.Errorf("expected 2 hidden tools, got %d", len(sess.HiddenTools))

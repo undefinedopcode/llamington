@@ -445,6 +445,20 @@ func (pm *PermissionManager) getSessionCWD(sessionID string) string {
 	return pm.sessionCWD[sessionID]
 }
 
+// FindMatchingRejectRule returns the first cached rule that matches the tool
+// call AND denies it, or nil if none. It's a read-only probe used to attach a
+// reason to non-interactive denials (so the agent gets told *why* a saved rule
+// blocked it, not just that it was denied).
+func (pm *PermissionManager) FindMatchingRejectRule(sessionID string, toolCall acp.ToolCallInfo) *PermissionRule {
+	pm.rulesMu.RLock()
+	defer pm.rulesMu.RUnlock()
+	r := pm.findMatchingRule(sessionID, toolCall)
+	if r == nil || r.Allowed {
+		return nil
+	}
+	return r
+}
+
 // ListRules returns a copy of the cached permission rules for a session.
 func (pm *PermissionManager) ListRules(sessionID string) []PermissionRule {
 	pm.rulesMu.RLock()

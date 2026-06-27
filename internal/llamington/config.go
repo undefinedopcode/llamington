@@ -105,11 +105,50 @@ type Config struct {
 	// MaxTurns is the maximum number of agent turns per prompt (default: 300)
 	MaxTurns int `json:"maxTurns,omitempty"`
 
+	// AutoMode configures the LLM risk-assessment auto-approval mode. When
+	// enabled, bash commands that aren't auto-approved by allowedBashPrefixes
+	// are classified by an LLM risk assessor: safe commands run automatically,
+	// unsafe ones are blocked with a reason, and uncertain ones still prompt.
+	// See internal/riskcheck.
+	AutoMode *AutoModeConfig `json:"autoMode,omitempty"`
+
 	// selectedIndex tracks the currently active model (runtime only, not persisted)
 	selectedIndex int
 
 	// configPath stores where this config was loaded from (for saving)
 	configPath string
+}
+
+// AutoModeConfig holds client-side auto-mode settings, forwarded to the server
+// on session creation.
+type AutoModeConfig struct {
+	Enabled                  bool     `json:"enabled"`
+	AssessorModel           string   `json:"assessorModel,omitempty"`
+	AssessorProviderURL     string   `json:"assessorProviderUrl,omitempty"`
+	AssessorAPIKey          string   `json:"assessorApiKey,omitempty"`
+	TimeoutMs               int      `json:"timeoutMs,omitempty"`
+	AllowConfidenceThreshold float64 `json:"allowConfidenceThreshold,omitempty"`
+	DenyPatterns             []string `json:"denyPatterns,omitempty"`
+}
+
+// ToSessionConfig converts the client config to the ACP session config. It
+// forwards the config (with Enabled reflecting c.Enabled) even when auto mode
+// is disabled, so the /auto slash command can enable it at runtime without a
+// model argument — the assessorModel and other settings are already present.
+// Returns nil only when no autoMode block was configured at all.
+func (c *AutoModeConfig) ToSessionConfig() *acp.SessionAutoModeConfig {
+	if c == nil {
+		return nil
+	}
+	return &acp.SessionAutoModeConfig{
+		Enabled:                  c.Enabled,
+		AssessorModel:            c.AssessorModel,
+		AssessorProviderURL:      c.AssessorProviderURL,
+		AssessorAPIKey:           c.AssessorAPIKey,
+		TimeoutMs:                c.TimeoutMs,
+		AllowConfidenceThreshold: c.AllowConfidenceThreshold,
+		DenyPatterns:             c.DenyPatterns,
+	}
 }
 
 // ActiveModel returns the currently selected model config.

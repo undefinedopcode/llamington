@@ -12,6 +12,15 @@ const (
 	LangHCL
 	LangMarkdown
 	LangMakefile
+	LangRust
+	LangJava
+	LangC
+	LangCPP
+	LangRuby
+	LangCSS
+	LangJSON
+	LangYAML
+	LangHTML
 )
 
 // String returns the string representation of the language
@@ -31,6 +40,24 @@ func (l LanguageID) String() string {
 		return "Markdown"
 	case LangMakefile:
 		return "Makefile"
+	case LangRust:
+		return "Rust"
+	case LangJava:
+		return "Java"
+	case LangC:
+		return "C"
+	case LangCPP:
+		return "C++"
+	case LangRuby:
+		return "Ruby"
+	case LangCSS:
+		return "CSS"
+	case LangJSON:
+		return "JSON"
+	case LangYAML:
+		return "YAML"
+	case LangHTML:
+		return "HTML"
 	default:
 		return "Unknown"
 	}
@@ -163,6 +190,22 @@ func (s *Symbol) String() string {
 		result = s.formatMarkdown()
 	case LangMakefile:
 		result = s.formatMakefile()
+	case LangRust:
+		result = s.formatRust()
+	case LangJava:
+		result = s.formatJava()
+	case LangC, LangCPP:
+		result = s.formatC()
+	case LangRuby:
+		result = s.formatRuby()
+	case LangCSS:
+		result = s.formatCSS()
+	case LangJSON:
+		result = s.formatJSON()
+	case LangYAML:
+		result = s.formatYAML()
+	case LangHTML:
+		result = s.formatHTML()
 	default:
 		result = s.formatDefault()
 	}
@@ -383,7 +426,123 @@ func (s *Symbol) formatMakefile() string {
 	}
 }
 
-// SymbolType represents the type of symbol
+// formatRust formats a symbol for Rust.
+func (s *Symbol) formatRust() string {
+	switch s.Type {
+	case SymbolFunction:
+		return "fn " + s.Name + "()"
+	case SymbolStruct:
+		return "struct " + s.Name
+	case SymbolEnum:
+		return "enum " + s.Name
+	case SymbolInterface:
+		return "trait " + s.Name
+	case SymbolClass:
+		// impl blocks land here; show the raw impl target as-is.
+		return s.Name
+	case SymbolModule:
+		return "mod " + s.Name
+	case SymbolConst:
+		return "const " + s.Name
+	default:
+		return s.Name
+	}
+}
+
+// formatJava formats a symbol for Java.
+func (s *Symbol) formatJava() string {
+	switch s.Type {
+	case SymbolClass:
+		return "class " + s.Name
+	case SymbolInterface:
+		return "interface " + s.Name
+	case SymbolEnum:
+		return "enum " + s.Name
+	case SymbolStruct:
+		return "record " + s.Name
+	case SymbolMethod:
+		return s.Name + "()"
+	case SymbolNamespace:
+		return "package " + s.Name
+	default:
+		return s.Name
+	}
+}
+
+// formatC formats a symbol for C and C++.
+func (s *Symbol) formatC() string {
+	switch s.Type {
+	case SymbolFunction:
+		return s.Name + "()"
+	case SymbolStruct:
+		return "struct " + s.Name
+	case SymbolEnum:
+		return "enum " + s.Name
+	case SymbolTypeDecl:
+		return "typedef " + s.Name
+	case SymbolClass:
+		return "class " + s.Name
+	case SymbolNamespace:
+		return "namespace " + s.Name
+	default:
+		return s.Name
+	}
+}
+
+// formatRuby formats a symbol for Ruby.
+func (s *Symbol) formatRuby() string {
+	switch s.Type {
+	case SymbolClass:
+		return "class " + s.Name
+	case SymbolNamespace:
+		return "module " + s.Name
+	case SymbolFunction:
+		return "def " + s.Name
+	default:
+		return s.Name
+	}
+}
+
+// formatCSS formats a symbol for CSS.
+func (s *Symbol) formatCSS() string {
+	switch s.Type {
+	case SymbolNamespace:
+		// @-rules
+		return s.Name
+	case SymbolVar:
+		// selectors
+		return s.Name + " {}"
+	default:
+		return s.Name
+	}
+}
+
+// formatJSON formats a symbol for JSON.
+func (s *Symbol) formatJSON() string {
+	if s.DataType != "" {
+		return s.Name + ": " + s.DataType
+	}
+	return s.Name
+}
+
+// formatYAML formats a symbol for YAML.
+func (s *Symbol) formatYAML() string {
+	if s.DataType != "" {
+		return s.Name + ": " + s.DataType
+	}
+	return s.Name + ":"
+}
+
+// formatHTML formats a symbol for HTML.
+func (s *Symbol) formatHTML() string {
+	switch s.Type {
+	case SymbolVar:
+		// id anchors
+		return s.Name
+	default:
+		return s.Name
+	}
+}
 type SymbolType string
 
 const (
@@ -449,6 +608,24 @@ func BuildSymbolTree(source []rune, langID LanguageID) (*Symbol, error) {
 		return BuildMarkdownSymbolTree(source)
 	case LangMakefile:
 		return BuildMakefileSymbolTree(source)
+	case LangRust:
+		return BuildRustSymbolTree(source)
+	case LangJava:
+		return BuildJavaSymbolTree(source)
+	case LangC:
+		return BuildCSymbolTree(source)
+	case LangCPP:
+		return BuildCppSymbolTree(source)
+	case LangRuby:
+		return BuildRubySymbolTree(source)
+	case LangCSS:
+		return BuildCSSSymbolTree(source)
+	case LangJSON:
+		return BuildJSONSymbolTree(source)
+	case LangYAML:
+		return BuildYAMLSymbolTree(source)
+	case LangHTML:
+		return BuildHTMLSymbolTree(source)
 	default:
 		// Return empty root symbol for unknown languages
 		return &Symbol{

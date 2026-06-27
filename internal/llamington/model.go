@@ -1078,6 +1078,10 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 		// Show session resume picker
 		return true, *m, m.showSessionDialog()
 
+	case "/tasks":
+		// Show the background tasks dialog.
+		return true, *m, m.showTaskDialog()
+
 	case "/permissions", "/perms":
 		m.handlePermissionsCommand(parts)
 		m.viewport.SetContent(m.renderChat())

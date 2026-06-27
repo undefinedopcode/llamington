@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bmatcuk/doublestar/v4"
@@ -46,6 +47,7 @@ func main() {
 	s.AddTool(globTool(), handleGlob)
 	s.AddTool(grepTool(), handleGrep)
 	s.AddTool(readTool(), handleRead)
+	s.AddTool(readFilesTool(), handleReadFiles)
 	s.AddTool(editTool(), handleEdit)
 	s.AddTool(writeTool(), handleWrite)
 	s.AddTool(insertTool(), handleInsert)
@@ -54,9 +56,15 @@ func main() {
 	s.AddTool(treeTool(), handleTree)
 	s.AddTool(statTool(), handleStat)
 
+	// File management
+	s.AddTool(moveTool(), handleMove)
+	s.AddTool(copyTool(), handleCopy)
+	s.AddTool(deleteTool(), handleDelete)
+
 	// Safety tools
 	s.AddTool(diffTool(), handleDiff)
 	s.AddTool(undoTool(), handleUndo)
+	s.AddTool(restoreLastEditTool(), handleRestoreLastEdit)
 
 	// Aliases for models trained on other tool-using systems
 	s.AddTool(strReplaceEditorTool(), handleStrReplaceEditor)
@@ -80,7 +88,7 @@ func main() {
 func globTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "glob",
-		Description: "Find files by name pattern. Returns list of matching file paths sorted by modification time (newest first). Use ** for recursive matching. Tip: Simple filenames like 'main.go' automatically search recursively ('**/main.go').",
+		Description: "Find files by name pattern. Returns list of matching file paths sorted by modification time (newest first). Use ** for recursive matching. Tip: Simple filenames like 'main.go' automatically search recursively ('**/main.go'). Respects .gitignore by default; set respect_gitignore=false to include ignored files.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
@@ -91,6 +99,14 @@ func globTool() mcp.Tool {
 				"path": map[string]any{
 					"type":        "string",
 					"description": "Base directory to search in (optional, defaults to session directory)",
+				},
+				"show_hidden": map[string]any{
+					"type":        "boolean",
+					"description": "Include dotfiles (names starting with '.') in results (optional, default true). Set false to exclude them.",
+				},
+				"respect_gitignore": map[string]any{
+					"type":        "boolean",
+					"description": "Exclude paths matched by .gitignore (optional, default true). Set false to include ignored files.",
 				},
 			},
 			Required: []string{"pattern"},
@@ -114,7 +130,7 @@ func handleGlob(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 	if pattern == "" {
 		return paramError("pattern", args,
 			[]string{"pattern"},
-			[]string{"path"},
+			[]string{"path", "show_hidden", "respect_gitignore"},
 			`{"pattern": "**/*.go"}`), nil
 	}
 
@@ -147,6 +163,23 @@ func handleGlob(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		return errorResult(fmt.Sprintf("failed to resolve path: %v", err)), nil
 	}
 
+	// show_hidden defaults to true (glob historically returned dotfiles).
+	showHidden := true
+	if sh, ok := args["show_hidden"].(bool); ok {
+		showHidden = sh
+	}
+
+	// respect_gitignore defaults to true (aligns glob with grep/tree).
+	respectGitignore := true
+	if rg, ok := args["respect_gitignore"].(bool); ok {
+		respectGitignore = rg
+	}
+
+	var gi *gitignore.GitIgnore
+	if respectGitignore {
+		gi = loadGitignore(absBase)
+	}
+
 	// Combine base path and pattern
 	fullPattern := filepath.Join(absBase, pattern)
 
@@ -167,6 +200,18 @@ func handleGlob(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		if info.IsDir() {
 			continue
 		}
+
+		name := filepath.Base(match)
+		if !showHidden && isHidden(name) {
+			continue
+		}
+		if gi != nil {
+			relPath, _ := filepath.Rel(absBase, match)
+			if ignoredBy(gi, relPath, info.IsDir()) {
+				continue
+			}
+		}
+
 		files = append(files, fileWithTime{
 			path:    match,
 			modTime: info.ModTime(),
@@ -195,7 +240,7 @@ func handleGlob(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 func grepTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "grep",
-		Description: "Search inside files for text matching a regex pattern. Searches recursively, respects .gitignore. Default output shows matching lines with file:line:content format.",
+		Description: "Search inside files for text matching a regex pattern. Searches recursively, respects .gitignore. Default output shows matching lines with file:line:content format. Use context/before/after to show surrounding lines, and multiline=true to match across line boundaries.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
@@ -216,6 +261,22 @@ func grepTool() mcp.Tool {
 					"enum":        []string{"content", "files_with_matches", "count"},
 					"description": "Output format (optional, default: 'content'). 'content' = shows matching lines (best for most uses), 'files_with_matches' = just file paths (when you only need to know WHICH files match), 'count' = count per file (for statistics)",
 				},
+				"context": map[string]any{
+					"type":        "integer",
+					"description": "Number of context lines to show before AND after each match (optional, default: 0). Overrides before/after.",
+				},
+				"before": map[string]any{
+					"type":        "integer",
+					"description": "Number of context lines to show before each match (optional, default: 0). Ignored if context is set.",
+				},
+				"after": map[string]any{
+					"type":        "integer",
+					"description": "Number of context lines to show after each match (optional, default: 0). Ignored if context is set.",
+				},
+				"multiline": map[string]any{
+					"type":        "boolean",
+					"description": "Match pattern against the full file content (across line boundaries) instead of line-by-line (optional, default: false). Use 'context' to include surrounding lines. The regex must use (?s) or explicit \\n to span lines.",
+				},
 			},
 			Required: []string{"pattern"},
 		},
@@ -223,8 +284,13 @@ func grepTool() mcp.Tool {
 }
 
 // grepResult holds the search results for a single file.
+//
+// When context lines are requested, lines holds the full file content so the
+// formatter can emit surrounding lines. When no context is requested, lines is
+// left nil and only matches are reported (matching the original behaviour).
 type grepResult struct {
 	path    string
+	lines   []string // full file lines (nil unless context > 0)
 	matches []grepMatch
 }
 
@@ -244,8 +310,8 @@ func handleGrep(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 	if pattern == "" {
 		return paramError("pattern", args,
 			[]string{"pattern"},
-			[]string{"path", "glob", "output_mode"},
-			`{"pattern": "func main", "glob": "*.go"}`), nil
+			[]string{"path", "glob", "output_mode", "context", "before", "after", "multiline"},
+			`{"pattern": "func main", "glob": "*.go", "context": 3}`), nil
 	}
 
 	// Compile regex
@@ -262,6 +328,26 @@ func handleGrep(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 
 	// Get glob filter (optional)
 	globPattern, _ := args["glob"].(string)
+
+	// Parse context line counts. "context" sets both before and after; explicit
+	// before/after are only used when context is absent.
+	before, after := 0, 0
+	if c, ok := parseNonNegInt(args["context"]); ok && c > 0 {
+		before = c
+		after = c
+	} else {
+		if b, ok := parseNonNegInt(args["before"]); ok {
+			before = b
+		}
+		if a, ok := parseNonNegInt(args["after"]); ok {
+			after = a
+		}
+	}
+	wantContext := outputMode == "content" && (before > 0 || after > 0)
+
+	// Multiline matching reads the whole file and runs the regex against the
+	// full content, so patterns can span line boundaries (use (?s) or \n).
+	multiline, _ := args["multiline"].(bool)
 
 	// Determine base path
 	basePath := "."
@@ -288,11 +374,7 @@ func handleGrep(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 	}
 
 	// Load .gitignore if it exists
-	var gi *gitignore.GitIgnore
-	gitignorePath := filepath.Join(absBase, ".gitignore")
-	if _, err := os.Stat(gitignorePath); err == nil {
-		gi, _ = gitignore.CompileIgnoreFile(gitignorePath)
-	}
+	gi := loadGitignore(absBase)
 
 	// Walk directory and search files
 	var results []grepResult
@@ -332,14 +414,17 @@ func handleGrep(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 			}
 		}
 
-		// Search file contents
-		matches, err := searchFile(path, re)
+		// Search file contents. When context is requested the searcher returns
+		// the full slice of file lines alongside the matches so the formatter
+		// can print surrounding lines.
+		matches, lines, err := searchFile(path, re, multiline, wantContext)
 		if err != nil || len(matches) == 0 {
 			return nil
 		}
 
 		results = append(results, grepResult{
 			path:    path,
+			lines:   lines,
 			matches: matches,
 		})
 
@@ -370,9 +455,13 @@ func handleGrep(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		}
 
 	default: // "content"
-		for _, r := range results {
-			for _, m := range r.matches {
-				output.WriteString(fmt.Sprintf("%s:%d:%s\n", r.path, m.lineNum, m.line))
+		if wantContext {
+			formatContentWithContext(&output, results, before, after)
+		} else {
+			for _, r := range results {
+				for _, m := range r.matches {
+					output.WriteString(fmt.Sprintf("%s:%d:%s\n", r.path, m.lineNum, m.line))
+				}
 			}
 		}
 	}
@@ -380,30 +469,205 @@ func handleGrep(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 	return textResultWithTodoReminder(strings.TrimSuffix(output.String(), "\n")), nil
 }
 
+// formatContentWithContext prints matches with surrounding context lines.
+// Overlapping context windows (and consecutive matches whose windows touch)
+// are merged into a single block separated by "--" separators, so adjacent
+// matches don't produce redundant repeated context.
+func formatContentWithContext(out *strings.Builder, results []grepResult, before, after int) {
+	for _, r := range results {
+		lines := r.lines
+		n := len(lines)
+		// Build the set of line indices to print, merging adjacent ranges.
+		type rng struct{ lo, hi int } // 1-based inclusive
+		var ranges []rng
+		for _, m := range r.matches {
+			lo := max(1, m.lineNum-before)
+			hi := min(n, m.lineNum+after)
+			if len(ranges) > 0 && lo <= ranges[len(ranges)-1].hi+1 {
+				// Overlaps or touches the previous range — merge.
+				ranges[len(ranges)-1].hi = max(ranges[len(ranges)-1].hi, hi)
+			} else {
+				ranges = append(ranges, rng{lo, hi})
+			}
+		}
+		first := true
+		for _, rg := range ranges {
+			if !first {
+				out.WriteString("--\n")
+			}
+			first = false
+			for i := rg.lo; i <= rg.hi; i++ {
+				marker := " "
+				if isMatchLine(r.matches, i) {
+					marker = ">"
+				}
+				out.WriteString(fmt.Sprintf("%s %s:%d:%s\n", marker, r.path, i, lines[i-1]))
+			}
+		}
+	}
+}
+
+// isMatchLine reports whether any match occurs on the given 1-based line.
+func isMatchLine(matches []grepMatch, line int) bool {
+	for _, m := range matches {
+		if m.lineNum == line {
+			return true
+		}
+	}
+	return false
+}
+
+// parseNonNegInt extracts a non-negative integer from an any (float64 or int).
+func parseNonNegInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case float64:
+		return int(n), true
+	case int:
+		return n, true
+	}
+	return 0, false
+}
+
 // searchFile searches a file for matches of the given regex.
-func searchFile(path string, re *regexp.Regexp) ([]grepMatch, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
+//
+// When multiline is true the regex is run against the full file content and
+// each match's line number is derived from its byte offset. When wantContext
+// is true the file lines are also returned so the caller can print surrounding
+// lines; for multiline matches that span multiple lines the first line is
+// used as the match line number.
+//
+// Long lines are handled with a 1 MiB scanner buffer instead of the default
+// 64 KiB. Lines that exceed even that are reported with a truncation marker.
+func searchFile(path string, re *regexp.Regexp, multiline, wantContext bool) (matches []grepMatch, lines []string, err error) {
+	if multiline || wantContext {
+		// Read the whole file once; we need all lines either for context output
+		// or for multiline matching against the full content.
+		data, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return nil, nil, rerr
+		}
+		content := string(data)
+		lines = splitLinesKeep(content)
+
+		if multiline {
+			for _, loc := range re.FindAllStringIndex(content, -1) {
+				lineNum := 1 + strings.Count(content[:loc[0]], "\n")
+				// Extract the matched text, but collapse it to a single
+				// representative line for the match record so the standard
+				// content formatter stays readable.
+				matched := content[loc[0]:loc[1]]
+				if idx := strings.Index(matched, "\n"); idx >= 0 {
+					matched = matched[:idx]
+				}
+				if len(matched) > maxLineLength {
+					matched = matched[:maxLineLength] + " [line truncated]"
+				}
+				matches = append(matches, grepMatch{
+					lineNum: lineNum,
+					line:    matched,
+				})
+			}
+		} else {
+			for i, line := range lines {
+				if re.MatchString(line) {
+					shown := line
+					if len(shown) > maxLineLength {
+						shown = shown[:maxLineLength] + " [line truncated]"
+					}
+					matches = append(matches, grepMatch{
+						lineNum: i + 1,
+						line:    shown,
+					})
+				}
+			}
+		}
+		return matches, lines, nil
+	}
+
+	// Fast path: line-by-line scan, no context needed. Use a large scanner
+	// buffer so long lines aren't silently dropped.
+	file, ferr := os.Open(path)
+	if ferr != nil {
+		return nil, nil, ferr
 	}
 	defer file.Close()
 
-	var matches []grepMatch
 	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1<<20) // up to 1 MiB per line
 	lineNum := 0
 
 	for scanner.Scan() {
 		lineNum++
 		line := scanner.Text()
 		if re.MatchString(line) {
+			shown := line
+			if len(shown) > maxLineLength {
+				shown = shown[:maxLineLength] + " [line truncated]"
+			}
 			matches = append(matches, grepMatch{
 				lineNum: lineNum,
-				line:    line,
+				line:    shown,
 			})
 		}
 	}
 
-	return matches, scanner.Err()
+	return matches, nil, scanner.Err()
+}
+
+// splitLinesKeep splits content into lines, preserving the line structure that
+// "1-based line N" refers to. It mirrors bufio.Scanner semantics: a trailing
+// newline does not produce an extra empty line, but content that ends without
+// a newline still yields its final line.
+func splitLinesKeep(s string) []string {
+	if s == "" {
+		return nil
+	}
+	lines := strings.Split(s, "\n")
+	// strings.Split adds a trailing "" when content ends with "\n"; drop it so
+	// line numbering matches the scanner-based path.
+	if strings.HasSuffix(s, "\n") {
+		lines = lines[:len(lines)-1]
+	}
+	return lines
+}
+
+// loadGitignore reads and compiles a .gitignore file from dir if present.
+// Returns nil when no .gitignore exists or it fails to compile (callers treat
+// nil as "no filtering"). Shared by glob, grep, and tree so they apply the
+// same ignore rules.
+func loadGitignore(dir string) *gitignore.GitIgnore {
+	gitignorePath := filepath.Join(dir, ".gitignore")
+	if _, err := os.Stat(gitignorePath); err != nil {
+		return nil
+	}
+	gi, err := gitignore.CompileIgnoreFile(gitignorePath)
+	if err != nil {
+		return nil
+	}
+	return gi
+}
+
+// isHidden reports whether name is a dotfile/dotdir (e.g. ".env", ".github").
+func isHidden(name string) bool {
+	return strings.HasPrefix(name, ".")
+}
+
+// ignoredBy reports whether relPath (relative to the gitignore root) is
+// ignored. For directories, a pattern like "ignored/" only matches the dir
+// itself (and its contents) but go-gitignore's MatchesPath may not flag the
+// bare "ignored" path, so we also test the trailing-slash form. For files the
+// plain form suffices.
+func ignoredBy(gi *gitignore.GitIgnore, relPath string, isDir bool) bool {
+	if gi == nil {
+		return false
+	}
+	if gi.MatchesPath(relPath) {
+		return true
+	}
+	if isDir {
+		return gi.MatchesPath(relPath + "/")
+	}
+	return false
 }
 
 const (
@@ -488,15 +752,28 @@ func handleRead(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		return errorResult(fmt.Sprintf("path is a directory: %s", filePath)), nil
 	}
 
-	// Read file
+	result, err := readFileSection(filePath, offset, limit, showLineNumbers)
+	if err != nil {
+		return errorResult(err.Error()), nil
+	}
+
+	return textResultWithTodoReminder(result), nil
+}
+
+// readFileSection reads a slice of a file [offset, offset+limit) with optional
+// line-number prefixes, truncating over-long lines and appending a truncation
+// notice when the section is shorter than the file. Shared by read and
+// read_files so both tools apply identical formatting.
+func readFileSection(filePath string, offset, limit int, showLineNumbers bool) (string, error) {
 	file, err := os.Open(filePath)
 	if err != nil {
-		return errorResult(fmt.Sprintf("failed to open file: %v", err)), nil
+		return "", fmt.Errorf("failed to open file: %v", err)
 	}
 	defer file.Close()
 
 	var output strings.Builder
 	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1<<20) // tolerate long lines
 	lineNum := 0
 	linesRead := 0
 
@@ -543,14 +820,14 @@ func handleRead(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 	}
 
 	if err := scanner.Err(); err != nil {
-		return errorResult(fmt.Sprintf("error reading file: %v", err)), nil
+		return "", fmt.Errorf("error reading file: %v", err)
 	}
 
 	if linesRead == 0 {
 		if offset > 1 {
-			return textResult(fmt.Sprintf("No content at offset %d (file may be shorter)", offset)), nil
+			return fmt.Sprintf("No content at offset %d (file may be shorter)", offset), nil
 		}
-		return textResult("(empty file)"), nil
+		return "(empty file)", nil
 	}
 
 	result := strings.TrimSuffix(output.String(), "\n")
@@ -558,10 +835,104 @@ func handleRead(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		lastLine := offset + linesRead - 1
 		result += fmt.Sprintf("\n\n[WARNING: output truncated. Showing lines %d-%d of %d total. Use offset=%d to continue reading.]", offset, lastLine, totalLines, lastLine+1)
 	}
-
-	return textResultWithTodoReminder(result), nil
+	return result, nil
 }
 
+// --- Batch read tool ---
+
+func readFilesTool() mcp.Tool {
+	return mcp.Tool{
+		Name:        "read_files",
+		Description: "Read multiple files in a single call. Returns each file's contents under a path header. Args: file_paths (array, required), plus shared offset/limit/line_numbers applied to every file. Faster than N separate read calls for 'read all files matching X' workflows. Missing files or directories are reported inline per file rather than failing the whole call.",
+		InputSchema: mcp.ToolInputSchema{
+			Type: "object",
+			Properties: map[string]any{
+				"file_paths": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "string"},
+					"description": "Array of file paths to read",
+				},
+				"offset": map[string]any{
+					"type":        "integer",
+					"description": "Start from this line number for every file (default: 1)",
+				},
+				"limit": map[string]any{
+					"type":        "integer",
+					"description": "Maximum lines per file (default: 2000)",
+				},
+				"line_numbers": map[string]any{
+					"type":        "boolean",
+					"description": "Prefix each line with its line number (default: true)",
+				},
+			},
+			Required: []string{"file_paths"},
+		},
+	}
+}
+
+func handleReadFiles(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args, ok := req.Params.Arguments.(map[string]any)
+	if !ok {
+		return errorResult("invalid arguments"), nil
+	}
+
+	pathsRaw, ok := args["file_paths"].([]any)
+	if !ok || len(pathsRaw) == 0 {
+		return paramError("file_paths", args,
+			[]string{"file_paths"},
+			[]string{"offset", "limit", "line_numbers"},
+			`{"file_paths": ["a.go", "b.go"]}`), nil
+	}
+
+	offset := 1
+	if o, ok := args["offset"].(float64); ok && o > 0 {
+		offset = int(o)
+	}
+	limit := defaultReadLimit
+	if l, ok := args["limit"].(float64); ok && l > 0 {
+		limit = int(l)
+	}
+	showLineNumbers := true
+	if ln, ok := args["line_numbers"].(bool); ok {
+		showLineNumbers = ln
+	}
+
+	sessionCWD := os.Getenv("ACP_SESSION_CWD")
+
+	var out strings.Builder
+	for _, p := range pathsRaw {
+		filePath, _ := p.(string)
+		if filePath == "" {
+			continue
+		}
+		if !filepath.IsAbs(filePath) && sessionCWD != "" {
+			filePath = filepath.Join(sessionCWD, filePath)
+		}
+
+		// File header.
+		out.WriteString("══════ " + filePath + " ══════\n")
+
+		info, err := os.Stat(filePath)
+		if err != nil {
+			out.WriteString("[ERROR] file does not exist\n\n")
+			continue
+		}
+		if info.IsDir() {
+			out.WriteString("[ERROR] path is a directory\n\n")
+			continue
+		}
+
+		content, err := readFileSection(filePath, offset, limit, showLineNumbers)
+		if err != nil {
+			out.WriteString("[ERROR] " + err.Error() + "\n\n")
+			continue
+		}
+		out.WriteString(content)
+		out.WriteString("\n\n")
+	}
+
+	return textResult(strings.TrimRight(out.String(), "\n")), nil
+}
 func editTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "edit",
@@ -684,6 +1055,7 @@ func handleEdit(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		return errorResult(fmt.Sprintf("failed to stat file: %v", err)), nil
 	}
 
+	snapshotBeforeEdit(filePath)
 	if err := os.WriteFile(filePath, []byte(newContent), info.Mode()); err != nil {
 		return errorResult(fmt.Sprintf("failed to write file: %v", err)), nil
 	}
@@ -933,6 +1305,10 @@ func handleWrite(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRes
 	}
 
 	// Write file
+	// Always snapshot: for an existing file this captures the prior content;
+	// for a new file snapshotBeforeEdit records an empty sentinel so a
+	// restore_last_edit can delete the freshly-created file.
+	snapshotBeforeEdit(filePath)
 	if err := os.WriteFile(filePath, []byte(content), mode); err != nil {
 		return errorResult(fmt.Sprintf("failed to write file: %v", err)), nil
 	}
@@ -950,6 +1326,384 @@ func handleWrite(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRes
 	}
 
 	return textResultWithTodoReminder(successMsg), nil
+}
+// --- File management tools (move/copy/delete) ---
+
+func moveTool() mcp.Tool {
+	return mcp.Tool{
+		Name:        "move",
+		Description: "Move or rename a file or directory. The source is removed after copying. Parent directories of the destination are created if needed. Fails if the destination already exists (use delete first).",
+		InputSchema: mcp.ToolInputSchema{
+			Type: "object",
+			Properties: map[string]any{
+				"src": map[string]any{
+					"type":        "string",
+					"description": "Path to the file or directory to move",
+				},
+				"dst": map[string]any{
+					"type":        "string",
+					"description": "Destination path",
+				},
+			},
+			Required: []string{"src", "dst"},
+		},
+	}
+}
+
+func copyTool() mcp.Tool {
+	return mcp.Tool{
+		Name:        "copy",
+		Description: "Copy a file or directory (recursively). The source is preserved. Parent directories of the destination are created if needed. Fails if the destination already exists (use delete first).",
+		InputSchema: mcp.ToolInputSchema{
+			Type: "object",
+			Properties: map[string]any{
+				"src": map[string]any{
+					"type":        "string",
+					"description": "Path to the file or directory to copy",
+				},
+				"dst": map[string]any{
+					"type":        "string",
+					"description": "Destination path",
+				},
+			},
+			Required: []string{"src", "dst"},
+		},
+	}
+}
+
+func deleteTool() mcp.Tool {
+	return mcp.Tool{
+		Name:        "delete",
+		Description: "Delete a file or directory. For directories, set recursive=true to remove the directory and all its contents. WARNING: this is permanent (not a trash operation) and cannot be undone by undo/restore.",
+		InputSchema: mcp.ToolInputSchema{
+			Type: "object",
+			Properties: map[string]any{
+				"file_path": map[string]any{
+					"type":        "string",
+					"description": "Path to the file or directory to delete",
+				},
+				"recursive": map[string]any{
+					"type":        "boolean",
+					"description": "When deleting a directory, remove it and all its contents (optional, default false). Required for non-empty directories.",
+				},
+			},
+			Required: []string{"file_path"},
+		},
+	}
+}
+
+// resolvePath joins a relative path with the session CWD, leaving absolute paths
+// unchanged. Used by the file-management tools so they honour the session CWD
+// the same way edit/write do.
+func resolvePath(p string) string {
+	if !filepath.IsAbs(p) {
+		if sessionCWD := os.Getenv("ACP_SESSION_CWD"); sessionCWD != "" {
+			p = filepath.Join(sessionCWD, p)
+		}
+	}
+	return p
+}
+
+func handleMove(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args, ok := req.Params.Arguments.(map[string]any)
+	if !ok {
+		return errorResult("invalid arguments"), nil
+	}
+
+	src, _ := args["src"].(string)
+	dst, _ := args["dst"].(string)
+	if src == "" {
+		return paramError("src", args, []string{"src", "dst"}, nil, `{"src": "old.go", "dst": "new.go"}`), nil
+	}
+	if dst == "" {
+		return paramError("dst", args, []string{"src", "dst"}, nil, `{"src": "old.go", "dst": "new.go"}`), nil
+	}
+
+	src = resolvePath(src)
+	dst = resolvePath(dst)
+
+	// Source must exist.
+	srcInfo, err := os.Stat(src)
+	if err != nil {
+		return errorResult(fmt.Sprintf("source does not exist: %s", src)), nil
+	}
+	// Destination must NOT exist (avoid clobbering; the agent should delete first).
+	if _, err := os.Stat(dst); err == nil {
+		return errorResult(fmt.Sprintf("destination already exists: %s (delete it first if you intend to overwrite)", dst)), nil
+	}
+
+	// Ensure the destination's parent directory exists.
+	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+		return errorResult(fmt.Sprintf("failed to create destination directory: %v", err)), nil
+	}
+
+	// Try a fast rename first; it works within the same filesystem.
+	if err := os.Rename(src, dst); err == nil {
+		return textResult(fmt.Sprintf("Moved %s -> %s", src, dst)), nil
+	}
+	// Fall back to copy + remove for cross-filesystem moves.
+	if srcInfo.IsDir() {
+		if err := copyDir(src, dst); err != nil {
+			return errorResult(fmt.Sprintf("move (copy phase) failed: %v", err)), nil
+		}
+	} else {
+		if err := copyFileContents(src, dst, srcInfo.Mode()); err != nil {
+			return errorResult(fmt.Sprintf("move (copy phase) failed: %v", err)), nil
+		}
+	}
+	if err := os.RemoveAll(src); err != nil {
+		// Source removal failed — best-effort cleanup of the partial copy.
+		_ = os.RemoveAll(dst)
+		return errorResult(fmt.Sprintf("move (remove phase) failed: %v", err)), nil
+	}
+	return textResult(fmt.Sprintf("Moved %s -> %s", src, dst)), nil
+}
+
+func handleCopy(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args, ok := req.Params.Arguments.(map[string]any)
+	if !ok {
+		return errorResult("invalid arguments"), nil
+	}
+
+	src, _ := args["src"].(string)
+	dst, _ := args["dst"].(string)
+	if src == "" {
+		return paramError("src", args, []string{"src", "dst"}, nil, `{"src": "orig.go", "dst": "copy.go"}`), nil
+	}
+	if dst == "" {
+		return paramError("dst", args, []string{"src", "dst"}, nil, `{"src": "orig.go", "dst": "copy.go"}`), nil
+	}
+
+	src = resolvePath(src)
+	dst = resolvePath(dst)
+
+	srcInfo, err := os.Stat(src)
+	if err != nil {
+		return errorResult(fmt.Sprintf("source does not exist: %s", src)), nil
+	}
+	if _, err := os.Stat(dst); err == nil {
+		return errorResult(fmt.Sprintf("destination already exists: %s (delete it first if you intend to overwrite)", dst)), nil
+	}
+
+	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+		return errorResult(fmt.Sprintf("failed to create destination directory: %v", err)), nil
+	}
+
+	if srcInfo.IsDir() {
+		if err := copyDir(src, dst); err != nil {
+			return errorResult(fmt.Sprintf("copy failed: %v", err)), nil
+		}
+	} else {
+		if err := copyFileContents(src, dst, srcInfo.Mode()); err != nil {
+			return errorResult(fmt.Sprintf("copy failed: %v", err)), nil
+		}
+	}
+	return textResult(fmt.Sprintf("Copied %s -> %s", src, dst)), nil
+}
+
+func handleDelete(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args, ok := req.Params.Arguments.(map[string]any)
+	if !ok {
+		return errorResult("invalid arguments"), nil
+	}
+
+	filePath, _ := args["file_path"].(string)
+	if filePath == "" {
+		return paramError("file_path", args, []string{"file_path"}, []string{"recursive"}, `{"file_path": "old.go"}`), nil
+	}
+
+	recursive, _ := args["recursive"].(bool)
+	filePath = resolvePath(filePath)
+
+	info, err := os.Stat(filePath)
+	if err != nil {
+		return errorResult(fmt.Sprintf("path does not exist: %s", filePath)), nil
+	}
+
+	if info.IsDir() && !recursive {
+		// Non-recursive delete of a directory: only succeed if empty.
+		if err := os.Remove(filePath); err != nil {
+			return errorResult(fmt.Sprintf("cannot remove non-empty directory without recursive=true: %v", err)), nil
+		}
+	} else {
+		if err := os.RemoveAll(filePath); err != nil {
+			return errorResult(fmt.Sprintf("delete failed: %v", err)), nil
+		}
+	}
+	return textResult(fmt.Sprintf("Deleted %s", filePath)), nil
+}
+
+// copyFileContents copies a single file's bytes and mode from src to dst.
+func copyFileContents(src, dst string, mode os.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+
+	if _, err := io.Copy(out, in); err != nil {
+		return err
+	}
+	return out.Sync()
+}
+
+// copyDir recursively copies a directory tree, preserving file modes. It does
+// not follow symlinks: symlink entries are copied as symlinks.
+func copyDir(src, dst string) error {
+	srcInfo, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dst, srcInfo.Mode()); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		s := filepath.Join(src, entry.Name())
+		d := filepath.Join(dst, entry.Name())
+		if entry.IsDir() {
+			if err := copyDir(s, d); err != nil {
+				return err
+			}
+		} else if entry.Type()&os.ModeSymlink != 0 {
+			target, err := os.Readlink(s)
+			if err != nil {
+				return err
+			}
+			if err := os.Symlink(target, d); err != nil {
+				return err
+			}
+		} else {
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			if err := copyFileContents(s, d, info.Mode()); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+// --- Edit journal (non-destructive undo) ---
+//
+// The edit journal captures the *prior* content of a file the first time it is
+// modified in a session, keyed by absolute path. This lets restore_last_edit
+// revert just the agent's most recent edit to that file — without discarding
+// other uncommitted changes the way `undo` (git checkout HEAD -- <file>) does.
+//
+// Only one snapshot per file is kept at a time; the snapshot is cleared once
+// restored. New files (no prior content) get an empty-content sentinel so a
+// restore deletes the file again.
+//
+// The journal is process-local (in-memory) and lives for the lifetime of the
+// ollama-acp-tools process. It is best-effort: if the process restarts the
+// journal is lost and the agent falls back to git-based undo.
+
+var editJournal = struct {
+	sync.Mutex
+	m map[string]string // absPath -> prior content ("" means file did not exist)
+}{m: make(map[string]string)}
+
+// snapshotBeforeEdit records the current content of filePath (or "" if it
+// doesn't exist yet) in the journal, but only when there isn't already a
+// snapshot for that path. This means the journal always reflects the state
+// before the FIRST edit in a chain, so repeated edits to the same file are all
+// revertable to the pre-edit baseline in one restore.
+func snapshotBeforeEdit(filePath string) {
+	editJournal.Lock()
+	defer editJournal.Unlock()
+	if _, has := editJournal.m[filePath]; has {
+		return // keep the earliest snapshot
+	}
+	if data, err := os.ReadFile(filePath); err == nil {
+		editJournal.m[filePath] = string(data)
+	} else {
+		// File doesn't exist or is unreadable — record empty sentinel so a
+		// restore can delete a freshly-created file.
+		editJournal.m[filePath] = ""
+	}
+}
+
+// popSnapshot removes and returns the journal snapshot for filePath, if any.
+func popSnapshot(filePath string) (string, bool) {
+	editJournal.Lock()
+	defer editJournal.Unlock()
+	content, ok := editJournal.m[filePath]
+	if ok {
+		delete(editJournal.m, filePath)
+	}
+	return content, ok
+}
+
+func restoreLastEditTool() mcp.Tool {
+	return mcp.Tool{
+		Name:        "restore_last_edit",
+		Description: "Revert the agent's most recent edit to a file using the in-process edit journal, without touching git. Unlike undo (which discards ALL uncommitted changes via git checkout), this restores only the content captured before the first edit in the current session. Falls back to git-based undo if no journal snapshot exists for the file.",
+		InputSchema: mcp.ToolInputSchema{
+			Type: "object",
+			Properties: map[string]any{
+				"file_path": map[string]any{
+					"type":        "string",
+					"description": "Path to the file to restore",
+				},
+			},
+			Required: []string{"file_path"},
+		},
+	}
+}
+
+func handleRestoreLastEdit(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args, ok := req.Params.Arguments.(map[string]any)
+	if !ok {
+		return errorResult("invalid arguments"), nil
+	}
+
+	filePath, _ := args["file_path"].(string)
+	if filePath == "" {
+		return paramError("file_path", args, []string{"file_path"}, nil, `{"file_path": "main.go"}`), nil
+	}
+
+	absPath := resolvePath(filePath)
+
+	content, has := popSnapshot(absPath)
+	if !has {
+		// No journal entry — fall back to git-based undo so the tool remains
+		// useful across process restarts / edits made before this session.
+		return handleUndo(ctx, req)
+	}
+
+	// If the snapshot is empty (""), the file did not exist before the edit —
+	// delete the freshly-created file.
+	if content == "" {
+		if err := os.Remove(absPath); err != nil && !os.IsNotExist(err) {
+			return errorResult(fmt.Sprintf("failed to remove freshly-created file: %v", err)), nil
+		}
+		return textResult(fmt.Sprintf("Restored %s (removed — file was created this session)", absPath)), nil
+	}
+
+	// Preserve current file mode if the file exists; otherwise default to 0644.
+	mode := os.FileMode(0644)
+	if info, err := os.Stat(absPath); err == nil {
+		mode = info.Mode()
+	}
+	if err := os.WriteFile(absPath, []byte(content), mode); err != nil {
+		// Re-insert the snapshot so a retry can work.
+		editJournal.Lock()
+		editJournal.m[absPath] = content
+		editJournal.Unlock()
+		return errorResult(fmt.Sprintf("failed to write restored content: %v", err)), nil
+	}
+	return textResult(fmt.Sprintf("Restored %s to pre-edit content (journal snapshot)", absPath)), nil
 }
 
 func insertTool() mcp.Tool {
@@ -1040,6 +1794,7 @@ func handleInsert(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRe
 		return errorResult(fmt.Sprintf("failed to stat file: %v", err)), nil
 	}
 
+	snapshotBeforeEdit(filePath)
 	if err := os.WriteFile(filePath, []byte(newContent), info.Mode()); err != nil {
 		return errorResult(fmt.Sprintf("failed to write file: %v", err)), nil
 	}
@@ -1167,6 +1922,7 @@ func handleReplaceLines(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 		return errorResult(fmt.Sprintf("failed to stat file: %v", err)), nil
 	}
 
+	snapshotBeforeEdit(filePath)
 	if err := os.WriteFile(filePath, []byte(result), info.Mode()); err != nil {
 		return errorResult(fmt.Sprintf("failed to write file: %v", err)), nil
 	}
@@ -1295,6 +2051,24 @@ func extToLanguageID(filePath string) symbolextractor.LanguageID {
 		return symbolextractor.LangHCL
 	case ".md", ".markdown":
 		return symbolextractor.LangMarkdown
+	case ".rs":
+		return symbolextractor.LangRust
+	case ".java":
+		return symbolextractor.LangJava
+	case ".c", ".h":
+		return symbolextractor.LangC
+	case ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx":
+		return symbolextractor.LangCPP
+	case ".rb":
+		return symbolextractor.LangRuby
+	case ".css", ".scss", ".sass", ".less":
+		return symbolextractor.LangCSS
+	case ".json":
+		return symbolextractor.LangJSON
+	case ".yaml", ".yml":
+		return symbolextractor.LangYAML
+	case ".html", ".htm":
+		return symbolextractor.LangHTML
 	default:
 		return symbolextractor.LangUnknown
 	}
@@ -1621,7 +2395,7 @@ func handleUndo(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 func treeTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "tree",
-		Description: "Display directory structure in a tree-like format. Shows visual hierarchy of directories and files. Examples: depth=2 for shallow view, show_files=false for directories only.",
+		Description: "Display directory structure in a tree-like format. Shows visual hierarchy of directories and files. Examples: depth=2 for shallow view, show_files=false for directories only. Dotfiles and git-ignored paths are hidden by default; set show_hidden=true or respect_gitignore=false to override.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
@@ -1636,6 +2410,14 @@ func treeTool() mcp.Tool {
 				"show_files": map[string]any{
 					"type":        "boolean",
 					"description": "Include files in output (optional, default true). When false, shows only directories.",
+				},
+				"show_hidden": map[string]any{
+					"type":        "boolean",
+					"description": "Include dotfiles/dotdirs (names starting with '.') in output (optional, default false). Note: .git is always skipped regardless of this flag.",
+				},
+				"respect_gitignore": map[string]any{
+					"type":        "boolean",
+					"description": "Skip paths matched by .gitignore (optional, default true). Set false to show ignored files.",
 				},
 			},
 			Required: []string{},
@@ -1708,6 +2490,18 @@ func handleTree(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		showFiles = sf
 	}
 
+	// Get show_hidden (default false)
+	showHidden := false
+	if sh, ok := args["show_hidden"].(bool); ok {
+		showHidden = sh
+	}
+
+	// Get respect_gitignore (default true)
+	respectGitignore := true
+	if rg, ok := args["respect_gitignore"].(bool); ok {
+		respectGitignore = rg
+	}
+
 	// Resolve absolute path for cleaner output
 	absPath, err := filepath.Abs(path)
 	if err != nil {
@@ -1721,6 +2515,13 @@ func handleTree(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 	}
 	if !info.IsDir() {
 		return errorResult(fmt.Sprintf("path is not a directory: %s", path)), nil
+	}
+
+	// Load .gitignore (absPath is the tree root, used as the base for
+	// computing relative paths that gitignore patterns match against).
+	var gi *gitignore.GitIgnore
+	if respectGitignore {
+		gi = loadGitignore(absPath)
 	}
 
 	// Build the tree
@@ -1744,9 +2545,20 @@ func handleTree(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		var files []os.DirEntry
 		for _, entry := range entries {
 			name := entry.Name()
-			// Skip hidden files and directories
-			if strings.HasPrefix(name, ".") {
+			// .git is always skipped, even with show_hidden=true.
+			if name == ".git" {
 				continue
+			}
+			// Skip hidden files and directories unless show_hidden.
+			if !showHidden && isHidden(name) {
+				continue
+			}
+			// Apply gitignore (relative to the tree root).
+			if gi != nil {
+				relPath, _ := filepath.Rel(absPath, filepath.Join(currentPath, name))
+				if ignoredBy(gi, relPath, entry.IsDir()) {
+					continue
+				}
 			}
 			if entry.IsDir() {
 				dirs = append(dirs, entry)

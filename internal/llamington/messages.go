@@ -89,3 +89,13 @@ type CopyFlashMsg struct {
 
 // CopyFlashClearMsg clears a transient copy confirmation.
 type CopyFlashClearMsg struct{}
+
+// ShellCommandDoneMsg is emitted when a `!command` (shell mode) the user typed
+// in the prompt finishes. Output is the combined stdout+stderr; Err is the
+// exit error (nil on success). The TUI renders this locally and then sends a
+// framing user message to the model so it can react to what already ran.
+type ShellCommandDoneMsg struct {
+	Command string
+	Output  string
+	Err     error
+}

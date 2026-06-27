@@ -2,6 +2,11 @@
 /ollama-acp
 /ollama-acp-tools
 /llamington
+/cmd/ollama-acp/ollama-acp
+/main.go
+
+# Runtime state (memory DB, sessions, etc.)
+/.llamington/
 
 # IDE
 .idea/

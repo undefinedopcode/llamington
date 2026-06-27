@@ -28,6 +28,7 @@ import (
 	"github.com/charmbracelet/glamour"
 	gstyles "github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/reflow/wordwrap"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
@@ -369,7 +370,7 @@ func (m Model) initializeConnection() tea.Cmd {
 				ChunkSize:      m.config.RAG.ChunkSize,
 			}
 		}
-		sessionID, err := m.client.NewSession(ctx, m.cwd, m.config.MCPServers, m.config.HiddenTools, m.config.MaxTurns, ragCfg, m.config.AllowedBashPrefixes)
+		sessionID, err := m.client.NewSession(ctx, m.cwd, m.config.MCPServers, m.config.HiddenTools, m.config.MaxTurns, ragCfg, m.config.AllowedBashPrefixes, m.config.AutoMode.ToSessionConfig())
 		if err != nil {
 			return ErrorMsg{Err: err}
 		}
@@ -761,6 +762,49 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.viewport.SetContent(m.renderChat())
 		m.viewport.GotoBottom()
 
+	case ShellCommandDoneMsg:
+		// Render the captured output locally so the user sees what ran.
+		out := msg.Output
+		if out == "" && msg.Err == nil {
+			out = "(no output)"
+		}
+		display := "$ " + msg.Command + "\n" + strings.TrimRight(out, "\n")
+		if msg.Err != nil {
+			display += "\n(exit " + msg.Err.Error() + ")"
+		}
+		m.messages = append(m.messages, ChatMessage{
+			Role:      "command",
+			Content:   display,
+			Timestamp: time.Now(),
+		})
+		m.viewport.SetContent(m.renderChat())
+		m.viewport.GotoBottom()
+
+		// Send the model a framed record: the command already ran; here is
+		// its output. This lets the agent react to real state without us
+		// pretending the model issued the call itself.
+		framed := "I ran the following shell command directly (it has ALREADY executed; do not re-run it unless I ask):\n\n$ " + msg.Command +
+			"\n\nOutput:\n" + msg.Output
+		if msg.Err != nil {
+			framed += "\n(non-zero exit: " + msg.Err.Error() + ")"
+		}
+		m.pendingPrompt = true
+		m.streamStaticValid = false
+		m.messages = append(m.messages, ChatMessage{
+			Role:      "user",
+			Content:   "! " + msg.Command,
+			Timestamp: time.Now(),
+		})
+		m.viewport.SetContent(m.renderChat())
+		m.viewport.GotoBottom()
+		return m, func() tea.Msg {
+			stopReason, err := m.client.Prompt(context.Background(), m.sessionID, framed)
+			if err != nil {
+				return ErrorMsg{Err: err}
+			}
+			return PromptDoneMsg{StopReason: stopReason}
+		}
+
 	case PromptLoadedMsg:
 		if msg.Err != nil {
 			m.messages = append(m.messages, ChatMessage{
@@ -891,6 +935,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			acp.SlashCommand{Name: "exit", Description: "Quit llamington"},
 			acp.SlashCommand{Name: "prompt", Description: "Edit system prompt"},
 			acp.SlashCommand{Name: "resume", Description: "Resume a previous session"},
+			acp.SlashCommand{Name: "tasks", Description: "Show background tasks"},
+			acp.SlashCommand{Name: "permissions", Description: "List or clear saved permission rules", Args: "[clear]"},
 		)
 		for _, cc := range m.customCommands {
 			m.commands = append(m.commands, acp.SlashCommand{
@@ -988,6 +1034,13 @@ func (m Model) sendPrompt() (tea.Model, tea.Cmd) {
 	m.history.Add(text)
 	m.textarea.Reset()
 
+	// Shell mode: a leading "!" runs the rest of the line in the shell. The
+	// command executes locally (not via the agent) and its captured output is
+	// fed to the model afterward as a record of something that already ran.
+	if strings.HasPrefix(text, "!") {
+		return m.runShellCommand(strings.TrimSpace(text[1:]))
+	}
+
 	// Handle client-side commands
 	if handled, newModel, cmd := m.handleClientCommand(text); handled {
 		return newModel, cmd
@@ -1015,6 +1068,42 @@ func (m Model) sendPrompt() (tea.Model, tea.Cmd) {
 			return ErrorMsg{Err: err}
 		}
 		return PromptDoneMsg{StopReason: stopReason}
+	}
+}
+
+// runShellCommand launches a shell command typed via the "!command" prompt
+// prefix. It executes `bash -c <command>` in the session's working directory,
+// capturing combined stdout+stderr so nothing is lost. The command runs in a
+// background tea.Cmd (a goroutine) so the TUI never blocks; on completion it
+// emits ShellCommandDoneMsg, which Update turns into a local output line and a
+// framing user message for the model.
+//
+// An empty command (just "!") is a no-op.
+func (m Model) runShellCommand(command string) (tea.Model, tea.Cmd) {
+	if command == "" {
+		return m, nil
+	}
+	// Echo what we're about to run so the user sees the local action.
+	m.messages = append(m.messages, ChatMessage{
+		Role:      "command",
+		Content:   "$ " + command,
+		Timestamp: time.Now(),
+	})
+	m.viewport.SetContent(m.renderChat())
+	m.viewport.GotoBottom()
+
+	cwd := m.cwd
+	return m, func() tea.Msg {
+		cmd := exec.Command("bash", "-c", command)
+		if cwd != "" {
+			cmd.Dir = cwd
+		}
+		out, err := cmd.CombinedOutput()
+		return ShellCommandDoneMsg{
+			Command: command,
+			Output:  string(out),
+			Err:     err,
+		}
 	}
 }
 
@@ -1061,6 +1150,8 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 			}
 			helpText.WriteString(line + "\n")
 		}
+		// Shell mode isn't a slash command; document it separately.
+		helpText.WriteString("  !<command>      - Run a shell command locally; output is captured and sent to the model as context\n")
 		m.messages = append(m.messages, ChatMessage{
 			Role:      "command",
 			Content:   strings.TrimSuffix(helpText.String(), "\n"),
@@ -2341,7 +2432,7 @@ func (m *Model) switchModel(modelIndex int) tea.Cmd {
 			}
 		}
 		// Create new session
-		sessionID, err := client.NewSession(ctx, m.cwd, m.config.MCPServers, m.config.HiddenTools, m.config.MaxTurns, switchRagCfg, m.config.AllowedBashPrefixes)
+		sessionID, err := client.NewSession(ctx, m.cwd, m.config.MCPServers, m.config.HiddenTools, m.config.MaxTurns, switchRagCfg, m.config.AllowedBashPrefixes, m.config.AutoMode.ToSessionConfig())
 		if err != nil {
 			client.Close()
 			return ModelSwitchErrorMsg{Err: fmt.Errorf("failed to create session: %w", err)}
@@ -2539,11 +2630,25 @@ func (m Model) View() string {
 	return b.String()
 }
 
-// overlayDialog centers a dialog on top of the output.
+// overlayDialog centers a dialog on top of the output, preserving the chat
+// content on both sides of the dialog rather than blanking the full width of
+// every row the dialog occupies.
+//
+// Each overlaid row is rebuilt as: originalLeft (startX cells) + dialogLine +
+// originalRight (everything past startX+dialogWidth). The slicing is
+// ANSI-aware via x/ansi so styled chat text keeps its escape codes intact.
 func (m Model) overlayDialog(output, dialog string) string {
 	lines := strings.Split(dialog, "\n")
+	// The dialog box width is the widest line — using lines[0] alone breaks
+	// when the first line (e.g. a title) is narrower than the body.
+	dialogWidth := 0
+	for _, l := range lines {
+		if w := lipgloss.Width(l); w > dialogWidth {
+			dialogWidth = w
+		}
+	}
 	startY := (m.height - len(lines)) / 2
-	startX := (m.width - lipgloss.Width(lines[0])) / 2
+	startX := (m.width - dialogWidth) / 2
 	if startX < 0 {
 		startX = 0
 	}
@@ -2552,11 +2657,25 @@ func (m Model) overlayDialog(output, dialog string) string {
 
 	for i, line := range lines {
 		y := startY + i
-		if y >= 0 && y < len(outputLines) {
-			// Overlay the dialog line
-			padding := strings.Repeat(" ", startX)
-			outputLines[y] = padding + line
+		if y < 0 || y >= len(outputLines) {
+			continue
 		}
+		orig := outputLines[y]
+		lineWidth := lipgloss.Width(line)
+
+		// Left portion of the original row: first startX cells. Truncate
+		// keeps the leading n cells and drops the rest (tail = "").
+		leftPart := ansi.Truncate(orig, startX, "")
+
+		// Right portion of the original row: everything past the dialog.
+		// TruncateLeft drops the leading n cells and returns the remainder,
+		// so passing (startX + dialogWidth) yields the tail of the row.
+		// We pad the dialog line to dialogWidth so the right portion aligns
+		// even when this particular line is narrower than the box.
+		paddedLine := line + strings.Repeat(" ", max(0, dialogWidth-lineWidth))
+		rightPart := ansi.TruncateLeft(orig, startX+dialogWidth, "")
+
+		outputLines[y] = leftPart + paddedLine + rightPart
 	}
 	return strings.Join(outputLines, "\n")
 }
@@ -3728,12 +3847,18 @@ func (m Model) renderStatus() string {
 	if m.pendingPrompt {
 		leftStr = m.spinner.View() + m.styles.StatusLabel.Render("thinking...")
 	} else {
-		stateText := "Connected"
-		if !m.connected {
-			stateText = "Disconnected"
+			stateText := "Connected"
+			if !m.connected {
+				stateText = "Disconnected"
+			}
+			// Shell mode: when the current input starts with "!", indicate
+			// that submitting will run it in the shell rather than prompt
+			// the model. The connection is unaffected; only the label changes.
+			if m.connected && strings.HasPrefix(m.textarea.Value(), "!") {
+				stateText = "Shell mode"
+			}
+			leftStr = accentStyle.Render("⬢") + " " + m.styles.StatusLabel.Render(stateText)
 		}
-		leftStr = accentStyle.Render("⬢") + " " + m.styles.StatusLabel.Render(stateText)
-	}
 	leftWidth := lipgloss.Width(leftStr)
 
 	// Right info parts (only when connected)

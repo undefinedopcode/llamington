@@ -18,6 +18,11 @@ var ErrMaxTurnsExceeded = errors.New("max turns exceeded")
 // RAGQueryFunc is a function that queries RAG for relevant context.
 type RAGQueryFunc func(ctx context.Context, prompt string, topK int) string
 
+// MemoryRecallFunc retrieves persisted memories relevant to a prompt. It
+// returns formatted memory text (empty if none), mirroring RAGQueryFunc so the
+// agent package stays free of a memory package dependency.
+type MemoryRecallFunc func(ctx context.Context, prompt string, topK int) string
+
 // Agent orchestrates the LLM conversation loop.
 type Agent struct {
 	provider       Provider
@@ -31,7 +36,10 @@ type Agent struct {
 	maxToolResult  int             // Max tokens for tool results (0 = no limit)
 	ragQuery       RAGQueryFunc    // Optional RAG query function
 	ragMaxK        int             // Max fragments for RAG queries
-	cacheStats     CacheStats      // Cache performance metrics (Anthropic only)
+	memoryRecall        MemoryRecallFunc // Optional auto memory recall function
+	memoryMaxK          int              // Max memories for auto recall
+	memoryRecallEnabled bool             // Whether auto recall is active (toggleable at runtime)
+	cacheStats          CacheStats       // Cache performance metrics (Anthropic only)
 }
 
 // CacheStats tracks prompt caching performance for Anthropic API.
@@ -88,6 +96,33 @@ func WithRAG(queryFunc RAGQueryFunc, maxK int) Option {
 	}
 }
 
+// WithMemory enables automatic memory recall. When set, the agent runs the
+// recall function before each chat call (for prompts meeting the length
+// threshold) and injects the result as a <memories> block alongside RAG context.
+// This is opt-in auto-recall; explicit recall still happens via the memory
+// tools registered separately.
+func WithMemory(recallFunc MemoryRecallFunc, maxK int) Option {
+	return func(a *Agent) {
+		a.memoryRecall = recallFunc
+		a.memoryMaxK = maxK
+		a.memoryRecallEnabled = true
+	}
+}
+
+// SetAutoRecallEnabled toggles auto memory recall on or off at runtime without
+// rebuilding the agent. When disabled, RunStreaming skips the per-turn recall
+// query; the memory.recall tool remains available for explicit lookups. Calling
+// this when memory was never configured (WithMemory not used) is a no-op.
+func (a *Agent) SetAutoRecallEnabled(enabled bool) {
+	a.memoryRecallEnabled = enabled
+}
+
+// AutoRecallEnabled reports whether auto memory recall is currently active.
+// Returns false when memory was never configured.
+func (a *Agent) AutoRecallEnabled() bool {
+	return a.memoryRecallEnabled
+}
+
 // New creates a new Agent.
 func New(provider Provider, opts ...Option) *Agent {
 	a := &Agent{
@@ -125,6 +160,14 @@ func (a *Agent) RunStreaming(ctx context.Context, prompt string, callbacks *Agen
 		ragContext = a.ragQuery(ctx, prompt, a.ragMaxK)
 	}
 
+	// Auto-recall memories if enabled (opt-in, toggleable at runtime via
+	// SetAutoRecallEnabled). Uses the same length gate as RAG to avoid
+	// wasting a vector query on greetings/acknowledgements.
+	var memoryContext string
+	if a.memoryRecall != nil && a.memoryRecallEnabled && len(prompt) >= 32 {
+		memoryContext = a.memoryRecall(ctx, prompt, a.memoryMaxK)
+	}
+
 	// Add user message
 	a.messages = append(a.messages, Message{Role: RoleUser, Content: prompt})
 
@@ -150,8 +193,17 @@ func (a *Agent) RunStreaming(ctx context.Context, prompt string, callbacks *Agen
 			}
 		}
 
-		// Inject RAG context as prefix to user message
-		if ragContext != "" && len(messagesToSend) > 0 {
+		// Inject RAG context and/or recalled memories as a prefix to the user
+		// message. Both blocks are kept distinct so the model can tell static
+		// knowledge apart from accumulated memories.
+		prefix := ""
+		if ragContext != "" {
+			prefix += "<context>\n" + ragContext + "\n</context>\n\n"
+		}
+		if memoryContext != "" {
+			prefix += "<memories>\n" + memoryContext + "\n</memories>\n\n"
+		}
+		if prefix != "" && len(messagesToSend) > 0 {
 			lastIdx := len(messagesToSend) - 1
 			if messagesToSend[lastIdx].Role == RoleUser {
 				// Create a copy to avoid modifying stored messages
@@ -159,7 +211,7 @@ func (a *Agent) RunStreaming(ctx context.Context, prompt string, callbacks *Agen
 				copy(enrichedMessages, messagesToSend)
 				enrichedMessages[lastIdx] = Message{
 					Role:    RoleUser,
-					Content: "<context>\n" + ragContext + "\n</context>\n\n" + enrichedMessages[lastIdx].Content,
+					Content: prefix + enrichedMessages[lastIdx].Content,
 				}
 				messagesToSend = enrichedMessages
 			}
@@ -247,20 +299,28 @@ func (a *Agent) RunStreaming(ctx context.Context, prompt string, callbacks *Agen
 
 			// Check approval first (sends "pending" status)
 			if callbacks != nil && callbacks.OnApproval != nil {
-				approved, err := callbacks.OnApproval(call)
+				approved, reason, err := callbacks.OnApproval(call)
 				if err != nil {
 					return finalContent, fmt.Errorf("approval: %w", err)
 				}
 				if !approved {
+					// Build denial message. An optional reason (e.g. from the
+					// auto-mode risk assessor) is included so the model and the
+					// user understand *why* the call was blocked, not just that
+					// it was.
+					denied := "[DENIED] User denied this tool call. STOP and ask the user how to proceed. Do NOT retry."
+					if reason != "" {
+						denied = fmt.Sprintf("[DENIED] %s STOP and ask the user how to proceed. Do NOT retry.", reason)
+					}
 					// Add denial result
 					a.messages = append(a.messages, Message{
 						Role:       RoleTool,
 						ToolCallID: call.ID,
 						Name:       call.Name,
-						Content:    "[DENIED] User denied this tool call. STOP and ask the user how to proceed. Do NOT retry.",
+						Content:    denied,
 					})
 					if callbacks.OnToolResult != nil {
-						callbacks.OnToolResult(call, "[DENIED] User denied this tool call. STOP and ask the user how to proceed. Do NOT retry.", true)
+						callbacks.OnToolResult(call, denied, true)
 					}
 					continue
 				}

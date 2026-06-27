@@ -15,6 +15,9 @@ func (p *Planner) Tools(sessionID string) []agent.Tool {
 		p.planTool(sessionID),
 		p.planUpdateTool(sessionID),
 		p.planStatusTool(sessionID),
+		p.planInsertStepTool(sessionID),
+		p.planRemoveStepTool(sessionID),
+		p.planMoveStepTool(sessionID),
 	}
 }
 
@@ -176,6 +179,108 @@ func (p *Planner) planStatusTool(sessionID string) agent.Tool {
 			if plan == nil {
 				return "No active plan.", nil
 			}
+			return p.FormatPlan(plan), nil
+		},
+	}
+}
+
+// planInsertStepTool adds a new step after a given step (or at the end).
+func (p *Planner) planInsertStepTool(sessionID string) agent.Tool {
+	params := json.RawMessage(`{
+  "type": "object",
+  "required": ["title"],
+  "properties": {
+    "title": {
+      "type": "string",
+      "description": "A short title for the new step."
+    },
+    "description": {
+      "type": "string",
+      "description": "Optional details about what this step involves."
+    },
+    "after_step_id": {
+      "type": "string",
+      "description": "Insert the new step AFTER this step id (e.g. step-2). Omit or empty to append at the end."
+    }
+  }
+}`)
+
+	return agent.Tool{
+		Name:        "plan_insert_step",
+		Description: "Insert a new step into the current plan. By default appends at the end; pass after_step_id to insert after a specific step. Step ids are renumbered sequentially after the insert, so use the returned ids for subsequent updates.",
+		Parameters:  params,
+		Handler: func(ctx context.Context, args map[string]any) (string, error) {
+			title, _ := args["title"].(string)
+			desc, _ := args["description"].(string)
+			afterID, _ := args["after_step_id"].(string)
+			newID, err := p.InsertStep(sessionID, afterID, title, desc)
+			if err != nil {
+				return fmt.Sprintf("Error: %s", err.Error()), nil
+			}
+			plan := p.GetPlan(sessionID)
+			result := p.FormatPlan(plan)
+			result += fmt.Sprintf("\nInserted as %s.", newID)
+			return result, nil
+		},
+	}
+}
+
+// planRemoveStepTool removes a step from the plan.
+func (p *Planner) planRemoveStepTool(sessionID string) agent.Tool {
+	params := json.RawMessage(`{
+  "type": "object",
+  "required": ["step_id"],
+  "properties": {
+    "step_id": {
+      "type": "string",
+      "description": "The id of the step to remove (e.g. step-3)."
+    }
+  }
+}`)
+
+	return agent.Tool{
+		Name:        "plan_remove_step",
+		Description: "Remove a step from the current plan. Remaining steps are renumbered sequentially. Use when a step turns out to be unnecessary rather than marking it skipped.",
+		Parameters:  params,
+		Handler: func(ctx context.Context, args map[string]any) (string, error) {
+			stepID, _ := args["step_id"].(string)
+			if err := p.RemoveStep(sessionID, stepID); err != nil {
+				return fmt.Sprintf("Error: %s", err.Error()), nil
+			}
+			plan := p.GetPlan(sessionID)
+			return p.FormatPlan(plan), nil
+		},
+	}
+}
+
+// planMoveStepTool reorders a step to appear after another step (or at front).
+func (p *Planner) planMoveStepTool(sessionID string) agent.Tool {
+	params := json.RawMessage(`{
+  "type": "object",
+  "required": ["step_id"],
+  "properties": {
+    "step_id": {
+      "type": "string",
+      "description": "The id of the step to move (e.g. step-4)."
+    },
+    "after_step_id": {
+      "type": "string",
+      "description": "Move the step so it appears AFTER this step id (e.g. step-1). Omit or empty to move it to the front of the plan."
+    }
+  }
+}`)
+
+	return agent.Tool{
+		Name:        "plan_move_step",
+		Description: "Reorder a step in the current plan. Moves it to appear after after_step_id, or to the front when after_step_id is omitted/empty. Steps are renumbered after the move.",
+		Parameters:  params,
+		Handler: func(ctx context.Context, args map[string]any) (string, error) {
+			stepID, _ := args["step_id"].(string)
+			afterID, _ := args["after_step_id"].(string)
+			if err := p.MoveStep(sessionID, stepID, afterID); err != nil {
+				return fmt.Sprintf("Error: %s", err.Error()), nil
+			}
+			plan := p.GetPlan(sessionID)
 			return p.FormatPlan(plan), nil
 		},
 	}

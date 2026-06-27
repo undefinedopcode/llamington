@@ -235,8 +235,8 @@ func TestFormatPlanNil(t *testing.T) {
 func TestToolsCount(t *testing.T) {
 	p := NewPlanner()
 	tools := p.Tools("session-1")
-	if len(tools) != 3 {
-		t.Fatalf("got %d tools, want 3", len(tools))
+	if len(tools) != 6 {
+		t.Fatalf("got %d tools, want 6", len(tools))
 	}
 }
 
@@ -249,7 +249,7 @@ func TestToolsNames(t *testing.T) {
 		names[tool.Name] = true
 	}
 
-	expected := []string{"plan", "plan_update", "plan_status"}
+	expected := []string{"plan", "plan_update", "plan_status", "plan_insert_step", "plan_remove_step", "plan_move_step"}
 	for _, name := range expected {
 		if !names[name] {
 			t.Errorf("missing tool %q", name)

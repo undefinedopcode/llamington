@@ -339,7 +339,7 @@ func (a *Agent) RunStreaming(ctx context.Context, prompt string, callbacks *Agen
 					Content:    errMsg,
 				})
 				if callbacks != nil && callbacks.OnToolResult != nil {
-					callbacks.OnToolResult(call, errMsg, true)
+					callbacks.OnToolResult(call, errMsg, "", true)
 				}
 				continue
 			}
@@ -367,7 +367,7 @@ func (a *Agent) RunStreaming(ctx context.Context, prompt string, callbacks *Agen
 						Content:    denied,
 					})
 					if callbacks.OnToolResult != nil {
-						callbacks.OnToolResult(call, denied, true)
+						callbacks.OnToolResult(call, denied, "", true)
 					}
 					continue
 				}
@@ -381,7 +381,7 @@ func (a *Agent) RunStreaming(ctx context.Context, prompt string, callbacks *Agen
 			slog.Debug("agent executing tool", "name", call.Name, "id", call.ID)
 
 			// Execute the tool
-			result, isError := a.executeTool(ctx, call)
+			result, display, isError := a.executeTool(ctx, call)
 
 			slog.Debug("agent tool result", "name", call.Name, "is_error", isError, "result_len", len(result))
 
@@ -392,7 +392,10 @@ func (a *Agent) RunStreaming(ctx context.Context, prompt string, callbacks *Agen
 			}
 
 			if callbacks != nil && callbacks.OnToolResult != nil {
-				callbacks.OnToolResult(call, result, isError) // Send full result to callback
+				// Send the full model-facing result plus any display-only
+				// payload to the callback; only the model-facing result is
+				// appended to a.messages below.
+				callbacks.OnToolResult(call, result, display, isError)
 			}
 
 			// Add tool result message (possibly compressed)
@@ -424,8 +427,11 @@ func (a *Agent) RunStreaming(ctx context.Context, prompt string, callbacks *Agen
 	return finalContent, nil
 }
 
-// executeTool runs a tool and returns the result.
-func (a *Agent) executeTool(ctx context.Context, call ToolCall) (result string, isError bool) {
+// executeTool runs a tool and returns the model-facing result, an optional
+// display-only payload (empty for tools that produce none), and whether the
+// call errored. The display payload is delivered to the TUI but is never
+// appended to the model's message history (see the displaySink side channel).
+func (a *Agent) executeTool(ctx context.Context, call ToolCall) (result string, display string, isError bool) {
 	// Find the tool
 	var tool *Tool
 	for i := range a.tools {
@@ -436,20 +442,25 @@ func (a *Agent) executeTool(ctx context.Context, call ToolCall) (result string, 
 	}
 
 	if tool == nil {
-		return fmt.Sprintf("Tool not found: %s", call.Name), true
+		return fmt.Sprintf("Tool not found: %s", call.Name), "", true
 	}
 
 	if tool.Handler == nil {
-		return fmt.Sprintf("Tool has no handler: %s", call.Name), true
+		return fmt.Sprintf("Tool has no handler: %s", call.Name), "", true
 	}
 
 	// Parse arguments
 	var args map[string]any
 	if len(call.Args) > 0 {
 		if err := json.Unmarshal(call.Args, &args); err != nil {
-			return fmt.Sprintf("Invalid arguments: %v", err), true
+			return fmt.Sprintf("Invalid arguments: %v", err), "", true
 		}
 	}
+
+	// Install a per-call display side channel so in-process tool handlers can
+	// report display-only output for this call without it entering model
+	// context.
+	ctx, sink := withDisplaySink(ctx)
 
 	// Apply a per-call timeout unless the tool manages its own (bash/terminal).
 	// This keeps one hung MCP tool from stalling the whole loop until the
@@ -468,19 +479,19 @@ func (a *Agent) executeTool(ctx context.Context, call ToolCall) (result string, 
 		// parent surfaces as context.Canceled on callCtx, whereas our own
 		// deadline surfaces as context.DeadlineExceeded.
 		if callCtx != ctx && callCtx.Err() == context.DeadlineExceeded {
-			return toolTimeoutMessage(call.Name, a.toolCallTimeout), true
+			return toolTimeoutMessage(call.Name, a.toolCallTimeout), "", true
 		}
 		// A tool may hand back a fully-formed, model-facing error message that
 		// should be surfaced verbatim (e.g. an MCP IsError result) rather than
 		// re-wrapped with the generic "Error: " prefix.
 		var tre *ToolResultError
 		if errors.As(err, &tre) {
-			return tre.Text, true
+			return tre.Text, sink.payload, true
 		}
-		return fmt.Sprintf("Error: %v", err), true
+		return fmt.Sprintf("Error: %v", err), sink.payload, true
 	}
 
-	return res, false
+	return res, sink.payload, false
 }
 
 // toolTimeoutMessage builds a clear, actionable message the model can respond to

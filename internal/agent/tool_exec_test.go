@@ -37,7 +37,7 @@ func TestExecuteToolResultErrorUnwrapped(t *testing.T) {
 	}
 	a := agentWithTool(t, tool)
 
-	result, isError := a.executeTool(context.Background(), ToolCall{Name: "reader"})
+	result, _, isError := a.executeTool(context.Background(), ToolCall{Name: "reader"})
 	if !isError {
 		t.Fatalf("expected isError=true")
 	}
@@ -59,7 +59,7 @@ func TestExecuteToolGenericErrorWrapped(t *testing.T) {
 	}
 	a := agentWithTool(t, tool)
 
-	result, isError := a.executeTool(context.Background(), ToolCall{Name: "boomer"})
+	result, _, isError := a.executeTool(context.Background(), ToolCall{Name: "boomer"})
 	if !isError {
 		t.Fatalf("expected isError=true")
 	}
@@ -89,7 +89,7 @@ func TestExecuteToolTimeout(t *testing.T) {
 	a := agentWithTool(t, tool, WithToolCallTimeout(50*time.Millisecond))
 
 	start := time.Now()
-	result, isError := a.executeTool(context.Background(), ToolCall{Name: "hang"})
+	result, _, isError := a.executeTool(context.Background(), ToolCall{Name: "hang"})
 	elapsed := time.Since(start)
 
 	if !isError {
@@ -119,7 +119,7 @@ func TestExecuteToolExemptNoDeadline(t *testing.T) {
 	}
 	a := agentWithTool(t, tool, WithToolCallTimeout(50*time.Millisecond))
 
-	result, isError := a.executeTool(context.Background(), ToolCall{Name: "bash"})
+	result, _, isError := a.executeTool(context.Background(), ToolCall{Name: "bash"})
 	if isError {
 		t.Fatalf("unexpected error result: %q", result)
 	}
@@ -143,7 +143,7 @@ func TestExecuteToolNonExemptHasDeadline(t *testing.T) {
 	}
 	a := agentWithTool(t, tool, WithToolCallTimeout(time.Minute))
 
-	if _, isError := a.executeTool(context.Background(), ToolCall{Name: "fetch"}); isError {
+	if _, _, isError := a.executeTool(context.Background(), ToolCall{Name: "fetch"}); isError {
 		t.Fatalf("unexpected error result")
 	}
 	if !sawDeadline {
@@ -163,7 +163,7 @@ func TestExecuteToolTimeoutDisabled(t *testing.T) {
 	}
 	a := agentWithTool(t, tool, WithToolCallTimeout(0))
 
-	if _, isError := a.executeTool(context.Background(), ToolCall{Name: "fetch"}); isError {
+	if _, _, isError := a.executeTool(context.Background(), ToolCall{Name: "fetch"}); isError {
 		t.Fatalf("unexpected error result")
 	}
 	if sawDeadline {
@@ -200,7 +200,7 @@ func TestExecuteToolArgsFlowThrough(t *testing.T) {
 	a := agentWithTool(t, tool, WithToolCallTimeout(time.Minute))
 
 	call := ToolCall{Name: "echo", Args: mustArgs(t, map[string]any{"msg": "hi"})}
-	if result, isError := a.executeTool(context.Background(), call); isError || result != "hi" {
+	if result, _, isError := a.executeTool(context.Background(), call); isError || result != "hi" {
 		t.Fatalf("expected 'hi', got %q (isError=%v)", result, isError)
 	}
 	if got != "hi" {

@@ -151,6 +151,14 @@ func (m *MCPManager) convertTool(server *MCPServer, mcpTool mcp.Tool) Tool {
 }
 
 // callTool executes a tool on an MCP server.
+//
+// TextContent items annotated with a user-only audience (Audience contains
+// "user" and not "assistant") are display-only: they are routed to the TUI via
+// the display side channel (setToolDisplayOutput) and excluded from the joined
+// model-facing text. This lets a tool hand the TUI a richer payload (e.g.
+// replace_lines' removed lines for the red diff side) without spending model
+// context on it. All other items are joined as the model-facing result exactly
+// as before.
 func (m *MCPManager) callTool(ctx context.Context, server *MCPServer, toolName string, args map[string]any) (string, error) {
 	req := mcp.CallToolRequest{}
 	req.Params.Name = toolName
@@ -161,12 +169,11 @@ func (m *MCPManager) callTool(ctx context.Context, server *MCPServer, toolName s
 		return "", fmt.Errorf("call tool: %w", err)
 	}
 
-	// Extract text content from result
-	var texts []string
-	for _, content := range result.Content {
-		if textContent, ok := content.(mcp.TextContent); ok {
-			texts = append(texts, textContent.Text)
-		}
+	// Split content into model-facing text and display-only payload.
+	modelText, display := splitMCPContent(result)
+
+	if display != "" {
+		setToolDisplayOutput(ctx, display)
 	}
 
 	if result.IsError {
@@ -174,10 +181,49 @@ func (m *MCPManager) callTool(ctx context.Context, server *MCPServer, toolName s
 		// Returning it wrapped in ToolResultError makes the agent loop emit the
 		// text verbatim instead of re-wrapping it as "Error: tool error: ...",
 		// which previously triple-prefixed MCP errors (TOOL-8).
-		return "", &ToolResultError{Text: strings.Join(texts, "\n")}
+		return "", &ToolResultError{Text: modelText}
 	}
 
-	return strings.Join(texts, "\n"), nil
+	return modelText, nil
+}
+
+// splitMCPContent partitions a tool result's TextContent items into the
+// model-facing text (joined by newlines, as before) and the display-only
+// payload. Items annotated with a user-only audience (see isDisplayOnly) go to
+// the display side; everything else is model-facing. Non-text content is
+// ignored.
+func splitMCPContent(result *mcp.CallToolResult) (modelText, display string) {
+	var texts []string
+	var displays []string
+	for _, content := range result.Content {
+		textContent, ok := content.(mcp.TextContent)
+		if !ok {
+			continue
+		}
+		if isDisplayOnly(textContent) {
+			displays = append(displays, textContent.Text)
+		} else {
+			texts = append(texts, textContent.Text)
+		}
+	}
+	return strings.Join(texts, "\n"), strings.Join(displays, "\n")
+}
+
+// isDisplayOnly reports whether an MCP content item is intended for the user
+// (TUI) only and must be kept out of the model's context. A content item is
+// display-only when it carries an audience annotation that includes "user" but
+// not "assistant". Items with no annotation, or whose audience includes
+// "assistant", remain model-facing.
+func isDisplayOnly(tc mcp.TextContent) bool {
+	if tc.Annotations == nil || len(tc.Annotations.Audience) == 0 {
+		return false
+	}
+	for _, role := range tc.Annotations.Audience {
+		if role == mcp.RoleAssistant {
+			return false
+		}
+	}
+	return true
 }
 
 // mcpEnvAllowlist is the set of parent environment variables passed through to

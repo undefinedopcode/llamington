@@ -135,6 +135,43 @@ func (s *server) handleSessionNew(ctx context.Context, params json.RawMessage) (
 	return resp, nil
 }
 
+// displayOnlyOutputKeys are the top-level keys a tool's RawOutput may carry that
+// are meant for the TUI only and must never be replayed into the model's context
+// on session restore. They are injected by the agent display side channel (see
+// internal/core/handlers.go OnToolResult and internal/agent/display.go); the
+// canonical example is replace_lines' "old_content" (the red-diff side).
+var displayOnlyOutputKeys = []string{"old_content"}
+
+// modelToolOutput returns the model-facing form of a persisted tool RawOutput,
+// stripping display-only keys so restored history matches what the model saw
+// live (where display payloads never entered its context). Non-object outputs
+// (e.g. bash's structured {"exitCode",...} or plain text) and outputs without
+// any display-only key are returned unchanged.
+func modelToolOutput(rawOutput string) string {
+	if rawOutput == "" {
+		return rawOutput
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(rawOutput), &obj); err != nil {
+		return rawOutput // not a JSON object — leave as-is
+	}
+	stripped := false
+	for _, k := range displayOnlyOutputKeys {
+		if _, ok := obj[k]; ok {
+			delete(obj, k)
+			stripped = true
+		}
+	}
+	if !stripped {
+		return rawOutput
+	}
+	cleaned, err := json.Marshal(obj)
+	if err != nil {
+		return rawOutput
+	}
+	return string(cleaned)
+}
+
 // handleSessionLoadContext handles the session/load_context method.
 // This loads conversation history into the agent's context.
 func (s *server) handleSessionLoadContext(ctx context.Context, params json.RawMessage) (any, error) {
@@ -190,7 +227,7 @@ func (s *server) handleSessionLoadContext(ctx context.Context, params json.RawMe
 					Role:       agent.RoleTool,
 					ToolCallID: callID,
 					Name:       tmsg.ToolName,
-					Content:    tmsg.ToolOutput,
+					Content:    modelToolOutput(tmsg.ToolOutput),
 				})
 			}
 			agentMessages = append(agentMessages, agent.Message{
@@ -215,7 +252,7 @@ func (s *server) handleSessionLoadContext(ctx context.Context, params json.RawMe
 				Role:       agent.RoleTool,
 				ToolCallID: callID,
 				Name:       msg.ToolName,
-				Content:    msg.ToolOutput,
+				Content:    modelToolOutput(msg.ToolOutput),
 			})
 		}
 	}
@@ -347,7 +384,7 @@ func (s *server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 				RawInput:   json.RawMessage(args),
 			})
 		},
-		OnToolResult: func(name, args, result string, isError bool) {
+		OnToolResult: func(name, args, result, display string, isError bool) {
 			status := acp.ToolStatusCompleted
 			if isError {
 				status = acp.ToolStatusFailed
@@ -415,8 +452,23 @@ func (s *server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 			}
 
 			if rawOutput == nil {
-				// Wrap result in MCP-like format so extractMCPText can find it
-				wrapped := map[string]string{"text": text}
+				// Wrap result in MCP-like format so extractMCPText can find it.
+				// A display-only payload (e.g. replace_lines' removed lines, sent
+				// via the agent display side channel) is a JSON object whose keys
+				// — such as "old_content" — are merged in at the top level next to
+				// "text". The TUI reads those keys for rendering (see
+				// internal/llamington/render_tool.go); the model never sees them
+				// because the display payload is kept out of the agent's message
+				// history. On session restore the sibling keys are stripped before
+				// replay so they never re-enter model context (see
+				// handleSessionLoadContext / modelToolOutput).
+				wrapped := map[string]json.RawMessage{}
+				if display != "" {
+					if err := json.Unmarshal([]byte(display), &wrapped); err != nil {
+						wrapped = map[string]json.RawMessage{}
+					}
+				}
+				wrapped["text"], _ = json.Marshal(text)
 				rawOutput, _ = json.Marshal(wrapped)
 			}
 

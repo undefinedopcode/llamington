@@ -93,7 +93,7 @@ func TestAgentWithToolCall(t *testing.T) {
 		OnToolCall: func(call ToolCall) {
 			toolCalled = true
 		},
-		OnToolResult: func(call ToolCall, result string, isError bool) {
+		OnToolResult: func(call ToolCall, result, display string, isError bool) {
 			toolResult = result
 		},
 	}

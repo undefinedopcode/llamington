@@ -586,8 +586,11 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 		// Show diff-like output with syntax highlighting (similar to edit)
 		filePath := extractJSONField(tc.RawInput, "file_path")
 		newStr := extractJSONField(tc.RawInput, "new_content")
-		// Old content comes from the tool output JSON
-		oldStr := extractJSONField(extractMCPText(tc.RawOutput), "old_content")
+		// Old content is a display-only field the tool routes through the agent
+		// side channel; core/handlers.go merges it into RawOutput as a top-level
+		// "old_content" key (a sibling of "text"), so read it directly rather
+		// than from the unwrapped text.
+		oldStr := extractJSONField(tc.RawOutput, "old_content")
 		// Get start line from input args
 		rlStartLine := 0
 		if s := extractJSONNumber(tc.RawInput, "start_line"); s != "" {

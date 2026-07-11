@@ -20,7 +20,6 @@ import (
 	"github.com/bmatcuk/doublestar/v4"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
-	gitignore "github.com/sabhiram/go-gitignore"
 
 	"github.com/undefinedopcode/ollama-acp/internal/symbolextractor"
 	"github.com/undefinedopcode/ollama-acp/pkg/web"
@@ -164,9 +163,13 @@ func handleGlob(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		respectGitignore = rg
 	}
 
-	var gi *gitignore.GitIgnore
+	// stack holds the .gitignore files active at the current point in the walk,
+	// pushed on directory entry and popped on leave, so a .gitignore inside a
+	// subdirectory (e.g. frontend/.gitignore) is honored with its patterns
+	// scoped to that subdirectory, exactly as git does.
+	var stack *ignoreStack
 	if respectGitignore {
-		gi = loadGitignore(absBase)
+		stack = newIgnoreStack()
 	}
 
 	// Validate the pattern up front so a bad pattern is a clean error rather than
@@ -178,8 +181,10 @@ func handleGlob(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 	// Walk the tree and match each file against the pattern, pruning ignored
 	// directories DURING traversal instead of globbing the whole tree and
 	// filtering afterward. .git is always skipped, and with respect_gitignore any
-	// directory matched by the root .gitignore (e.g. node_modules) is skipped with
-	// SkipDir, so large ignored trees are never descended into.
+	// directory matched by an active .gitignore (root or nested) is skipped with
+	// SkipDir, so large ignored trees are never descended into. Directories
+	// pruned here are never entered, so a nested negation cannot re-include a
+	// path beneath a higher-level exclusion (git has the same limitation).
 	var files []fileWithTime
 	walkErr := filepath.WalkDir(absBase, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
@@ -188,15 +193,27 @@ func handleGlob(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 
 		relPath, _ := filepath.Rel(absBase, path)
 
+		if stack != nil {
+			stack.popNonAncestors(path)
+		}
+
 		if d.IsDir() {
 			if path == absBase {
+				if stack != nil {
+					stack.push(path)
+				}
 				return nil
 			}
 			if d.Name() == ".git" {
 				return filepath.SkipDir
 			}
-			if gi != nil && ignoredBy(gi, relPath, true) {
+			if stack != nil && stack.ignored(path, true) {
 				return filepath.SkipDir
+			}
+			// Push this directory's own .gitignore (if any) for its descendants.
+			// It is scoped to descendants, so it does not affect the dir itself.
+			if stack != nil {
+				stack.push(path)
 			}
 			return nil
 		}
@@ -212,7 +229,7 @@ func handleGlob(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		if !showHidden && isHidden(d.Name()) {
 			return nil
 		}
-		if gi != nil && ignoredBy(gi, relPath, false) {
+		if stack != nil && stack.ignored(path, false) {
 			return nil
 		}
 
@@ -388,8 +405,11 @@ func handleGrep(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		return errorResult(fmt.Sprintf("failed to resolve path: %v", err)), nil
 	}
 
-	// Load .gitignore if it exists
-	gi := loadGitignore(absBase)
+	// stack holds the .gitignore files active at the current point in the walk,
+	// pushed on directory entry and popped on leave, so nested .gitignore files
+	// (e.g. frontend/.gitignore) are honored with their patterns scoped to their
+	// own subdirectory, exactly as git does.
+	stack := newIgnoreStack()
 
 	// Walk directory and search files
 	var results []grepResult
@@ -399,24 +419,31 @@ func handleGrep(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 			return nil // Skip files we can't access
 		}
 
-		// Get relative path for gitignore matching
+		// Get relative path for the glob filter below.
 		relPath, _ := filepath.Rel(absBase, path)
+
+		stack.popNonAncestors(path)
 
 		// Prune ignored directories DURING traversal so large ignored trees
 		// (e.g. node_modules) are never descended into. .git is always skipped;
-		// directories matched by the root .gitignore are skipped with SkipDir.
+		// directories matched by any active .gitignore (root or nested) are
+		// skipped with SkipDir. Pruned directories are never entered, so a nested
+		// negation cannot re-include a path beneath a higher-level exclusion (git
+		// has the same limitation).
 		if d.IsDir() {
 			if d.Name() == ".git" {
 				return filepath.SkipDir
 			}
-			if gi != nil && path != absBase && ignoredBy(gi, relPath, true) {
+			if path != absBase && stack.ignored(path, true) {
 				return filepath.SkipDir
 			}
+			// Push this directory's own .gitignore (if any) for its descendants.
+			stack.push(path)
 			return nil
 		}
 
 		// Check gitignore for files
-		if gi != nil && ignoredBy(gi, relPath, false) {
+		if stack.ignored(path, false) {
 			return nil
 		}
 
@@ -735,43 +762,196 @@ func splitLinesKeep(s string) []string {
 	return lines
 }
 
-// loadGitignore reads and compiles a .gitignore file from dir if present.
-// Returns nil when no .gitignore exists or it fails to compile (callers treat
-// nil as "no filtering"). Shared by glob, grep, and tree so they apply the
-// same ignore rules.
-func loadGitignore(dir string) *gitignore.GitIgnore {
-	gitignorePath := filepath.Join(dir, ".gitignore")
-	if _, err := os.Stat(gitignorePath); err != nil {
-		return nil
-	}
-	gi, err := gitignore.CompileIgnoreFile(gitignorePath)
-	if err != nil {
-		return nil
-	}
-	return gi
-}
-
 // isHidden reports whether name is a dotfile/dotdir (e.g. ".env", ".github").
 func isHidden(name string) bool {
 	return strings.HasPrefix(name, ".")
 }
 
-// ignoredBy reports whether relPath (relative to the gitignore root) is
-// ignored. For directories, a pattern like "ignored/" only matches the dir
-// itself (and its contents) but go-gitignore's MatchesPath may not flag the
-// bare "ignored" path, so we also test the trailing-slash form. For files the
-// plain form suffices.
-func ignoredBy(gi *gitignore.GitIgnore, relPath string, isDir bool) bool {
-	if gi == nil {
+// --- Nested .gitignore support -------------------------------------------
+//
+// git resolves ignore rules from a stack of .gitignore files, one per
+// directory level from the repository root down to the file being checked.
+// Patterns in a .gitignore are interpreted relative to that file's own
+// directory, and a deeper file's patterns override a shallower file's.
+// The helpers below implement that model dependency-free (built on the
+// already-present doublestar glob matcher, which is a glob library, not a
+// gitignore library):
+//
+//   - gitPattern      one compiled line from a .gitignore.
+//   - gitIgnoreFile   all patterns from a single .gitignore, tagged with the
+//                     absolute directory they are scoped to.
+//   - ignoreStack     the stack of gitIgnoreFile active for the directory the
+//                     walk is currently inside.
+//
+// The walk pushes a directory's .gitignore on entry and pops it on leave, so
+// the stack always reflects exactly the files git would consult.
+
+// gitPattern is one compiled .gitignore line.
+type gitPattern struct {
+	glob     string // pattern body, leading '/' and trailing '/' stripped
+	negate   bool   // leading '!' -> re-include
+	dirOnly  bool   // trailing '/' -> matches directories only
+	anchored bool   // had a '/' at start or middle -> matched from the .gitignore dir
+}
+
+// matches reports whether rel (slash-separated, relative to the pattern's
+// .gitignore directory) is matched by this pattern. An anchored pattern is
+// matched against the full relative path; an unanchored pattern matches the
+// path's basename at any depth (git semantics: a slash-free pattern applies at
+// every level below the .gitignore).
+func (p gitPattern) matches(rel string, isDir bool) bool {
+	if p.dirOnly && !isDir {
 		return false
 	}
-	if gi.MatchesPath(relPath) {
+	target := rel
+	if !p.anchored {
+		if i := strings.LastIndex(rel, "/"); i >= 0 {
+			target = rel[i+1:]
+		}
+	}
+	ok, err := doublestar.Match(p.glob, target)
+	return err == nil && ok
+}
+
+// compileGitPattern parses a single .gitignore line. It returns ok=false for
+// blank lines and comments.
+func compileGitPattern(line string) (gitPattern, bool) {
+	// Strip a trailing CR (Windows line endings) and unescaped trailing spaces.
+	line = strings.TrimRight(line, "\r")
+	line = strings.TrimRight(line, " ")
+	if line == "" {
+		return gitPattern{}, false
+	}
+	// A leading '\' escapes an otherwise-special first char ('#' or '!').
+	if strings.HasPrefix(line, "\\#") || strings.HasPrefix(line, "\\!") {
+		line = line[1:]
+		return gitPattern{glob: line, anchored: strings.Contains(line, "/")}, true
+	}
+	if strings.HasPrefix(line, "#") {
+		return gitPattern{}, false
+	}
+
+	var p gitPattern
+	if strings.HasPrefix(line, "!") {
+		p.negate = true
+		line = line[1:]
+	}
+	if strings.HasSuffix(line, "/") {
+		p.dirOnly = true
+		line = strings.TrimSuffix(line, "/")
+	}
+	// A separator at the start or middle anchors the pattern to the .gitignore
+	// directory; a slash-free pattern floats to any depth. Detect before
+	// stripping the leading slash so a leading '/' still counts as anchored.
+	p.anchored = strings.Contains(line, "/")
+	line = strings.TrimPrefix(line, "/")
+	if line == "" {
+		return gitPattern{}, false
+	}
+	p.glob = line
+	return p, true
+}
+
+// gitIgnoreFile holds the compiled patterns of one .gitignore, scoped to dir.
+type gitIgnoreFile struct {
+	dir      string
+	patterns []gitPattern
+}
+
+// evaluate applies the file's patterns to rel (relative to the file's dir) in
+// order. git's rule is "last matching pattern wins", so a later negation can
+// re-include a path an earlier pattern ignored. matched reports whether any
+// pattern applied; ignore is the resulting state when it did.
+func (f *gitIgnoreFile) evaluate(rel string, isDir bool) (ignore, matched bool) {
+	for _, p := range f.patterns {
+		if p.matches(rel, isDir) {
+			ignore = !p.negate
+			matched = true
+		}
+	}
+	return ignore, matched
+}
+
+// loadGitignoreFile reads and compiles the .gitignore in dir, if any. Returns
+// nil when no .gitignore exists or it has no usable patterns.
+func loadGitignoreFile(dir string) *gitIgnoreFile {
+	path := filepath.Join(dir, ".gitignore")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	f := &gitIgnoreFile{dir: dir}
+	for _, line := range strings.Split(string(data), "\n") {
+		if p, ok := compileGitPattern(line); ok {
+			f.patterns = append(f.patterns, p)
+		}
+	}
+	if len(f.patterns) == 0 {
+		return nil
+	}
+	return f
+}
+
+// ignoreStack is the set of .gitignore files active for the directory the walk
+// is currently inside, ordered shallow (repo root) to deep.
+type ignoreStack struct {
+	files []*gitIgnoreFile
+}
+
+func newIgnoreStack() *ignoreStack { return &ignoreStack{} }
+
+// push loads dir's .gitignore (if present) onto the stack and reports whether
+// one was pushed. Callers that pair push with popOne (e.g. the recursive tree
+// builder) use the return value to keep the stack balanced.
+func (s *ignoreStack) push(dir string) bool {
+	if f := loadGitignoreFile(dir); f != nil {
+		s.files = append(s.files, f)
 		return true
 	}
-	if isDir {
-		return gi.MatchesPath(relPath + "/")
-	}
 	return false
+}
+
+// popOne removes the most recently pushed .gitignore.
+func (s *ignoreStack) popOne() {
+	if n := len(s.files); n > 0 {
+		s.files = s.files[:n-1]
+	}
+}
+
+// popNonAncestors drops any .gitignore whose directory is no longer an ancestor
+// of path. WalkDir has no leave callback, so this is called on entry to each
+// path to shed matchers for sibling subtrees already fully traversed. Because
+// the stack is strictly nested (each entry's dir is a descendant of the one
+// below), popping from the top until an ancestor is found is sufficient.
+func (s *ignoreStack) popNonAncestors(path string) {
+	for len(s.files) > 0 {
+		dir := s.files[len(s.files)-1].dir
+		if path == dir || strings.HasPrefix(path, dir+string(filepath.Separator)) {
+			return
+		}
+		s.popOne()
+	}
+}
+
+// ignored reports whether path (absolute) is ignored by the active stack.
+// Files are evaluated shallow-to-deep so a deeper .gitignore overrides a
+// shallower one, matching git's precedence.
+func (s *ignoreStack) ignored(path string, isDir bool) bool {
+	ignored := false
+	for _, f := range s.files {
+		rel, err := filepath.Rel(f.dir, path)
+		if err != nil {
+			continue
+		}
+		rel = filepath.ToSlash(rel)
+		if rel == "." || strings.HasPrefix(rel, "../") {
+			continue
+		}
+		if state, matched := f.evaluate(rel, isDir); matched {
+			ignored = state
+		}
+	}
+	return ignored
 }
 
 const (
@@ -2788,11 +2968,13 @@ func handleTree(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		return errorResult(fmt.Sprintf("path is not a directory: %s", path)), nil
 	}
 
-	// Load .gitignore (absPath is the tree root, used as the base for
-	// computing relative paths that gitignore patterns match against).
-	var gi *gitignore.GitIgnore
+	// stack holds the .gitignore files active for the directory currently being
+	// listed. Each recursion pushes the directory's own .gitignore on entry and
+	// pops it on return, so nested .gitignore files are honored with patterns
+	// scoped to their own subdirectory, exactly as git does.
+	var stack *ignoreStack
 	if respectGitignore {
-		gi = loadGitignore(absPath)
+		stack = newIgnoreStack()
 	}
 
 	// Build the tree
@@ -2803,6 +2985,12 @@ func handleTree(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 	builder = func(currentPath string, prefix string, currentDepth int) error {
 		if currentDepth > depth {
 			return nil
+		}
+
+		// Push this directory's .gitignore (if any); its patterns are scoped to
+		// this directory's descendants, which is exactly the set listed here.
+		if stack != nil && stack.push(currentPath) {
+			defer stack.popOne()
 		}
 
 		entries, err := os.ReadDir(currentPath)
@@ -2824,10 +3012,13 @@ func handleTree(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 			if !showHidden && isHidden(name) {
 				continue
 			}
-			// Apply gitignore (relative to the tree root).
-			if gi != nil {
-				relPath, _ := filepath.Rel(absPath, filepath.Join(currentPath, name))
-				if ignoredBy(gi, relPath, entry.IsDir()) {
+			// Apply gitignore. Patterns are matched against the absolute path,
+			// scoped per .gitignore on the stack. Pruned directories are never
+			// recursed into, so a nested negation cannot re-include a path
+			// beneath a higher-level exclusion (git has the same limitation).
+			if stack != nil {
+				full := filepath.Join(currentPath, name)
+				if stack.ignored(full, entry.IsDir()) {
 					continue
 				}
 			}
@@ -3143,22 +3334,29 @@ func handleWebSearch(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToo
 // model-facing text is the plain prose success message (matching every other edit
 // tool), while the removed ("old") lines ride in a second JSON content item so the
 // TUI can still render the red side of the replace_lines diff (it reads
-// old_content out of the tool output — see internal/llamington/model.go).
+// old_content out of the tool output — see internal/llamington/render_tool.go).
 //
-// NOTE: with the current host plumbing this is the best achievable separation from
-// inside this binary. internal/agent/mcp.go flattens every TextContent into one
-// joined string, and cmd/ollama-acp derives the TUI's RawOutput from that same
-// string, so the sidecar item is still visible to the model. Splitting it out at
-// least keeps the primary result line clean prose (no JSON-wrapped "message") and
-// preserves the diff without breaking the old_content contract. Hiding old_content
-// from the model entirely would require a real structured side channel in the
-// agent/host layer, which is outside cmd/ollama-acp-tools.
+// The old_content item carries Audience:["user"] (MCP content annotations).
+// internal/agent/mcp.go honours that annotation: the item is routed to the TUI
+// display side channel only and kept OUT of the joined model-facing text, so
+// old_content never enters the model's context. Content items without a
+// user-only audience stay model-facing as before. This is the real structured
+// side channel that the earlier prose/sidecar split could only approximate from
+// inside this binary.
 func replaceLinesResult(message, oldContent string) *mcp.CallToolResult {
 	sidecar, _ := json.Marshal(map[string]string{"old_content": oldContent})
 	return &mcp.CallToolResult{
 		Content: []mcp.Content{
 			mcp.TextContent{Type: "text", Text: message},
-			mcp.TextContent{Type: "text", Text: string(sidecar)},
+			mcp.TextContent{
+				Annotated: mcp.Annotated{
+					Annotations: &mcp.Annotations{
+						Audience: []mcp.Role{mcp.RoleUser},
+					},
+				},
+				Type: "text",
+				Text: string(sidecar),
+			},
 		},
 	}
 }

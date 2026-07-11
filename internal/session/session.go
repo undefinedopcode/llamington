@@ -161,7 +161,7 @@ func (s *Session) Close() error {
 // PromptCallbacks defines callbacks for prompt processing.
 type PromptCallbacks struct {
 	OnToolCall     func(name, args string)
-	OnToolResult   func(name, args, result string, isError bool)
+	OnToolResult   func(name, args, result, display string, isError bool)
 	OnChunk        func(chunk string)
 	OnToolApproval func(toolName, toolArgs string) (approved bool, reason string, err error)
 	OnCompacted    func(summary string, tokensBefore, tokensAfter int)
@@ -202,8 +202,8 @@ func (s *Session) Prompt(ctx context.Context, text string, callbacks PromptCallb
 		}
 	}
 	if callbacks.OnToolResult != nil {
-		agentCallbacks.OnToolResult = func(call agent.ToolCall, result string, isError bool) {
-			callbacks.OnToolResult(call.Name, string(call.Args), result, isError)
+		agentCallbacks.OnToolResult = func(call agent.ToolCall, result, display string, isError bool) {
+			callbacks.OnToolResult(call.Name, string(call.Args), result, display, isError)
 		}
 	}
 	if callbacks.OnToolApproval != nil {

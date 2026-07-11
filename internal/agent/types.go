@@ -112,7 +112,7 @@ type Provider interface {
 // AgentCallbacks defines callbacks for agent events.
 type AgentCallbacks struct {
 	OnToolCall         func(call ToolCall)
-	OnToolResult       func(call ToolCall, result string, isError bool)
+	OnToolResult       func(call ToolCall, result, display string, isError bool)
 	OnChunk            func(chunk string)
 	OnApproval         func(call ToolCall) (approved bool, reason string, err error)
 	OnContextTruncated func(result TruncateResult)

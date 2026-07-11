@@ -742,7 +742,7 @@ func handleRead(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		return errorResult("invalid arguments"), nil
 	}
 
-	filePath, _ := args["file_path"].(string)
+	filePath := filePathArg(args)
 	if filePath == "" {
 		return paramError("file_path", args,
 			[]string{"file_path"},
@@ -1004,7 +1004,7 @@ func handleEdit(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 	editOptional := []string{"replace_all"}
 	editExample := `{"file_path": "main.go", "old_string": "old text", "new_string": "new text"}`
 
-	filePath, _ := args["file_path"].(string)
+	filePath := filePathArg(args)
 	if filePath == "" {
 		return paramError("file_path", args, editRequired, editOptional, editExample), nil
 	}
@@ -1014,7 +1014,13 @@ func handleEdit(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		return paramError("old_string", args, editRequired, editOptional, editExample), nil
 	}
 
-	newString, _ := args["new_string"].(string)
+	// new_string may be explicitly empty (a deletion), but the key must be
+	// present. A small model that forgets the param must not silently wipe the
+	// matched text — distinguish key-absent (paramError) from explicitly "".
+	newString, hasNewString := args["new_string"].(string)
+	if !hasNewString {
+		return paramError("new_string", args, editRequired, editOptional, editExample), nil
+	}
 	// new_string can be empty (for deletions), but must differ from old_string
 	if oldString == newString {
 		return errorResult("new_string must differ from old_string"), nil
@@ -1041,12 +1047,14 @@ func handleEdit(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 	count := strings.Count(contentStr, oldString)
 	usedFuzzy := false
 
-	// If exact match fails, try whitespace-normalized matching
+	// If exact match fails, try whitespace-normalized matching. Use the true
+	// count of matching windows so the multiple-occurrence guard below fires on
+	// ambiguous fuzzy matches instead of silently editing the first one.
 	if count == 0 {
-		match, found := findFuzzyWhitespaceMatch(contentStr, oldString)
-		if found {
+		match, fuzzyCount := findFuzzyWhitespaceMatch(contentStr, oldString)
+		if fuzzyCount > 0 {
 			oldString = match
-			count = 1
+			count = fuzzyCount
 			usedFuzzy = true
 		}
 	}
@@ -1141,20 +1149,31 @@ func normalizeWhitespace(s string) string {
 	return strings.Join(lines, "\n")
 }
 
-// findFuzzyWhitespaceMatch tries to find a match using whitespace-tolerant comparison.
-// Returns the actual string from content that matches, and whether a match was found.
-func findFuzzyWhitespaceMatch(content, target string) (string, bool) {
+// findFuzzyWhitespaceMatch tries to find a match using whitespace-tolerant
+// comparison. It returns the actual (original-whitespace) string from content
+// for the FIRST matching window, plus the number of distinct windows that match.
+// The count lets callers apply the same multiple-occurrence guard the exact-match
+// path uses: an empty target or no match yields count 0; an ambiguous target
+// yields count > 1 (matched windows are non-overlapping, mirroring strings.Count).
+func findFuzzyWhitespaceMatch(content, target string) (string, int) {
 	normalizedTarget := normalizeWhitespace(target)
+	// An empty (or whitespace-only) target must not match every window.
+	if normalizedTarget == "" {
+		return "", 0
+	}
 	targetLines := strings.Split(normalizedTarget, "\n")
 	contentLines := strings.Split(content, "\n")
 
 	if len(targetLines) > len(contentLines) {
-		return "", false
+		return "", 0
 	}
 
-	// Slide window over content lines looking for normalized match
-	for i := 0; i <= len(contentLines)-len(targetLines); i++ {
-		// Check if this window matches when normalized
+	// Slide window over content lines looking for normalized matches. Count all
+	// matching windows so callers can detect ambiguity; skip past a matched
+	// window so counting stays non-overlapping like the exact-match path.
+	firstMatch := ""
+	count := 0
+	for i := 0; i <= len(contentLines)-len(targetLines); {
 		match := true
 		for j := 0; j < len(targetLines); j++ {
 			if normalizeWhitespace(contentLines[i+j]) != targetLines[j] {
@@ -1163,12 +1182,18 @@ func findFuzzyWhitespaceMatch(content, target string) (string, bool) {
 			}
 		}
 		if match {
-			// Found a match - return the actual content (preserving original whitespace)
-			matchedLines := contentLines[i : i+len(targetLines)]
-			return strings.Join(matchedLines, "\n"), true
+			if count == 0 {
+				// Preserve the original whitespace of the first matched window.
+				matchedLines := contentLines[i : i+len(targetLines)]
+				firstMatch = strings.Join(matchedLines, "\n")
+			}
+			count++
+			i += len(targetLines)
+			continue
 		}
+		i++
 	}
-	return "", false
+	return firstMatch, count
 }
 
 // findNearbyContentHint searches for content similar to the target and returns
@@ -1305,7 +1330,7 @@ func handleWrite(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRes
 	writeRequired := []string{"file_path", "content"}
 	writeExample := `{"file_path": "new_file.go", "content": "package main\n..."}`
 
-	filePath, _ := args["file_path"].(string)
+	filePath := filePathArg(args)
 	if filePath == "" {
 		return paramError("file_path", args, writeRequired, nil, writeExample), nil
 	}
@@ -1437,6 +1462,21 @@ func resolvePath(p string) string {
 	return p
 }
 
+// filePathArg returns the file-path argument, accepting BOTH the documented
+// "file_path" name and the shorter "path" alias. Each file tool keeps a single
+// primary name in its schema (so docs/tests don't churn); this adds handler-side
+// tolerance so a model that emits the other reasonable spelling still succeeds
+// instead of tripping a "missing required parameter" dead end.
+func filePathArg(args map[string]any) string {
+	if p, ok := args["file_path"].(string); ok && p != "" {
+		return p
+	}
+	if p, ok := args["path"].(string); ok && p != "" {
+		return p
+	}
+	return ""
+}
+
 func handleMove(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	args, ok := req.Params.Arguments.(map[string]any)
 	if !ok {
@@ -1540,7 +1580,7 @@ func handleDelete(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRe
 		return errorResult("invalid arguments"), nil
 	}
 
-	filePath, _ := args["file_path"].(string)
+	filePath := filePathArg(args)
 	if filePath == "" {
 		return paramError("file_path", args, []string{"file_path"}, []string{"recursive"}, `{"file_path": "old.go"}`), nil
 	}
@@ -1702,7 +1742,7 @@ func handleRestoreLastEdit(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 		return errorResult("invalid arguments"), nil
 	}
 
-	filePath, _ := args["file_path"].(string)
+	filePath := filePathArg(args)
 	if filePath == "" {
 		return paramError("file_path", args, []string{"file_path"}, nil, `{"file_path": "main.go"}`), nil
 	}
@@ -1774,13 +1814,17 @@ func handleInsert(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRe
 	insertRequired := []string{"file_path", "line", "content"}
 	insertExample := `{"file_path": "main.go", "line": 45, "content": "func newFunc() {}\n"}`
 
-	filePath, _ := args["file_path"].(string)
+	filePath := filePathArg(args)
 	if filePath == "" {
 		return paramError("file_path", args, insertRequired, nil, insertExample), nil
 	}
 
-	content, _ := args["content"].(string)
-	if content == "" {
+	// content may be explicitly empty (inserting a blank line), but the key must
+	// be present. Distinguish key-absent (paramError) from "" — mirroring the
+	// new_string handling in handleEdit — so a deliberate empty insert isn't
+	// rejected with a misleading "missing required parameter".
+	content, hasContent := args["content"].(string)
+	if !hasContent {
 		return paramError("content", args, insertRequired, nil, insertExample), nil
 	}
 
@@ -1806,21 +1850,38 @@ func handleInsert(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRe
 		return errorResult(fmt.Sprintf("failed to read file: %v", err)), nil
 	}
 
-	lines := strings.Split(string(fileContent), "\n")
+	// Split into logical lines without the phantom trailing "" that
+	// strings.Split produces for files ending in "\n"; len(lines) is then the
+	// true line count. Remember the trailing-newline state so we can restore it
+	// on write instead of gaining or losing a final blank line.
+	fileStr := string(fileContent)
+	hadTrailingNL := strings.HasSuffix(fileStr, "\n")
+	lines := splitLinesKeep(fileStr)
 
 	// Validate line number
 	if lineNum > len(lines)+1 {
 		return errorResult(fmt.Sprintf("line %d is beyond end of file (%d lines)", lineNum, len(lines))), nil
 	}
 
-	// Insert before the specified line
+	// Insert before the specified line. Split the inserted content the same way
+	// so content ending in "\n" (as the schema example shows) does not add an
+	// extra blank line.
 	idx := lineNum - 1 // Convert to 0-based
+	insertLines := splitLinesKeep(content)
+	// Explicit empty content means "insert a blank line": splitLinesKeep("")
+	// yields no lines, so materialize a single empty line rather than a no-op.
+	if len(insertLines) == 0 {
+		insertLines = []string{""}
+	}
 	var newLines []string
 	newLines = append(newLines, lines[:idx]...)
-	newLines = append(newLines, strings.Split(content, "\n")...)
+	newLines = append(newLines, insertLines...)
 	newLines = append(newLines, lines[idx:]...)
 
 	newContent := strings.Join(newLines, "\n")
+	if hadTrailingNL {
+		newContent += "\n"
+	}
 
 	// Write back to file (preserve original permissions)
 	info, err := os.Stat(filePath)
@@ -1881,7 +1942,7 @@ func handleReplaceLines(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 	rlRequired := []string{"file_path", "start_line", "end_line", "new_content"}
 	rlExample := `{"file_path": "main.go", "start_line": 50, "end_line": 80, "new_content": "func rewritten() {\n}\n"}`
 
-	filePath, _ := args["file_path"].(string)
+	filePath := filePathArg(args)
 	if filePath == "" {
 		return paramError("file_path", args, rlRequired, nil, rlExample), nil
 	}
@@ -1925,7 +1986,12 @@ func handleReplaceLines(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 		return errorResult(fmt.Sprintf("failed to read file: %v", err)), nil
 	}
 
-	lines := strings.Split(string(fileContent), "\n")
+	// Split without the phantom trailing "" from files ending in "\n"; len(lines)
+	// is then the true line count so end_line can't address a nonexistent blank
+	// line past EOF. Preserve the trailing-newline state for the write below.
+	fileStr := string(fileContent)
+	hadTrailingNL := strings.HasSuffix(fileStr, "\n")
+	lines := splitLinesKeep(fileStr)
 
 	if endLine > len(lines) {
 		return errorResult(fmt.Sprintf("end_line %d is beyond end of file (%d lines)", endLine, len(lines))), nil
@@ -1935,12 +2001,11 @@ func handleReplaceLines(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 	oldLines := lines[startLine-1 : endLine]
 	oldContent := strings.Join(oldLines, "\n")
 
-	// Build new content: lines before + replacement + lines after
+	// Build new content: lines before + replacement + lines after. Split the
+	// replacement the same way so content ending in "\n" doesn't add a blank
+	// line; empty new_content deletes the range.
 	oldCount := endLine - startLine + 1
-	var replacementLines []string
-	if newContent != "" {
-		replacementLines = strings.Split(newContent, "\n")
-	}
+	replacementLines := splitLinesKeep(newContent)
 
 	var newLines []string
 	newLines = append(newLines, lines[:startLine-1]...)
@@ -1948,6 +2013,9 @@ func handleReplaceLines(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 	newLines = append(newLines, lines[endLine:]...)
 
 	result := strings.Join(newLines, "\n")
+	if hadTrailingNL {
+		result += "\n"
+	}
 
 	// Write back to file (preserve original permissions)
 	info, err := os.Stat(filePath)
@@ -1962,19 +2030,14 @@ func handleReplaceLines(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 
 	successMsg := fmt.Sprintf("Replaced lines %d-%d (%d lines → %d lines)", startLine, endLine, oldCount, len(replacementLines))
 
-	// Build JSON output with old content for diff display
-	outputData := map[string]string{
-		"message":     successMsg,
-		"old_content": oldContent,
-	}
-
 	// Check for syntax errors
 	if validationErr, err := validateFile(filePath); err == nil && validationErr != "" {
-		outputData["message"] = fmt.Sprintf("%s\n\n%s", successMsg, formatValidationError(filePath, validationErr))
+		successMsg = fmt.Sprintf("%s\n\n%s", successMsg, formatValidationError(filePath, validationErr))
 	}
 
-	outputJSON, _ := json.Marshal(outputData)
-	return textResult(string(outputJSON)), nil
+	// Model-facing text is the plain success message; old_content travels in a
+	// separate content item for the TUI diff (see replaceLinesResult).
+	return replaceLinesResult(successMsg, oldContent), nil
 }
 
 func symbolsTool() mcp.Tool {
@@ -2005,7 +2068,7 @@ func handleSymbols(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolR
 		return errorResult("invalid arguments"), nil
 	}
 
-	filePath, _ := args["file_path"].(string)
+	filePath := filePathArg(args)
 	if filePath == "" {
 		return paramError("file_path", args,
 			[]string{"file_path"},
@@ -2169,8 +2232,8 @@ func handleStat(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 	if sessionCWD := os.Getenv("ACP_SESSION_CWD"); sessionCWD != "" {
 		filePath = sessionCWD
 	}
-	if argPath, ok := args["file_path"].(string); ok && argPath != "" {
-		filePath = argPath
+	if p := filePathArg(args); p != "" {
+		filePath = p
 	}
 
 	// Resolve absolute path
@@ -2318,7 +2381,7 @@ func handleDiff(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 	}
 
 	// Get optional parameters
-	filePath, _ := args["file_path"].(string)
+	filePath := filePathArg(args)
 	staged, _ := args["staged"].(bool)
 
 	// Build git diff command
@@ -2385,7 +2448,7 @@ func handleUndo(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		return errorResult("invalid arguments"), nil
 	}
 
-	filePath, _ := args["file_path"].(string)
+	filePath := filePathArg(args)
 	if filePath == "" {
 		return paramError("file_path", args,
 			[]string{"file_path"},
@@ -2435,7 +2498,7 @@ func treeTool() mcp.Tool {
 					"description": "Directory path to display (optional, defaults to session directory)",
 				},
 				"depth": map[string]any{
-					"type":        "number",
+					"type":        "integer",
 					"description": "Maximum depth to traverse (optional, default 3)",
 				},
 				"show_files": map[string]any{
@@ -2459,35 +2522,42 @@ func treeTool() mcp.Tool {
 func strReplaceEditorTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "str_replace_editor",
-		Description: "Alias for 'edit'. Replace text in a file. Accepts both (path, old_str, new_str) and (file_path, old_string, new_string) parameter styles.",
+		Description: "Command-dispatched file editor compatible with the Anthropic str_replace_editor tool. Set 'command' to one of: view (read a file, optionally a line range), create (write a new file), str_replace (replace exact text), insert (insert text after a line). Internally routed to this toolset's read/write/edit/insert so edits share the same validation and undo journal.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
+				"command": map[string]any{
+					"type":        "string",
+					"enum":        []string{"view", "create", "str_replace", "insert"},
+					"description": "Operation to perform: 'view', 'create', 'str_replace', or 'insert'.",
+				},
 				"path": map[string]any{
 					"type":        "string",
-					"description": "File path (alias: file_path)",
+					"description": "Path to the file (absolute or relative to the session directory).",
 				},
-				"file_path": map[string]any{
+				"file_text": map[string]any{
 					"type":        "string",
-					"description": "File path",
+					"description": "For command=create: the full content of the new file.",
 				},
 				"old_str": map[string]any{
 					"type":        "string",
-					"description": "Text to find (alias: old_string)",
-				},
-				"old_string": map[string]any{
-					"type":        "string",
-					"description": "Text to find",
+					"description": "For command=str_replace: the exact text to find (must match the file exactly, including whitespace).",
 				},
 				"new_str": map[string]any{
 					"type":        "string",
-					"description": "Replacement text (alias: new_string)",
+					"description": "For command=str_replace: the replacement text (omit or empty to delete old_str). For command=insert: the text to insert.",
 				},
-				"new_string": map[string]any{
-					"type":        "string",
-					"description": "Replacement text",
+				"insert_line": map[string]any{
+					"type":        "integer",
+					"description": "For command=insert: insert new_str AFTER this 1-based line number. Use 0 to insert at the very beginning of the file.",
+				},
+				"view_range": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "integer"},
+					"description": "For command=view: optional [start_line, end_line] (1-based, inclusive). Use -1 as end_line to read to end of file.",
 				},
 			},
+			Required: []string{"command", "path"},
 		},
 	}
 }
@@ -2638,35 +2708,132 @@ func handleTree(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 	return textResult(strings.TrimSuffix(result.String(), "\n")), nil
 }
 
+// handleStrReplaceEditor implements the command-dispatched Anthropic
+// str_replace_editor tool. It maps each command onto an existing handler so
+// edits flow through the same validation and edit-journal path:
+//
+//	view        -> read   (view_range -> offset/limit)
+//	create      -> write  (file_text -> content)
+//	str_replace -> edit   (old_str/new_str -> old_string/new_string)
+//	insert      -> insert (insert_line semantics: insert AFTER that line, 0 = start)
+//
+// A model trained on the real Anthropic tool sends command="view" and now gets a
+// file read back instead of a confusing "missing required parameter: old_string".
 func handleStrReplaceEditor(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	args, ok := req.Params.Arguments.(map[string]any)
 	if !ok {
 		return errorResult("invalid arguments"), nil
 	}
 
-	// Translate params: accept both styles
-	// path -> file_path
-	if _, hasFilePath := args["file_path"]; !hasFilePath {
-		if path, hasPath := args["path"]; hasPath {
-			args["file_path"] = path
-		}
-	}
-	// old_str -> old_string
-	if _, hasOldString := args["old_string"]; !hasOldString {
-		if oldStr, hasOldStr := args["old_str"]; hasOldStr {
-			args["old_string"] = oldStr
-		}
-	}
-	// new_str -> new_string
-	if _, hasNewString := args["new_string"]; !hasNewString {
-		if newStr, hasNewStr := args["new_str"]; hasNewStr {
-			args["new_string"] = newStr
+	// path is accepted under either "path" (Anthropic) or "file_path".
+	path := filePathArg(args)
+
+	command, _ := args["command"].(string)
+
+	// Backward compatibility: earlier this tool was a bare edit alias with no
+	// command. If no command is given but replacement text is present, treat it
+	// as a str_replace so existing callers keep working.
+	if command == "" {
+		if _, hasOld := args["old_str"]; hasOld {
+			command = "str_replace"
+		} else if _, hasOld := args["old_string"]; hasOld {
+			command = "str_replace"
 		}
 	}
 
-	// Update the request and delegate to handleEdit
-	req.Params.Arguments = args
-	return handleEdit(ctx, req)
+	if command == "" {
+		return errorResult("Missing required parameter: command\n\n" +
+			"str_replace_editor is command-dispatched. Set command to one of: view, create, str_replace, insert.\n\n" +
+			`Example: {"command": "view", "path": "src/main.go"}`), nil
+	}
+
+	if path == "" {
+		return errorResult(fmt.Sprintf("Missing required parameter: path\n\n"+
+			"command %q needs a file path.\n\nExample: {\"command\": %q, \"path\": \"src/main.go\"}", command, command)), nil
+	}
+
+	// firstString returns the first present string value among the given keys.
+	firstString := func(keys ...string) (string, bool) {
+		for _, k := range keys {
+			if v, ok := args[k].(string); ok {
+				return v, true
+			}
+		}
+		return "", false
+	}
+
+	switch command {
+	case "view":
+		sub := map[string]any{"file_path": path}
+		// view_range is [start_line, end_line] (1-based, inclusive); end_line -1
+		// means "to end of file". Map onto read's offset/limit.
+		if vr, ok := args["view_range"].([]any); ok && len(vr) >= 1 {
+			start := 1
+			if s, ok := vr[0].(float64); ok && s > 0 {
+				start = int(s)
+			}
+			sub["offset"] = float64(start)
+			if len(vr) >= 2 {
+				if e, ok := vr[1].(float64); ok && e >= float64(start) {
+					sub["limit"] = float64(int(e) - start + 1)
+				}
+				// end_line -1 (or any negative) -> read to end: leave limit unset
+				// so read uses its default upper bound.
+			}
+		}
+		req.Params.Arguments = sub
+		return handleRead(ctx, req)
+
+	case "create":
+		fileText, hasFileText := firstString("file_text", "content")
+		if !hasFileText {
+			return errorResult("Missing required parameter: file_text\n\n" +
+				"command=create writes a new file and needs file_text.\n\n" +
+				`Example: {"command": "create", "path": "new.go", "file_text": "package main\n"}`), nil
+		}
+		sub := map[string]any{"file_path": path, "content": fileText}
+		req.Params.Arguments = sub
+		return handleWrite(ctx, req)
+
+	case "str_replace":
+		oldStr, hasOld := firstString("old_str", "old_string")
+		if !hasOld || oldStr == "" {
+			return errorResult("Missing required parameter: old_str\n\n" +
+				"command=str_replace needs old_str (the exact text to replace).\n\n" +
+				`Example: {"command": "str_replace", "path": "main.go", "old_str": "foo", "new_str": "bar"}`), nil
+		}
+		// new_str may be absent (a deletion) — default to empty string.
+		newStr, _ := firstString("new_str", "new_string")
+		sub := map[string]any{"file_path": path, "old_string": oldStr, "new_string": newStr}
+		req.Params.Arguments = sub
+		return handleEdit(ctx, req)
+
+	case "insert":
+		// Anthropic insert_line: insert AFTER this 1-based line, 0 = beginning.
+		// handleInsert inserts BEFORE a 1-based line, so line = insert_line + 1.
+		insertLine, hasLine := args["insert_line"].(float64)
+		if !hasLine {
+			return errorResult("Missing required parameter: insert_line\n\n" +
+				"command=insert needs insert_line (insert after this line; 0 = beginning).\n\n" +
+				`Example: {"command": "insert", "path": "main.go", "insert_line": 10, "new_str": "// note"}`), nil
+		}
+		if insertLine < 0 {
+			return errorResult(fmt.Sprintf("insert_line must be >= 0 (got %d); 0 inserts at the beginning of the file", int(insertLine))), nil
+		}
+		// insert text comes from new_str; may be explicitly empty to add a blank line.
+		newStr, _ := firstString("new_str", "new_string")
+		sub := map[string]any{
+			"file_path": path,
+			"line":      insertLine + 1,
+			"content":   newStr,
+		}
+		req.Params.Arguments = sub
+		return handleInsert(ctx, req)
+
+	default:
+		return errorResult(fmt.Sprintf("Unknown command: %q\n\n"+
+			"Valid commands are: view, create, str_replace, insert.", command)), nil
+	}
 }
 
 // --- Web Fetch Tool ---
@@ -2687,11 +2854,11 @@ func webFetchTool() mcp.Tool {
 					"description": "Optional guidance to the model for its focus on extraction, otherwise requests a concise summary of key points",
 				},
 				"offset": map[string]any{
-					"type":        "number",
+					"type":        "integer",
 					"description": "Line offset to start from (1-based, default: 1)",
 				},
 				"limit": map[string]any{
-					"type":        "number",
+					"type":        "integer",
 					"description": "Maximum number of lines to return (default: 2000)",
 				},
 			},
@@ -2762,11 +2929,11 @@ func webSearchTool() mcp.Tool {
 					"description": "Search query string",
 				},
 				"offset": map[string]any{
-					"type":        "number",
+					"type":        "integer",
 					"description": "Starting result offset (0-indexed, default: 0)",
 				},
 				"limit": map[string]any{
-					"type":        "number",
+					"type":        "integer",
 					"description": "Maximum number of results to return (default: 10, max: 30)",
 				},
 			},
@@ -2804,6 +2971,30 @@ func handleWebSearch(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToo
 	markdown := web.SearchToMarkdown(results)
 
 	return textResult(markdown), nil
+}
+
+// replaceLinesResult returns the replace_lines outcome as two content items: the
+// model-facing text is the plain prose success message (matching every other edit
+// tool), while the removed ("old") lines ride in a second JSON content item so the
+// TUI can still render the red side of the replace_lines diff (it reads
+// old_content out of the tool output — see internal/llamington/model.go).
+//
+// NOTE: with the current host plumbing this is the best achievable separation from
+// inside this binary. internal/agent/mcp.go flattens every TextContent into one
+// joined string, and cmd/ollama-acp derives the TUI's RawOutput from that same
+// string, so the sidecar item is still visible to the model. Splitting it out at
+// least keeps the primary result line clean prose (no JSON-wrapped "message") and
+// preserves the diff without breaking the old_content contract. Hiding old_content
+// from the model entirely would require a real structured side channel in the
+// agent/host layer, which is outside cmd/ollama-acp-tools.
+func replaceLinesResult(message, oldContent string) *mcp.CallToolResult {
+	sidecar, _ := json.Marshal(map[string]string{"old_content": oldContent})
+	return &mcp.CallToolResult{
+		Content: []mcp.Content{
+			mcp.TextContent{Type: "text", Text: message},
+			mcp.TextContent{Type: "text", Text: string(sidecar)},
+		},
+	}
 }
 
 func textResult(text string) *mcp.CallToolResult {

@@ -8,7 +8,6 @@ import (
 
 // ToRAG converts the unified RAG settings into the internal rag.Config used to
 // construct a rag.Manager. This is the single place the two structs are mapped.
-// The client-only DynamicReasoning flag has no rag.Config counterpart.
 func (c *RAGConfig) ToRAG() rag.Config {
 	if c == nil {
 		return rag.Config{}
@@ -27,7 +26,7 @@ func (c *RAGConfig) ToRAG() rag.Config {
 
 // ToSession converts the unified RAG settings into the wire SessionRAGConfig
 // forwarded to the server on session/new. Returns nil for a nil receiver. The
-// wire format intentionally omits EmbeddingURL and DynamicReasoning.
+// wire format intentionally omits EmbeddingURL (a server-side concern).
 func (c *RAGConfig) ToSession() *acp.SessionRAGConfig {
 	if c == nil {
 		return nil

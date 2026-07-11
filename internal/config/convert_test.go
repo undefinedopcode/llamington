@@ -3,17 +3,15 @@ package config
 import "testing"
 
 // TestRAGToRAGRoundTrip verifies the single RAGConfig -> rag.Config mapping
-// carries every field (EmbeddingURL included; DynamicReasoning has no rag.Config
-// counterpart).
+// carries every field (EmbeddingURL included).
 func TestRAGToRAGRoundTrip(t *testing.T) {
 	src := &RAGConfig{
-		Enabled:          true,
-		EmbeddingModel:   "mxbai-embed-large",
-		EmbeddingURL:     "http://remote:11434/api",
-		MaxFragments:     5,
-		MinSimilarity:    0.6,
-		ChunkSize:        1500,
-		DynamicReasoning: true,
+		Enabled:        true,
+		EmbeddingModel: "mxbai-embed-large",
+		EmbeddingURL:   "http://remote:11434/api",
+		MaxFragments:   5,
+		MinSimilarity:  0.6,
+		ChunkSize:      1500,
 	}
 	got := src.ToRAG()
 	if got.Enabled != src.Enabled ||
@@ -27,16 +25,15 @@ func TestRAGToRAGRoundTrip(t *testing.T) {
 }
 
 // TestRAGToSession verifies the wire SessionRAGConfig conversion drops
-// EmbeddingURL and DynamicReasoning (external-mode wire format is unchanged).
+// EmbeddingURL (external-mode wire format is unchanged).
 func TestRAGToSession(t *testing.T) {
 	src := &RAGConfig{
-		Enabled:          true,
-		EmbeddingModel:   "nomic-embed-text",
-		EmbeddingURL:     "http://x/api",
-		MaxFragments:     3,
-		MinSimilarity:    0.4,
-		ChunkSize:        2000,
-		DynamicReasoning: true,
+		Enabled:        true,
+		EmbeddingModel: "nomic-embed-text",
+		EmbeddingURL:   "http://x/api",
+		MaxFragments:   3,
+		MinSimilarity:  0.4,
+		ChunkSize:      2000,
 	}
 	got := src.ToSession()
 	if got == nil {

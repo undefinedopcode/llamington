@@ -26,7 +26,7 @@ import (
 
 // RAGConfig holds retrieval-augmented generation settings. It is shared by the
 // server (which builds a rag.Config and forwards a wire SessionRAGConfig) and
-// the TUI (which additionally uses DynamicReasoning for client-side lookups).
+// the TUI.
 type RAGConfig struct {
 	// Enabled controls whether RAG is active.
 	Enabled bool `json:"enabled" yaml:"enabled"`
@@ -58,10 +58,6 @@ type RAGConfig struct {
 	// EmbedConcurrency is the number of concurrent embedding requests used when
 	// (re-)indexing fragments. Defaults to 4 when unset.
 	EmbedConcurrency int `json:"embedConcurrency,omitempty" yaml:"embedConcurrency"`
-
-	// DynamicReasoning enables client-side RAG lookups based on detected intent
-	// statements in the model's streaming output (experimental, TUI-only).
-	DynamicReasoning bool `json:"dynamicReasoning,omitempty" yaml:"dynamicReasoning"`
 }
 
 // MemoryConfig holds configuration for the persistent agent memory store.

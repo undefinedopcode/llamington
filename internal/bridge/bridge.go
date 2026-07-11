@@ -13,10 +13,10 @@ import (
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
 	"github.com/undefinedopcode/ollama-acp/internal/agent"
+	"github.com/undefinedopcode/ollama-acp/internal/authz"
 	"github.com/undefinedopcode/ollama-acp/internal/memory"
 	"github.com/undefinedopcode/ollama-acp/internal/planner"
 	"github.com/undefinedopcode/ollama-acp/internal/rag"
-	"github.com/undefinedopcode/ollama-acp/internal/riskcheck"
 	"github.com/undefinedopcode/ollama-acp/internal/session"
 	"github.com/undefinedopcode/ollama-acp/internal/transport"
 )
@@ -40,9 +40,7 @@ type Bridge struct {
 	contextSize       int
 	modelContextSizes map[string]int
 	ragConfig         *rag.Config
-	ragManagers       map[string]*rag.Manager // sessionID -> RAGManager
 	memoryConfig      *memory.Config
-	memoryManagers    map[string]*memory.Manager // sessionID -> MemoryManager
 	planner           *planner.Planner
 
 	// riskAssessors holds per-session LLM risk assessors for auto mode.
@@ -50,7 +48,7 @@ type Bridge struct {
 	// the approval waterfall skips straight to the interactive dialog.
 	// riskMu guards the map; it can be mutated at runtime by the /auto
 	// command while a prompt's approval callback concurrently reads it.
-	riskAssessors map[string]riskcheck.Assessor
+	riskAssessors map[string]authz.Assessor
 	riskMu        sync.RWMutex
 }
 
@@ -64,9 +62,7 @@ func NewBridge(handler *transport.Handler, cfg BridgeConfig) *Bridge {
 		apiKey:            cfg.APIKey,
 		contextSize:       cfg.ContextSize,
 		modelContextSizes: cfg.ModelContextSizes,
-		ragManagers:       make(map[string]*rag.Manager),
-		memoryManagers:    make(map[string]*memory.Manager),
-		riskAssessors:     make(map[string]riskcheck.Assessor),
+		riskAssessors:     make(map[string]authz.Assessor),
 		planner:           planner.NewPlanner(),
 	}
 }
@@ -328,39 +324,17 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 		}
 	}
 
-	// Create provider based on URL
-	var provider agent.Provider
-	providerURL := b.providerURL
-
-	// Default URL based on model prefix
-	if providerURL == "" {
-		if strings.HasPrefix(b.model, "mistral:") {
-			providerURL = "https://api.mistral.ai"
-		} else if strings.HasPrefix(b.model, "anthropic:") {
-			providerURL = "https://api.anthropic.com"
-		} else {
-			providerURL = "http://localhost:11434"
-		}
-	}
-
-	// Detect provider type from model prefix or URL
-	// Anthropic must be checked before OpenAI since OpenAI's /v1 check is broad
-	if strings.HasPrefix(b.model, "anthropic:") ||
-		strings.Contains(providerURL, "anthropic.com") {
-		provider = agent.NewAnthropicProvider(providerURL, b.apiKey)
-	} else if strings.HasPrefix(b.model, "openai:") ||
-		strings.HasPrefix(b.model, "mistral:") ||
-		strings.Contains(providerURL, "openai.com") ||
-		strings.Contains(providerURL, "mistral.ai") ||
-		strings.Contains(providerURL, "/v1") {
-		provider = agent.NewOpenAIProvider(providerURL, b.apiKey)
-	} else {
-		provider = agent.NewOllamaProvider(providerURL)
+	// Create provider via the single factory, which parses the provider: prefix
+	// and reconciles it with URL heuristics (and defaults an empty URL from the
+	// model spec).
+	provider, err := agent.NewProvider(b.model, b.providerURL, b.apiKey)
+	if err != nil {
+		return fmt.Errorf("create provider: %w", err)
 	}
 
 	// Validate connectivity to model endpoint
 	if _, err := b.ListModels(); err != nil {
-		return fmt.Errorf("cannot connect to model provider at %s: %w", providerURL, err)
+		return fmt.Errorf("cannot connect to model provider at %s: %w", b.effectiveProviderURL(b.model), err)
 	}
 
 	// Wrap tools with permission checking
@@ -425,7 +399,7 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 			slog.Warn("RAG initialization failed", "error", err)
 		}
 		// Always store the manager so /rag can show status
-		b.ragManagers[sess.ID] = ragMgr
+		sess.SetRAGManager(ragMgr)
 		if ragMgr.Enabled() {
 			ragOpts = append(ragOpts, agent.WithRAG(ragMgr.Query, effectiveRAG.MaxFragments))
 			slog.Debug("RAG enabled for session", "session", sess.ID, "fragments", ragMgr.Status().FragmentCount)
@@ -457,7 +431,7 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 			slog.Warn("memory initialization failed", "error", err)
 		}
 		// Always store so /memory can show status.
-		b.memoryManagers[sess.ID] = memMgr
+		sess.SetMemoryManager(memMgr)
 		if memMgr.Enabled() {
 			slog.Debug("memory enabled for session", "session", sess.ID, "entries", memMgr.Status().EntryCount)
 			// Register the four memory tools.
@@ -511,8 +485,8 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 		}
 	}
 	if ctxSize <= 0 {
-		if ollamaP, ok := provider.(*agent.OllamaProvider); ok {
-			if detected := ollamaP.GetModelContextSize(b.model); detected > 0 {
+		if sizer, ok := provider.(agent.ContextSizer); ok {
+			if detected := sizer.GetModelContextSize(b.model); detected > 0 {
 				ctxSize = detected
 				slog.Info("auto-detected context size", "model", b.model, "context_size", ctxSize)
 			}
@@ -578,14 +552,12 @@ func filterHiddenTools(tools []agent.Tool, hidden []string) []agent.Tool {
 	return filtered
 }
 
-// CleanupSession removes session resources from the bridge.
+// CleanupSession removes bridge-owned session resources. Per-session RAG and
+// memory managers now live on session.Session and are released by its Close
+// (memory stores are closed there); this only clears state the bridge itself
+// owns.
 func (b *Bridge) CleanupSession(sessionID string) {
 	b.permManager.ClearSession(sessionID)
-	delete(b.ragManagers, sessionID)
-	if mgr, ok := b.memoryManagers[sessionID]; ok {
-		mgr.Close()
-		delete(b.memoryManagers, sessionID)
-	}
 	b.riskMu.Lock()
 	delete(b.riskAssessors, sessionID)
 	b.riskMu.Unlock()
@@ -594,7 +566,7 @@ func (b *Bridge) CleanupSession(sessionID string) {
 
 // RiskAssessor returns the LLM risk assessor for a session, or nil if auto
 // mode is not enabled for that session.
-func (b *Bridge) RiskAssessor(sessionID string) riskcheck.Assessor {
+func (b *Bridge) RiskAssessor(sessionID string) authz.Assessor {
 	b.riskMu.RLock()
 	defer b.riskMu.RUnlock()
 	return b.riskAssessors[sessionID]
@@ -605,33 +577,21 @@ func (b *Bridge) RiskAssessor(sessionID string) riskcheck.Assessor {
 // defaults to reusing the bridge's main provider URL/API key when the config
 // omits them, so users only have to set a model name in the common case.
 func (b *Bridge) newAssessorProvider(cfg *acp.SessionAutoModeConfig) agent.Provider {
+	// URL precedence: explicit assessor URL, then the bridge's main provider URL,
+	// then (when both are empty) the factory's prefix-based default. Key
+	// precedence: explicit assessor key, then the bridge's main key.
 	url := cfg.AssessorProviderURL
 	if url == "" {
 		url = b.providerURL
-		if url == "" {
-			if strings.HasPrefix(cfg.AssessorModel, "mistral:") {
-				url = "https://api.mistral.ai"
-			} else if strings.HasPrefix(cfg.AssessorModel, "anthropic:") {
-				url = "https://api.anthropic.com"
-			} else {
-				url = "http://localhost:11434"
-			}
-		}
 	}
 	key := cfg.AssessorAPIKey
 	if key == "" {
 		key = b.apiKey
 	}
-
-	switch {
-	case strings.HasPrefix(cfg.AssessorModel, "anthropic:") || strings.Contains(url, "anthropic.com"):
-		return agent.NewAnthropicProvider(url, key)
-	case strings.HasPrefix(cfg.AssessorModel, "openai:") || strings.HasPrefix(cfg.AssessorModel, "mistral:") ||
-		strings.Contains(url, "openai.com") || strings.Contains(url, "mistral.ai") || strings.Contains(url, "/v1"):
-		return agent.NewOpenAIProvider(url, key)
-	default:
-		return agent.NewOllamaProvider(url)
-	}
+	// NewProvider only errors on an empty model spec; setupRiskAssessor and
+	// SetAutoMode both require a non-empty AssessorModel before reaching here.
+	provider, _ := agent.NewProvider(cfg.AssessorModel, url, key)
+	return provider
 }
 
 // setupRiskAssessor builds and stores an LLM risk assessor for the session if
@@ -672,15 +632,15 @@ func (b *Bridge) SetAutoMode(sessionID string, cfg *acp.SessionAutoModeConfig, e
 // storeAssessor builds an assessor from cfg and stores it under sessionID.
 // Caller must have validated cfg has an AssessorModel.
 func (b *Bridge) storeAssessor(sessionID string, cfg *acp.SessionAutoModeConfig) {
-	opts := []riskcheck.AssessorOption{
-		riskcheck.WithTimeout(time.Duration(cfg.TimeoutMs) * time.Millisecond),
-		riskcheck.WithExtraDenyPatterns(cfg.DenyPatterns),
+	opts := []authz.AssessorOption{
+		authz.WithTimeout(time.Duration(cfg.TimeoutMs) * time.Millisecond),
+		authz.WithExtraDenyPatterns(cfg.DenyPatterns),
 	}
 	if cfg.AllowConfidenceThreshold > 0 {
-		opts = append(opts, riskcheck.WithAllowConfidenceThreshold(cfg.AllowConfidenceThreshold))
+		opts = append(opts, authz.WithAllowConfidenceThreshold(cfg.AllowConfidenceThreshold))
 	}
 	b.riskMu.Lock()
-	b.riskAssessors[sessionID] = riskcheck.NewLLMAssessor(
+	b.riskAssessors[sessionID] = authz.NewLLMAssessor(
 		b.newAssessorProvider(cfg),
 		cfg.AssessorModel,
 		opts...,
@@ -688,23 +648,13 @@ func (b *Bridge) storeAssessor(sessionID string, cfg *acp.SessionAutoModeConfig)
 	b.riskMu.Unlock()
 }
 
-// RAGManager returns the RAG manager for a session, or nil if not enabled.
-func (b *Bridge) RAGManager(sessionID string) *rag.Manager {
-	return b.ragManagers[sessionID]
-}
-
-// MemoryManager returns the memory manager for a session, or nil if not enabled.
-func (b *Bridge) MemoryManager(sessionID string) *memory.Manager {
-	return b.memoryManagers[sessionID]
-}
-
 // SetAutoRecall toggles auto memory recall for a session at runtime (the
 // /memory autorecall slash command). enable=true activates per-turn memory
 // injection; enable=false suspends it (the memory.recall tool still works for
 // explicit lookups). Returns an error if memory is not configured for the
 // session or the agent is unavailable.
-func (b *Bridge) SetAutoRecall(sessionID string, a *agent.Agent, enable bool) error {
-	memMgr := b.memoryManagers[sessionID]
+func (b *Bridge) SetAutoRecall(sess *session.Session, a *agent.Agent, enable bool) error {
+	memMgr := sess.MemoryManager()
 	if memMgr == nil || !memMgr.Enabled() {
 		return fmt.Errorf("memory is not configured for this session")
 	}
@@ -712,7 +662,7 @@ func (b *Bridge) SetAutoRecall(sessionID string, a *agent.Agent, enable bool) er
 		return fmt.Errorf("no active agent for this session")
 	}
 	a.SetAutoRecallEnabled(enable)
-	slog.Info("auto-recall toggled", "session", sessionID, "enabled", enable)
+	slog.Info("auto-recall toggled", "session", sess.ID, "enabled", enable)
 	return nil
 }
 
@@ -1628,19 +1578,21 @@ func GetToolKindFromName(name string) acp.ToolKind {
 	return acp.ToolKindOther
 }
 
+// effectiveProviderURL returns the provider base URL the bridge would use for
+// the given model spec: the configured URL, or the factory's prefix-based
+// default when none is configured. Kept in sync with agent.NewProvider so error
+// messages and model listing report the same endpoint the provider connects to.
+func (b *Bridge) effectiveProviderURL(modelSpec string) string {
+	if b.providerURL != "" {
+		return b.providerURL
+	}
+	return agent.DefaultProviderURL(modelSpec)
+}
+
 // ListModels returns available models from the current provider.
 // Detects whether to use Ollama, OpenAI, or Anthropic API based on model prefix and URL.
 func (b *Bridge) ListModels() ([]string, error) {
-	providerURL := b.providerURL
-	if providerURL == "" {
-		if strings.HasPrefix(b.model, "mistral:") {
-			providerURL = "https://api.mistral.ai"
-		} else if strings.HasPrefix(b.model, "anthropic:") {
-			providerURL = "https://api.anthropic.com"
-		} else {
-			providerURL = "http://localhost:11434"
-		}
-	}
+	providerURL := b.effectiveProviderURL(b.model)
 
 	// Detect provider type — Anthropic before OpenAI (OpenAI's /v1 check is broad)
 	isAnthropic := strings.HasPrefix(b.model, "anthropic:") ||

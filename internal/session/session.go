@@ -10,6 +10,8 @@ import (
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
 	"github.com/undefinedopcode/ollama-acp/internal/agent"
+	"github.com/undefinedopcode/ollama-acp/internal/memory"
+	"github.com/undefinedopcode/ollama-acp/internal/rag"
 )
 
 // Session represents an active ACP session.
@@ -27,6 +29,12 @@ type Session struct {
 	// Agent instance for this session
 	agent      *agent.Agent
 	mcpManager *agent.MCPManager
+
+	// Per-session retrieval/memory managers, owned here (not by the bridge) so
+	// their lifecycle is tied to the session. ragManager is read-only knowledge;
+	// memoryManager is a persistent store that must be closed on session close.
+	ragManager    *rag.Manager
+	memoryManager *memory.Manager
 
 	// Cancellation
 	ctx    context.Context
@@ -71,6 +79,35 @@ func (s *Session) Agent() *agent.Agent {
 	return s.agent
 }
 
+// SetRAGManager stores the session's RAG manager.
+func (s *Session) SetRAGManager(m *rag.Manager) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ragManager = m
+}
+
+// RAGManager returns the session's RAG manager, or nil if RAG is not configured.
+func (s *Session) RAGManager() *rag.Manager {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.ragManager
+}
+
+// SetMemoryManager stores the session's memory manager.
+func (s *Session) SetMemoryManager(m *memory.Manager) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.memoryManager = m
+}
+
+// MemoryManager returns the session's memory manager, or nil if memory is not
+// configured.
+func (s *Session) MemoryManager() *memory.Manager {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.memoryManager
+}
+
 // Context returns the session's context.
 func (s *Session) Context() context.Context {
 	return s.ctx
@@ -105,6 +142,13 @@ func (s *Session) Close() error {
 	s.cancel()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Close the persistent memory store (rag.Manager holds no OS resources and
+	// has no Close). Previously this was the bridge's responsibility via a
+	// CleanupSession path that was never wired to the close path, so memory
+	// stores leaked; owning the manager here ties its close to session close.
+	if s.memoryManager != nil {
+		s.memoryManager.Close()
+	}
 	if s.mcpManager != nil {
 		s.mcpManager.Close()
 	}

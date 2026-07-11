@@ -10,9 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"strconv"
 	"strings"
-	"time"
 )
 
 // AnthropicProvider implements Provider for the Anthropic Messages API.
@@ -120,9 +118,6 @@ type anthropicDelta struct {
 	StopReason  string `json:"stop_reason,omitempty"`
 }
 
-// anthropicMaxRetries is the maximum number of retries for rate-limited requests.
-const anthropicMaxRetries = 3
-
 // Chat implements Provider.Chat for Anthropic.
 func (p *AnthropicProvider) Chat(ctx context.Context, req *ChatRequest) (*ChatResponse, error) {
 	anthropicReq := p.buildRequest(req, false)
@@ -134,30 +129,16 @@ func (p *AnthropicProvider) Chat(ctx context.Context, req *ChatRequest) (*ChatRe
 
 	slog.Debug("anthropic non-stream request", "url", p.baseURL+"/v1/messages", "model", anthropicReq.Model)
 
-	var resp *http.Response
-	for attempt := range anthropicMaxRetries {
+	resp, err := doRequestWithRetry(ctx, p.client, maxHTTPRetries, func() (*http.Request, error) {
 		httpReq, err := http.NewRequestWithContext(ctx, "POST", p.baseURL+"/v1/messages", bytes.NewReader(body))
 		if err != nil {
-			return nil, fmt.Errorf("create request: %w", err)
-		}
-		p.setHeaders(httpReq)
-
-		resp, err = p.client.Do(httpReq)
-		if err != nil {
-			return nil, fmt.Errorf("do request: %w", err)
-		}
-
-		if !isRetryableStatus(resp.StatusCode) {
-			break
-		}
-
-		retryAfter := parseRetryAfter(resp.Header)
-		resp.Body.Close()
-		slog.Warn("anthropic rate limited, retrying", "status", resp.StatusCode, "retry_after", retryAfter, "attempt", attempt+1)
-
-		if err := sleepWithContext(ctx, retryAfter); err != nil {
 			return nil, err
 		}
+		p.setHeaders(httpReq)
+		return httpReq, nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("do request: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -198,31 +179,17 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req *ChatRequest, cb
 
 	slog.Debug("anthropic request", "url", p.baseURL+"/v1/messages", "body", string(body))
 
-	var resp *http.Response
-	for attempt := range anthropicMaxRetries {
+	resp, err := doRequestWithRetry(ctx, p.client, maxHTTPRetries, func() (*http.Request, error) {
 		httpReq, err := http.NewRequestWithContext(ctx, "POST", p.baseURL+"/v1/messages", bytes.NewReader(body))
 		if err != nil {
-			return nil, fmt.Errorf("create request: %w", err)
+			return nil, err
 		}
 		p.setHeaders(httpReq)
 		httpReq.Header.Set("Accept", "text/event-stream")
-
-		resp, err = p.client.Do(httpReq)
-		if err != nil {
-			return nil, fmt.Errorf("do request: %w", err)
-		}
-
-		if !isRetryableStatus(resp.StatusCode) {
-			break
-		}
-
-		retryAfter := parseRetryAfter(resp.Header)
-		resp.Body.Close()
-		slog.Warn("anthropic rate limited, retrying", "status", resp.StatusCode, "retry_after", retryAfter, "attempt", attempt+1)
-
-		if err := sleepWithContext(ctx, retryAfter); err != nil {
-			return nil, err
-		}
+		return httpReq, nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("do request: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -633,35 +600,5 @@ func mapAnthropicStopReason(reason string) string {
 		return "stop"
 	default:
 		return reason
-	}
-}
-
-// isRetryableStatus returns true for HTTP status codes that should be retried.
-func isRetryableStatus(status int) bool {
-	return status == 429 || status == 529
-}
-
-// parseRetryAfter extracts the retry delay from response headers.
-// Falls back to 60 seconds if the header is missing or unparseable.
-func parseRetryAfter(h http.Header) time.Duration {
-	val := h.Get("Retry-After")
-	if val == "" {
-		return 60 * time.Second
-	}
-	if secs, err := strconv.Atoi(val); err == nil {
-		return time.Duration(secs) * time.Second
-	}
-	return 60 * time.Second
-}
-
-// sleepWithContext sleeps for the given duration, returning early if ctx is cancelled.
-func sleepWithContext(ctx context.Context, d time.Duration) error {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
 	}
 }

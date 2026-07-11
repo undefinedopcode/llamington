@@ -198,7 +198,7 @@ func (s *server) slashResult(ctx context.Context, sess *session.Session, text st
 
 	case "rag":
 		// RAG management commands
-		ragMgr := s.bridge.RAGManager(sess.ID)
+		ragMgr := sess.RAGManager()
 
 		if len(args) == 0 {
 			// Show status
@@ -258,7 +258,7 @@ func (s *server) slashResult(ctx context.Context, sess *session.Session, text st
 
 	case "memory":
 		// Memory management commands.
-		memMgr := s.bridge.MemoryManager(sess.ID)
+		memMgr := sess.MemoryManager()
 
 		if len(args) == 0 {
 			if memMgr == nil {
@@ -349,13 +349,13 @@ func (s *server) slashResult(ctx context.Context, sess *session.Session, text st
 				} else {
 					switch args[1] {
 					case "on":
-						if err := s.bridge.SetAutoRecall(sess.ID, a, true); err != nil {
+						if err := s.bridge.SetAutoRecall(sess, a, true); err != nil {
 							result = fmt.Sprintf("Could not enable auto-recall: %v", err)
 						} else {
 							result = "Auto-recall enabled. Top memories will be injected before each chat call."
 						}
 					case "off":
-						if err := s.bridge.SetAutoRecall(sess.ID, a, false); err != nil {
+						if err := s.bridge.SetAutoRecall(sess, a, false); err != nil {
 							result = fmt.Sprintf("Could not disable auto-recall: %v", err)
 						} else {
 							result = "Auto-recall disabled. Use the memory.recall tool for explicit lookups."

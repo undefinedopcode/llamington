@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/memory"
+	"github.com/undefinedopcode/ollama-acp/internal/rag"
 )
 
 func TestNewSession(t *testing.T) {
@@ -104,6 +106,47 @@ func TestSessionClose(t *testing.T) {
 		// OK - context is cancelled
 	default:
 		t.Error("expected context to be done after Close")
+	}
+}
+
+func TestSessionManagersRoundTrip(t *testing.T) {
+	sess := NewSession("test", "/tmp", nil, nil, nil, 0, nil, nil)
+
+	if sess.RAGManager() != nil {
+		t.Error("expected nil RAGManager before set")
+	}
+	if sess.MemoryManager() != nil {
+		t.Error("expected nil MemoryManager before set")
+	}
+
+	ragMgr := rag.NewManager(rag.Config{})
+	memMgr := memory.NewManager(memory.Config{})
+	sess.SetRAGManager(ragMgr)
+	sess.SetMemoryManager(memMgr)
+
+	if sess.RAGManager() != ragMgr {
+		t.Error("RAGManager did not round-trip")
+	}
+	if sess.MemoryManager() != memMgr {
+		t.Error("MemoryManager did not round-trip")
+	}
+}
+
+// TestSessionCloseWithManagers verifies the session owns its per-session RAG and
+// memory managers and that Close releases them (closing the memory store) rather
+// than relying on a bridge-side cleanup path.
+func TestSessionCloseWithManagers(t *testing.T) {
+	sess := NewSession("test", "/tmp", nil, nil, nil, 0, nil, nil)
+	sess.SetRAGManager(rag.NewManager(rag.Config{}))
+	sess.SetMemoryManager(memory.NewManager(memory.Config{}))
+
+	if err := sess.Close(); err != nil {
+		t.Errorf("expected no error on close with managers, got %v", err)
+	}
+
+	// Closing again must remain safe (memory Close is idempotent / no-op).
+	if err := sess.Close(); err != nil {
+		t.Errorf("expected no error on second close, got %v", err)
 	}
 }
 

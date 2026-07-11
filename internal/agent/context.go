@@ -1,9 +1,10 @@
 package agent
 
 import (
-	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/didasy/tldr"
 )
@@ -21,9 +22,9 @@ type ContextManager struct {
 func NewContextManager(maxTokens int) *ContextManager {
 	return &ContextManager{
 		maxTokens:       maxTokens,
-		targetRatio:     0.75,              // Use 75% for prompt, leave 25% for response
-		charsPerToken:   3.5,               // Conservative estimate (English text ~4, code ~3)
-		reserveForReply: 2048,              // Reserve tokens for model response
+		targetRatio:     0.75,                // Use 75% for prompt, leave 25% for response
+		charsPerToken:   3.5,                 // Conservative estimate (English text ~4, code ~3)
+		reserveForReply: 2048,                // Reserve tokens for model response
 		toolSummarizer:  NewToolSummarizer(), // For compressing tool outputs
 	}
 }
@@ -80,14 +81,14 @@ func (cm *ContextManager) TotalTokens(messages []Message, tools []Tool) int {
 
 // TruncateResult contains information about what was truncated.
 type TruncateResult struct {
-	Original       int    // Original message count
-	Kept           int    // Messages kept
-	Removed        int    // Messages removed
-	TokensBefore   int    // Estimated tokens before
-	TokensAfter    int    // Estimated tokens after
-	WasTruncated   bool   // Whether truncation occurred
-	AddedSummary   bool   // Whether a summary was injected
-	Summary        string // The generated summary (if any)
+	Original     int    // Original message count
+	Kept         int    // Messages kept
+	Removed      int    // Messages removed
+	TokensBefore int    // Estimated tokens before
+	TokensAfter  int    // Estimated tokens after
+	WasTruncated bool   // Whether truncation occurred
+	AddedSummary bool   // Whether a summary was injected
+	Summary      string // The generated summary (if any)
 }
 
 // TruncateMessages truncates messages to fit within context limit.
@@ -276,41 +277,94 @@ func (cm *ContextManager) CompressToolResult(result string, maxTokens int) strin
 }
 
 // CompressToolResultWithName compresses a tool result, using the tool name for smarter extraction.
+//
+// Strategy: "report" style outputs (git status/diff/log, go test/build) compress
+// cleanly into a one-line summary and their raw text is rarely needed again, so we
+// keep replacing them with a summary. Everything else — "listing" style outputs
+// (grep/find/ls) and anything we don't recognize — is TRUNCATED with the real
+// content preserved, plus an actionable hint telling the model how to narrow the
+// query. This avoids silently destroying results (e.g. a `cat`/`grep` whose output
+// used to be replaced by a bare "[Summarized] N files" line).
 func (cm *ContextManager) CompressToolResultWithName(toolName, result string, maxTokens int) string {
 	tokens := cm.EstimateTokens(result)
 	if tokens <= maxTokens {
 		return result
 	}
 
-	// Try smart summarization first
 	if cm.toolSummarizer != nil {
-		if summary, ok := cm.toolSummarizer.Summarize(toolName, result); ok {
-			// Check if summary fits
-			if cm.EstimateTokens(summary) <= maxTokens {
+		if summary, kind, ok := cm.toolSummarizer.Summarize(toolName, result); ok {
+			if kind == summaryKindReport && cm.EstimateTokens(summary) <= maxTokens {
 				return "[Summarized] " + summary
 			}
+			// Listing-style match: keep the real content but use the summary
+			// (e.g. "N matches in M files") as an extra recovery hint.
+			return cm.truncateWithGuidance(toolName, result, tokens, maxTokens, summary)
 		}
 	}
 
-	// Fall back to truncation
+	return cm.truncateWithGuidance(toolName, result, tokens, maxTokens, "")
+}
+
+// truncateWithGuidance keeps the head of a large tool result (never destroying it
+// wholesale) and appends a notice that says how much was dropped and how to narrow
+// the query. hint, if non-empty, is embedded as extra recovery context.
+func (cm *ContextManager) truncateWithGuidance(toolName, result string, tokens, maxTokens int, hint string) string {
 	maxChars := int(float64(maxTokens) * cm.charsPerToken)
 	if len(result) <= maxChars {
 		return result
 	}
 
-	// Keep beginning and end, truncate middle
-	keepChars := maxChars - 50 // Leave room for truncation message
-	if keepChars < 100 {
-		return result[:maxChars-20] + "\n[...truncated...]"
+	var b strings.Builder
+	b.WriteString("[Output truncated: ")
+	b.WriteString(formatTokenCount(tokens - maxTokens))
+	b.WriteString(" omitted. ")
+	if hint != "" {
+		b.WriteString(hint)
+		b.WriteString(". ")
 	}
+	b.WriteString(truncationGuidance(toolName))
+	b.WriteString("]")
+	notice := b.String()
 
-	half := keepChars / 2
-	return result[:half] + "\n[..." + formatTokenCount(tokens-maxTokens) + " truncated...]\n" + result[len(result)-half:]
+	keep := maxChars - len(notice)
+	if keep < 100 {
+		keep = 100
+	}
+	return trimToRuneBoundary(result, keep) + "\n" + notice
+}
+
+// truncationGuidance returns a tool-appropriate hint for recovering the full result.
+func truncationGuidance(toolName string) string {
+	switch {
+	case strings.Contains(toolName, "grep"):
+		return "re-run with a narrower pattern, a glob filter, or output_mode=files_with_matches to see fewer results"
+	case strings.Contains(toolName, "glob"),
+		strings.Contains(toolName, "find"),
+		strings.Contains(toolName, "tree"),
+		strings.Contains(toolName, "ls"):
+		return "re-run scoped to a subdirectory or with a more specific glob pattern"
+	default:
+		return "re-run a more specific query, or read the relevant section directly"
+	}
+}
+
+// trimToRuneBoundary returns the first n bytes of s without splitting a UTF-8 rune.
+func trimToRuneBoundary(s string, n int) string {
+	if n >= len(s) {
+		return s
+	}
+	if n < 0 {
+		n = 0
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 func formatTokenCount(tokens int) string {
-	if tokens > 1000 {
-		return json.Number(string(rune(tokens/1000))).String() + "k+ tokens"
+	if tokens >= 1000 {
+		return strconv.Itoa(tokens/1000) + "k+ tokens"
 	}
-	return "content"
+	return strconv.Itoa(tokens) + " tokens"
 }

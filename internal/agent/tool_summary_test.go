@@ -29,9 +29,12 @@ Untracked files:
         docs/
 `
 
-	summary, ok := ts.Summarize("bash", output)
+	summary, kind, ok := ts.Summarize("bash", output)
 	if !ok {
 		t.Fatal("expected git status to be detected")
+	}
+	if kind != summaryKindReport {
+		t.Errorf("git status should be report kind, got %q", kind)
 	}
 
 	t.Logf("Summary: %s", summary)
@@ -67,7 +70,7 @@ index 1234567..abcdefg 100644
 -// old comment
 `
 
-	summary, ok := ts.Summarize("bash", output)
+	summary, _, ok := ts.Summarize("bash", output)
 	if !ok {
 		t.Fatal("expected git diff to be detected")
 	}
@@ -97,9 +100,12 @@ func TestToolSummarizerFileList(t *testing.T) {
 ./internal/bridge/permissions.go
 `
 
-	summary, ok := ts.Summarize("bash", output)
+	summary, kind, ok := ts.Summarize("bash", output)
 	if !ok {
 		t.Fatal("expected file list to be detected")
+	}
+	if kind != summaryKindListing {
+		t.Errorf("file list should be listing kind, got %q", kind)
 	}
 
 	t.Logf("Summary: %s", summary)
@@ -126,7 +132,7 @@ func TestToolSummarizerGoTest(t *testing.T) {
 FAIL
 `
 
-	summary, ok := ts.Summarize("bash", output)
+	summary, _, ok := ts.Summarize("bash", output)
 	if !ok {
 		t.Fatal("expected go test to be detected")
 	}
@@ -150,9 +156,12 @@ internal/agent/context.go:10:// ContextManager handles
 internal/bridge/bridge.go:20:type Bridge struct {
 `
 
-	summary, ok := ts.Summarize("bash", output)
+	summary, kind, ok := ts.Summarize("bash", output)
 	if !ok {
 		t.Fatal("expected grep to be detected")
+	}
+	if kind != summaryKindListing {
+		t.Errorf("grep should be listing kind, got %q", kind)
 	}
 
 	t.Logf("Summary: %s", summary)
@@ -169,7 +178,7 @@ func TestToolSummarizerGoBuild(t *testing.T) {
 	ts := NewToolSummarizer()
 
 	// Success case
-	summary, ok := ts.Summarize("bash", "")
+	summary, _, ok := ts.Summarize("bash", "")
 	if ok && strings.Contains(summary, "succeeded") {
 		t.Logf("Empty output: %s", summary)
 	}
@@ -179,7 +188,7 @@ func TestToolSummarizerGoBuild(t *testing.T) {
 ./main.go:10:5: undefined: foo
 ./main.go:15:10: cannot use x (type int) as string
 `
-	summary, ok = ts.Summarize("bash", output)
+	summary, _, ok = ts.Summarize("bash", output)
 	if !ok {
 		t.Fatal("expected go build error to be detected")
 	}
@@ -191,5 +200,63 @@ func TestToolSummarizerGoBuild(t *testing.T) {
 	}
 	if !strings.Contains(summary, "2 errors") {
 		t.Error("should show error count")
+	}
+}
+
+// TestToolSummarizerDoesNotMisdetectFind is a regression test for the old
+// detectFind heuristic, which fired on ANY bash output whose first character was
+// '/' or './'. That destroyed results like `cat /etc/hosts`, `which cat`, and
+// `pwd` by replacing them with a bogus "[Summarized] N files" line.
+func TestToolSummarizerDoesNotMisdetectFind(t *testing.T) {
+	ts := NewToolSummarizer()
+
+	cases := []struct {
+		name   string
+		output string
+	}{
+		{
+			name: "cat /etc/hosts contents",
+			output: "/etc/hosts\n" +
+				"127.0.0.1 localhost\n" +
+				"::1 localhost ip6-localhost\n" +
+				"192.168.1.10 devbox\n",
+		},
+		{
+			name:   "which output (single path)",
+			output: "/usr/bin/cat\n",
+		},
+		{
+			name:   "pwd output",
+			output: "/home/user/projects/ollama-acp\n",
+		},
+		{
+			name: "absolute-path find output (spaces would break, but these are paths)",
+			// Even a plausible listing of absolute paths is not summarized via the
+			// generic bash heuristic — only "./"-prefixed uniform output is.
+			output: "/home/user/a.go\n/home/user/b.go\n/home/user/c.go\n",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if detectFind("bash", tc.output) {
+				t.Errorf("detectFind must not fire on %q", tc.output)
+			}
+			summary, kind, ok := ts.Summarize("bash", tc.output)
+			if ok && kind == summaryKindListing && strings.Contains(summary, "files") {
+				t.Errorf("output was wrongly summarized as a file listing: %q", summary)
+			}
+		})
+	}
+}
+
+// TestToolSummarizerFindByToolName verifies that a genuine find/glob tool name is
+// still treated as a file listing even without the strict "./" output shape.
+func TestToolSummarizerFindByToolName(t *testing.T) {
+	if !detectFind("find", "/home/user/a.go\n/home/user/b.go\n") {
+		t.Error("explicit find tool should be detected as a file listing")
+	}
+	if !detectFind("glob", "src/main.go\nsrc/util.go\n") {
+		t.Error("explicit glob tool should be detected as a file listing")
 	}
 }

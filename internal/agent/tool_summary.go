@@ -1,8 +1,22 @@
 package agent
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
+)
+
+// Summary kinds classify how safe it is to replace a tool result with a summary.
+//
+//   - summaryKindReport: the output is a status/diagnostic report (git status/diff/
+//     log, go test/build). The one-line summary captures what matters and the raw
+//     text is rarely needed later, so callers may replace the result outright.
+//   - summaryKindListing: the output enumerates items (grep matches, find/ls file
+//     paths). The individual items usually ARE needed, so callers must preserve the
+//     content (truncate) rather than replace it with a bare count.
+const (
+	summaryKindReport  = "report"
+	summaryKindListing = "listing"
 )
 
 // ToolSummarizer extracts key information from tool outputs.
@@ -12,6 +26,7 @@ type ToolSummarizer struct {
 
 type toolExtractor struct {
 	name    string
+	kind    string
 	detect  func(toolName, output string) bool
 	extract func(output string) string
 }
@@ -21,30 +36,30 @@ func NewToolSummarizer() *ToolSummarizer {
 	ts := &ToolSummarizer{}
 	// Order matters - more specific patterns first
 	ts.extractors = []toolExtractor{
-		{name: "git-status", detect: detectGitStatus, extract: extractGitStatus},
-		{name: "git-diff", detect: detectGitDiff, extract: extractGitDiff},
-		{name: "git-log", detect: detectGitLog, extract: extractGitLog},
-		{name: "go-test", detect: detectGoTest, extract: extractGoTest},
-		{name: "go-build", detect: detectGoBuild, extract: extractGoBuild}, // Before grep - has similar pattern
-		{name: "find", detect: detectFind, extract: extractFileList},
-		{name: "ls", detect: detectLs, extract: extractFileList},
-		{name: "grep", detect: detectGrep, extract: extractGrep}, // Last - most generic pattern
+		{name: "git-status", kind: summaryKindReport, detect: detectGitStatus, extract: extractGitStatus},
+		{name: "git-diff", kind: summaryKindReport, detect: detectGitDiff, extract: extractGitDiff},
+		{name: "git-log", kind: summaryKindReport, detect: detectGitLog, extract: extractGitLog},
+		{name: "go-test", kind: summaryKindReport, detect: detectGoTest, extract: extractGoTest},
+		{name: "go-build", kind: summaryKindReport, detect: detectGoBuild, extract: extractGoBuild}, // Before grep - has similar pattern
+		{name: "find", kind: summaryKindListing, detect: detectFind, extract: extractFileList},
+		{name: "ls", kind: summaryKindListing, detect: detectLs, extract: extractFileList},
+		{name: "grep", kind: summaryKindListing, detect: detectGrep, extract: extractGrep}, // Last - most generic pattern
 	}
 	return ts
 }
 
-// Summarize extracts key information from tool output.
-// Returns the summary and whether extraction was successful.
-func (ts *ToolSummarizer) Summarize(toolName, output string) (string, bool) {
+// Summarize extracts key information from tool output. It returns the summary, its
+// kind (summaryKindReport or summaryKindListing), and whether extraction succeeded.
+func (ts *ToolSummarizer) Summarize(toolName, output string) (string, string, bool) {
 	for _, ext := range ts.extractors {
 		if ext.detect(toolName, output) {
 			summary := ext.extract(output)
 			if summary != "" {
-				return summary, true
+				return summary, ext.kind, true
 			}
 		}
 	}
-	return "", false
+	return "", "", false
 }
 
 // --- Git Status ---
@@ -72,19 +87,19 @@ func extractGitStatus(output string) string {
 	// Count staged files
 	staged := countSection(output, "Changes to be committed:", "Changes not staged", "Untracked files")
 	if staged > 0 {
-		parts = append(parts, sprintf("%d staged", staged))
+		parts = append(parts, fmt.Sprintf("%d staged", staged))
 	}
 
 	// Count unstaged files
 	unstaged := countSection(output, "Changes not staged for commit:", "Untracked files", "")
 	if unstaged > 0 {
-		parts = append(parts, sprintf("%d unstaged", unstaged))
+		parts = append(parts, fmt.Sprintf("%d unstaged", unstaged))
 	}
 
 	// Count untracked files
 	untracked := countSection(output, "Untracked files:", "", "")
 	if untracked > 0 {
-		parts = append(parts, sprintf("%d untracked", untracked))
+		parts = append(parts, fmt.Sprintf("%d untracked", untracked))
 	}
 
 	// Check for clean state
@@ -122,12 +137,12 @@ func extractGitDiff(output string) string {
 			}
 			parts = append(parts, strings.Join(names, ", "))
 		} else {
-			parts = append(parts, sprintf("%d files", len(files)))
+			parts = append(parts, fmt.Sprintf("%d files", len(files)))
 		}
 	}
 
 	if additions > 0 || deletions > 0 {
-		parts = append(parts, sprintf("+%d/-%d lines", additions, deletions))
+		parts = append(parts, fmt.Sprintf("+%d/-%d lines", additions, deletions))
 	}
 
 	if len(parts) == 0 {
@@ -150,7 +165,7 @@ func extractGitLog(output string) string {
 	subjects := regexp.MustCompile(`(?m)^    (.+)$`).FindAllStringSubmatch(output, 5) // First 5 commit messages
 
 	var parts []string
-	parts = append(parts, sprintf("%d commits", len(commits)))
+	parts = append(parts, fmt.Sprintf("%d commits", len(commits)))
 
 	if len(subjects) > 0 {
 		var msgs []string
@@ -173,9 +188,40 @@ func extractGitLog(output string) string {
 // --- Find / Ls (File Lists) ---
 
 func detectFind(toolName, output string) bool {
-	return strings.Contains(toolName, "bash") &&
-		(strings.HasPrefix(strings.TrimSpace(output), "./") ||
-			strings.HasPrefix(strings.TrimSpace(output), "/"))
+	// Explicit find/glob/tree tools are always treated as file listings.
+	if strings.Contains(toolName, "find") ||
+		strings.Contains(toolName, "glob") ||
+		strings.Contains(toolName, "tree") {
+		return true
+	}
+	// For generic bash output we must be strict: the old heuristic fired on ANY
+	// output whose first character was '/' or './', so e.g. `cat /etc/hosts`,
+	// `which cat`, or `pwd` were misdetected as file listings and destroyed.
+	// Require a strong, uniform signal instead: several lines that all look like
+	// relative file paths ("./…" with no embedded whitespace).
+	if !strings.Contains(toolName, "bash") {
+		return false
+	}
+	return looksLikeFileListing(output)
+}
+
+// looksLikeFileListing reports whether output is a uniform list of "./"-prefixed
+// file paths (the shape produced by `find .`). A single stray non-path line
+// disqualifies the whole output, so arbitrary command output is not misdetected.
+func looksLikeFileListing(output string) bool {
+	lines := strings.Split(strings.TrimSpace(output), "\n")
+	paths := 0
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if !strings.HasPrefix(line, "./") || strings.ContainsAny(line, " \t") {
+			return false
+		}
+		paths++
+	}
+	return paths >= 3
 }
 
 func detectLs(toolName, output string) bool {
@@ -223,14 +269,14 @@ func extractFileList(output string) string {
 	}
 
 	var parts []string
-	parts = append(parts, sprintf("%d files", len(files)))
+	parts = append(parts, fmt.Sprintf("%d files", len(files)))
 
 	// Top extensions
 	if len(extCount) > 0 {
 		var exts []string
 		for ext, count := range extCount {
 			if count >= 2 || len(extCount) <= 3 {
-				exts = append(exts, sprintf("%s(%d)", ext, count))
+				exts = append(exts, fmt.Sprintf("%s(%d)", ext, count))
 			}
 		}
 		if len(exts) > 0 {
@@ -266,11 +312,11 @@ func extractGrep(output string) string {
 	}
 
 	if len(fileMatches) == 0 {
-		return sprintf("%d matches", len(lines))
+		return fmt.Sprintf("%d matches", len(lines))
 	}
 
 	var parts []string
-	parts = append(parts, sprintf("%d matches in %d files", len(lines), len(fileMatches)))
+	parts = append(parts, fmt.Sprintf("%d matches in %d files", len(lines), len(fileMatches)))
 
 	// List top files
 	var topFiles []string
@@ -280,7 +326,7 @@ func extractGrep(output string) string {
 			if len(file) > 30 {
 				file = "..." + file[len(file)-27:]
 			}
-			topFiles = append(topFiles, sprintf("%s(%d)", file, count))
+			topFiles = append(topFiles, fmt.Sprintf("%s(%d)", file, count))
 		}
 		if len(topFiles) >= 3 {
 			break
@@ -319,7 +365,7 @@ func extractGoBuild(output string) string {
 	// Count errors
 	errors := regexp.MustCompile(`\.go:\d+:\d+:`).FindAllString(output, -1)
 	if len(errors) > 0 {
-		return sprintf("Build failed: %d errors", len(errors))
+		return fmt.Sprintf("Build failed: %d errors", len(errors))
 	}
 
 	return "Build output: " + truncateString(output, 100)
@@ -341,13 +387,13 @@ func extractGoTest(output string) string {
 
 	var parts []string
 	if passed > 0 {
-		parts = append(parts, sprintf("%d passed", passed))
+		parts = append(parts, fmt.Sprintf("%d passed", passed))
 	}
 	if failed > 0 {
-		parts = append(parts, sprintf("%d failed", failed))
+		parts = append(parts, fmt.Sprintf("%d failed", failed))
 	}
 	if skipped > 0 {
-		parts = append(parts, sprintf("%d skipped", skipped))
+		parts = append(parts, fmt.Sprintf("%d skipped", skipped))
 	}
 
 	// Check for overall result
@@ -394,35 +440,6 @@ func countSection(text, startMarker, endMarker1, endMarker2 string) int {
 		}
 	}
 	return count
-}
-
-func sprintf(format string, args ...interface{}) string {
-	// Simple sprintf without importing fmt in hot path
-	result := format
-	for _, arg := range args {
-		switch v := arg.(type) {
-		case int:
-			result = strings.Replace(result, "%d", itoa(v), 1)
-		case string:
-			result = strings.Replace(result, "%s", v, 1)
-		}
-	}
-	return result
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	if n < 0 {
-		return "-" + itoa(-n)
-	}
-	var digits []byte
-	for n > 0 {
-		digits = append([]byte{byte('0' + n%10)}, digits...)
-		n /= 10
-	}
-	return string(digits)
 }
 
 func truncateString(s string, maxLen int) string {

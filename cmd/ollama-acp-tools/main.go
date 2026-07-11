@@ -24,18 +24,6 @@ import (
 	"github.com/undefinedopcode/ollama-acp/pkg/web"
 )
 
-// Todo represents a task in the todo list.
-type Todo struct {
-	Content string
-	Done    bool
-}
-
-// todoState stores the current todo list state.
-var (
-	todoTasks   []Todo
-	todoIndex   int // index of current in-progress task (-1 if none)
-)
-
 func main() {
 	s := server.NewMCPServer(
 		"ollama-acp-tools",
@@ -71,12 +59,6 @@ func main() {
 	// Web tools
 	s.AddTool(webFetchTool(), handleWebFetch)
 	s.AddTool(webSearchTool(), handleWebSearch)
-	// Todo tools disabled
-	// Todo tools disabled - reasoning models have their own planning
-	// s.AddTool(todoStartTool(), handleTodoStart)
-	// s.AddTool(todoDoneTool(), handleTodoDone)
-	// s.AddTool(todoSkipTool(), handleTodoSkip)
-	// s.AddTool(todoListTool(), handleTodoList)
 
 	// Run stdio server
 	if err := server.ServeStdio(s); err != nil {
@@ -234,7 +216,7 @@ func handleGlob(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		result.WriteString("\n")
 	}
 
-	return textResultWithTodoReminder(strings.TrimSuffix(result.String(), "\n")), nil
+	return textResult(strings.TrimSuffix(result.String(), "\n")), nil
 }
 
 func grepTool() mcp.Tool {
@@ -441,24 +423,38 @@ func handleGrep(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 	}
 
 	var output strings.Builder
+	truncated := false
 
 	switch outputMode {
 	case "files_with_matches":
-		for _, r := range results {
+		for i, r := range results {
+			if i >= maxGrepMatches {
+				truncated = true
+				break
+			}
 			output.WriteString(r.path)
 			output.WriteString("\n")
 		}
 
 	case "count":
-		for _, r := range results {
+		for i, r := range results {
+			if i >= maxGrepMatches {
+				truncated = true
+				break
+			}
 			output.WriteString(fmt.Sprintf("%s:%d\n", r.path, len(r.matches)))
 		}
 
 	default: // "content"
+		// Cap the total number of match lines so a broad pattern can't flood the
+		// model's context. Capping match count (rather than reformatting after the
+		// fact) keeps the context-merging formatter unchanged.
+		capped, cut := capGrepMatches(results, maxGrepMatches)
+		truncated = cut
 		if wantContext {
-			formatContentWithContext(&output, results, before, after)
+			formatContentWithContext(&output, capped, before, after)
 		} else {
-			for _, r := range results {
+			for _, r := range capped {
 				for _, m := range r.matches {
 					output.WriteString(fmt.Sprintf("%s:%d:%s\n", r.path, m.lineNum, m.line))
 				}
@@ -466,7 +462,39 @@ func handleGrep(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		}
 	}
 
-	return textResultWithTodoReminder(strings.TrimSuffix(output.String(), "\n")), nil
+	out := strings.TrimSuffix(output.String(), "\n")
+	if truncated {
+		out += fmt.Sprintf("\n\n[Results truncated at %d matches. Narrow your search: "+
+			"use a more specific pattern, add a glob filter, or switch to "+
+			"output_mode=files_with_matches or output_mode=count.]", maxGrepMatches)
+	}
+	return textResult(out), nil
+}
+
+// capGrepMatches limits the cumulative number of match lines across results to at
+// most limit, returning the (possibly shortened) results and whether anything was
+// dropped. It preserves whole-file grouping order and only trims the trailing files.
+func capGrepMatches(results []grepResult, limit int) ([]grepResult, bool) {
+	total := 0
+	for _, r := range results {
+		total += len(r.matches)
+	}
+	if total <= limit {
+		return results, false
+	}
+	capped := make([]grepResult, 0, len(results))
+	remaining := limit
+	for _, r := range results {
+		if remaining <= 0 {
+			break
+		}
+		if len(r.matches) > remaining {
+			r.matches = r.matches[:remaining]
+		}
+		capped = append(capped, r)
+		remaining -= len(r.matches)
+	}
+	return capped, true
 }
 
 // formatContentWithContext prints matches with surrounding context lines.
@@ -671,8 +699,12 @@ func ignoredBy(gi *gitignore.GitIgnore, relPath string, isDir bool) bool {
 }
 
 const (
-	defaultReadLimit   = 2000
-	maxLineLength      = 2000
+	defaultReadLimit = 2000
+	maxLineLength    = 2000
+	// maxGrepMatches caps how many match lines (content mode) or files
+	// (files_with_matches/count) a single grep returns, so a broad pattern
+	// can't flood the model's context. The response notes when it applies.
+	maxGrepMatches = 200
 )
 
 func readTool() mcp.Tool {
@@ -757,7 +789,7 @@ func handleRead(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		return errorResult(err.Error()), nil
 	}
 
-	return textResultWithTodoReminder(result), nil
+	return textResult(result), nil
 }
 
 // readFileSection reads a slice of a file [offset, offset+limit) with optional
@@ -1077,10 +1109,10 @@ func handleEdit(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 
 	// Check for syntax errors
 	if validationErr, err := validateFile(filePath); err == nil && validationErr != "" {
-		return textResultWithTodoReminder(fmt.Sprintf("%s\n\n%s", successMsg, formatValidationError(filePath, validationErr))), nil
+		return textResult(fmt.Sprintf("%s\n\n%s", successMsg, formatValidationError(filePath, validationErr))), nil
 	}
 
-	return textResultWithTodoReminder(successMsg), nil
+	return textResult(successMsg), nil
 }
 
 // normalizeWhitespace normalizes whitespace in a string for fuzzy matching:
@@ -1322,11 +1354,12 @@ func handleWrite(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRes
 
 	// Check for syntax errors
 	if validationErr, err := validateFile(filePath); err == nil && validationErr != "" {
-		return textResultWithTodoReminder(fmt.Sprintf("%s\n\n%s", successMsg, formatValidationError(filePath, validationErr))), nil
+		return textResult(fmt.Sprintf("%s\n\n%s", successMsg, formatValidationError(filePath, validationErr))), nil
 	}
 
-	return textResultWithTodoReminder(successMsg), nil
+	return textResult(successMsg), nil
 }
+
 // --- File management tools (move/copy/delete) ---
 
 func moveTool() mcp.Tool {
@@ -1594,6 +1627,7 @@ func copyDir(src, dst string) error {
 	}
 	return nil
 }
+
 // --- Edit journal (non-destructive undo) ---
 //
 // The edit journal captures the *prior* content of a file the first time it is
@@ -1803,12 +1837,11 @@ func handleInsert(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRe
 
 	// Check for syntax errors
 	if validationErr, err := validateFile(filePath); err == nil && validationErr != "" {
-		return textResultWithTodoReminder(fmt.Sprintf("%s\n\n%s", successMsg, formatValidationError(filePath, validationErr))), nil
+		return textResult(fmt.Sprintf("%s\n\n%s", successMsg, formatValidationError(filePath, validationErr))), nil
 	}
 
-	return textResultWithTodoReminder(successMsg), nil
+	return textResult(successMsg), nil
 }
-
 
 func replaceLinesTool() mcp.Tool {
 	return mcp.Tool{
@@ -1941,7 +1974,7 @@ func handleReplaceLines(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 	}
 
 	outputJSON, _ := json.Marshal(outputData)
-	return textResultWithTodoReminder(string(outputJSON)), nil
+	return textResult(string(outputJSON)), nil
 }
 
 func symbolsTool() mcp.Tool {
@@ -2107,7 +2140,6 @@ func formatSymbolOutline(b *strings.Builder, sym *symbolextractor.Symbol, depth 
 		formatSymbolOutline(b, child, depth+1)
 	}
 }
-
 
 func statTool() mcp.Tool {
 	return mcp.Tool{
@@ -2314,7 +2346,7 @@ func handleDiff(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 	cmd := exec.CommandContext(ctx, "git", gitArgs...)
 	cmd.Dir = workDir
 	output, err := cmd.CombinedOutput()
-	
+
 	if err != nil {
 		// If no changes, git diff exits with 0 but empty output
 		if len(output) == 0 {
@@ -2379,14 +2411,13 @@ func handleUndo(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 	cmd := exec.CommandContext(ctx, "git", "checkout", "HEAD", "--", origPath)
 	cmd.Dir = workDir
 	output, err := cmd.CombinedOutput()
-	
+
 	if err != nil {
 		return errorResult(fmt.Sprintf("git checkout failed: %v\n%s", err, output)), nil
 	}
 
 	return textResult(fmt.Sprintf("Reverted %s to last committed version", filePath)), nil
 }
-
 
 // --- Alias Tools (for models trained on other systems) ---
 
@@ -2708,9 +2739,9 @@ func handleWebFetch(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTool
 	// Build response with metadata
 	var response strings.Builder
 	response.WriteString(result.Markdown)
-	
+
 	if result.Truncated {
-		response.WriteString(fmt.Sprintf("\n\n[Content truncated: showing lines %d-%d of %d total]", 
+		response.WriteString(fmt.Sprintf("\n\n[Content truncated: showing lines %d-%d of %d total]",
 			offset, offset+len(strings.Split(result.Markdown, "\n"))-1, result.TotalLines))
 	}
 
@@ -2774,172 +2805,6 @@ func handleWebSearch(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToo
 
 	return textResult(markdown), nil
 }
-// --- Todo Tools (simplified for small models) ---
-// --- Todo Tools (simplified for small models) ---
-
-func todoStartTool() mcp.Tool {
-	return mcp.Tool{
-		Name: "todo_start",
-		Description: `Start task list: {"tasks": ["task1", "task2"]}`,
-		InputSchema: mcp.ToolInputSchema{
-			Type: "object",
-			Properties: map[string]any{
-				"tasks": map[string]any{
-					"type":        "array",
-					"description": "Task list",
-					"items":       map[string]any{"type": "string"},
-				},
-			},
-			Required: []string{"tasks"},
-		},
-	}
-}
-
-func handleTodoStart(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	args, ok := req.Params.Arguments.(map[string]any)
-	if !ok {
-		return errorResult("invalid arguments"), nil
-	}
-
-	tasksRaw, ok := args["tasks"].([]any)
-	if !ok || len(tasksRaw) == 0 {
-		return errorResult("tasks array is required\nExample: {\"tasks\": [\"Task 1\", \"Task 2\", \"Task 3\"]}"), nil
-	}
-
-	// Reset and populate
-	todoTasks = nil
-	for _, t := range tasksRaw {
-		if s, ok := t.(string); ok && s != "" {
-			todoTasks = append(todoTasks, Todo{Content: s, Done: false})
-		}
-	}
-
-	if len(todoTasks) == 0 {
-		return errorResult("no valid tasks provided"), nil
-	}
-
-	// Start first task
-	todoIndex = 0
-
-	return textResult(formatTodoList(true)), nil
-}
-
-func todoDoneTool() mcp.Tool {
-	return mcp.Tool{
-		Name: "todo_done",
-		Description: "Mark task done, start next.",
-		InputSchema: mcp.ToolInputSchema{
-			Type:       "object",
-			Properties: map[string]any{},
-		},
-	}
-}
-
-func handleTodoDone(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	if len(todoTasks) == 0 {
-		return errorResult("no task list active - use todo_start first"), nil
-	}
-	if todoIndex < 0 || todoIndex >= len(todoTasks) {
-		return errorResult("no task in progress"), nil
-	}
-
-	// Mark current as done
-	todoTasks[todoIndex].Done = true
-
-	// Find next incomplete task
-	nextIndex := -1
-	for i := todoIndex + 1; i < len(todoTasks); i++ {
-		if !todoTasks[i].Done {
-			nextIndex = i
-			break
-		}
-	}
-	todoIndex = nextIndex
-
-	return textResult(formatTodoList(true)), nil
-}
-
-func todoSkipTool() mcp.Tool {
-	return mcp.Tool{
-		Name: "todo_skip",
-		Description: "Skip current task.",
-		InputSchema: mcp.ToolInputSchema{
-			Type:       "object",
-			Properties: map[string]any{},
-		},
-	}
-}
-
-func handleTodoSkip(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	if len(todoTasks) == 0 {
-		return errorResult("no task list active - use todo_start first"), nil
-	}
-	if todoIndex < 0 || todoIndex >= len(todoTasks) {
-		return errorResult("no task in progress"), nil
-	}
-
-	// Find next incomplete task (skip current without marking done)
-	nextIndex := -1
-	for i := todoIndex + 1; i < len(todoTasks); i++ {
-		if !todoTasks[i].Done {
-			nextIndex = i
-			break
-		}
-	}
-	todoIndex = nextIndex
-
-	return textResult(formatTodoList(true)), nil
-}
-
-func todoListTool() mcp.Tool {
-	return mcp.Tool{
-		Name: "todo_list",
-		Description: "Show tasks.",
-		InputSchema: mcp.ToolInputSchema{
-			Type:       "object",
-			Properties: map[string]any{},
-		},
-	}
-}
-
-func handleTodoList(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	if len(todoTasks) == 0 {
-		return textResult("No task list active. Use todo_start to create one."), nil
-	}
-	return textResult(formatTodoList(false)), nil
-}
-
-// formatTodoList renders the task list with optional continuation prompt.
-func formatTodoList(includePrompt bool) string {
-	var b strings.Builder
-
-	allDone := true
-	for i, task := range todoTasks {
-		var icon string
-		switch {
-		case task.Done:
-			icon = "[x]"
-		case i == todoIndex:
-			icon = "[>]"
-			allDone = false
-		default:
-			icon = "[ ]"
-			allDone = false
-		}
-		b.WriteString(fmt.Sprintf("%s %s\n", icon, task.Content))
-	}
-
-	if includePrompt {
-		b.WriteString("\n")
-		if allDone {
-			b.WriteString("All tasks complete!")
-		} else if todoIndex >= 0 && todoIndex < len(todoTasks) {
-			b.WriteString(fmt.Sprintf("→ Now: %s", todoTasks[todoIndex].Content))
-		}
-	}
-
-	return strings.TrimSuffix(b.String(), "\n")
-}
 
 func textResult(text string) *mcp.CallToolResult {
 	return &mcp.CallToolResult{
@@ -2950,13 +2815,6 @@ func textResult(text string) *mcp.CallToolResult {
 			},
 		},
 	}
-}
-
-// textResultWithTodoReminder appends a reminder if there's an active todo task.
-// Disabled for now - was causing models to call todo_done prematurely.
-func textResultWithTodoReminder(text string) *mcp.CallToolResult {
-	// Just return without reminder for now
-	return textResult(text)
 }
 
 func errorResult(message string) *mcp.CallToolResult {

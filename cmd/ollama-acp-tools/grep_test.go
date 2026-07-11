@@ -109,7 +109,7 @@ func TestHandleGrepContextOutput(t *testing.T) {
 	req := mcp.CallToolRequest{}
 	req.Params.Arguments = map[string]any{
 		"pattern": "GAMMA",
-		"path":   dir,
+		"path":    dir,
 		"context": 1,
 	}
 
@@ -153,7 +153,7 @@ func TestHandleGrepSeparatedContextBlocks(t *testing.T) {
 	req := mcp.CallToolRequest{}
 	req.Params.Arguments = map[string]any{
 		"pattern": "M",
-		"path":   dir,
+		"path":    dir,
 		"context": 1,
 	}
 	t.Setenv("ACP_SESSION_CWD", dir)
@@ -180,8 +180,8 @@ func TestHandleGrepCountMode(t *testing.T) {
 
 	req := mcp.CallToolRequest{}
 	req.Params.Arguments = map[string]any{
-		"pattern": "x",
-		"path":   dir,
+		"pattern":     "x",
+		"path":        dir,
 		"output_mode": "count",
 	}
 	t.Setenv("ACP_SESSION_CWD", dir)
@@ -194,5 +194,69 @@ func TestHandleGrepCountMode(t *testing.T) {
 	// 3 matches of "x".
 	if !strings.Contains(text, ":3") {
 		t.Errorf("expected count of 3, got: %s", text)
+	}
+}
+
+func TestHandleGrepCapsMatches(t *testing.T) {
+	dir := t.TempDir()
+	// Far more matches than the cap, in a single file.
+	var sb strings.Builder
+	for i := 0; i < maxGrepMatches+50; i++ {
+		sb.WriteString("needle here\n")
+	}
+	writeTestFile(t, dir, "big.txt", sb.String())
+
+	req := mcp.CallToolRequest{}
+	req.Params.Arguments = map[string]any{
+		"pattern": "needle",
+		"path":    dir,
+	}
+	t.Setenv("ACP_SESSION_CWD", dir)
+
+	result, err := handleGrep(context.Background(), req)
+	if err != nil {
+		t.Fatalf("handleGrep: %v", err)
+	}
+	text := result.Content[0].(mcp.TextContent).Text
+
+	if !strings.Contains(text, "Results truncated") {
+		t.Errorf("expected a truncation notice, got tail: %q", text[max(0, len(text)-200):])
+	}
+	if !strings.Contains(text, "files_with_matches") {
+		t.Error("truncation notice should suggest how to narrow the search")
+	}
+	// Count emitted match lines (of the form path:line:content); must not exceed cap.
+	matchLines := 0
+	for _, line := range strings.Split(text, "\n") {
+		if strings.Contains(line, ":") && strings.Contains(line, "needle") {
+			matchLines++
+		}
+	}
+	if matchLines > maxGrepMatches {
+		t.Errorf("emitted %d match lines, want <= %d", matchLines, maxGrepMatches)
+	}
+	if matchLines == 0 {
+		t.Error("expected some match lines to be preserved")
+	}
+}
+
+func TestHandleGrepNoCapNotice(t *testing.T) {
+	dir := t.TempDir()
+	writeTestFile(t, dir, "small.txt", "needle\nother\nneedle\n")
+
+	req := mcp.CallToolRequest{}
+	req.Params.Arguments = map[string]any{
+		"pattern": "needle",
+		"path":    dir,
+	}
+	t.Setenv("ACP_SESSION_CWD", dir)
+
+	result, err := handleGrep(context.Background(), req)
+	if err != nil {
+		t.Fatalf("handleGrep: %v", err)
+	}
+	text := result.Content[0].(mcp.TextContent).Text
+	if strings.Contains(text, "Results truncated") {
+		t.Errorf("small result should not carry a truncation notice: %q", text)
 	}
 }

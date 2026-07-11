@@ -152,3 +152,90 @@ func TestCompressToolResult(t *testing.T) {
 		t.Errorf("compressed result too long: %d chars", len(compressed))
 	}
 }
+
+func TestFormatTokenCount(t *testing.T) {
+	cases := []struct {
+		tokens int
+		want   string
+	}{
+		{12000, "12k+ tokens"},
+		{1000, "1k+ tokens"},
+		{1999, "1k+ tokens"},
+		{999, "999 tokens"},
+		{0, "0 tokens"},
+	}
+	for _, tc := range cases {
+		got := formatTokenCount(tc.tokens)
+		if got != tc.want {
+			t.Errorf("formatTokenCount(%d) = %q, want %q", tc.tokens, got, tc.want)
+		}
+		// Regression: the old json.Number(string(rune(...))) emitted control
+		// characters. The marker must be printable ASCII.
+		for _, r := range got {
+			if r < 0x20 || r > 0x7e {
+				t.Errorf("formatTokenCount(%d) contains non-printable rune %q", tc.tokens, r)
+			}
+		}
+	}
+}
+
+// TestCompressPreservesGrepContent verifies that oversized listing-style output
+// (grep) is truncated with the real content preserved plus recovery guidance —
+// NOT replaced by a bare summary that destroys the matches.
+func TestCompressPreservesGrepContent(t *testing.T) {
+	cm := NewContextManager(8192)
+
+	var sb strings.Builder
+	for i := 0; i < 400; i++ {
+		sb.WriteString("internal/agent/agent.go:")
+		sb.WriteString("123:")
+		sb.WriteString("some matching line of code here\n")
+	}
+	result := sb.String()
+
+	compressed := cm.CompressToolResultWithName("grep", result, 100)
+
+	if strings.HasPrefix(compressed, "[Summarized]") {
+		t.Errorf("grep output should not be destructively summarized: %q", compressed[:60])
+	}
+	// Real content must survive.
+	if !strings.Contains(compressed, "internal/agent/agent.go:123:some matching line") {
+		t.Error("expected the head of the real grep content to be preserved")
+	}
+	// Actionable recovery guidance must be present.
+	if !strings.Contains(compressed, "truncated") {
+		t.Errorf("expected a truncation notice, got: %q", compressed)
+	}
+	if !strings.Contains(compressed, "files_with_matches") {
+		t.Errorf("expected grep-specific guidance, got tail: %q", compressed[len(compressed)-120:])
+	}
+	if len(compressed) >= len(result) {
+		t.Error("compressed output should be shorter than the original")
+	}
+}
+
+// TestCompressReportStillSummarized verifies report-style output (git status)
+// keeps the genuinely-helpful one-line summary behavior.
+func TestCompressReportStillSummarized(t *testing.T) {
+	cm := NewContextManager(8192)
+
+	output := `On branch main
+Your branch is ahead of 'origin/main' by 2 commits.
+
+Changes to be committed:
+        modified:   internal/agent/context.go
+        modified:   internal/agent/tool_summary.go
+
+Changes not staged for commit:
+        modified:   cmd/ollama-acp-tools/main.go
+`
+
+	compressed := cm.CompressToolResultWithName("bash", output, 20)
+
+	if !strings.HasPrefix(compressed, "[Summarized]") {
+		t.Errorf("git status should still be summarized, got: %q", compressed)
+	}
+	if !strings.Contains(compressed, "main") {
+		t.Errorf("summary should mention the branch, got: %q", compressed)
+	}
+}

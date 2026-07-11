@@ -244,6 +244,37 @@ func TestLoadExpandsTildePath(t *testing.T) {
 	}
 }
 
+func TestResolveAPIKey(t *testing.T) {
+	// Isolate provider-specific and fallback env vars for this test.
+	for _, k := range []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "MISTRAL_API_KEY", APIKeyEnvVar} {
+		t.Setenv(k, "")
+	}
+
+	// Explicit key always wins.
+	if got := ResolveAPIKey("openai:gpt-4", "explicit"); got != "explicit" {
+		t.Errorf("explicit key: got %q, want %q", got, "explicit")
+	}
+
+	// Provider-specific env var is used when no explicit key is given.
+	t.Setenv("OPENAI_API_KEY", "openai-key")
+	if got := ResolveAPIKey("openai:gpt-4", ""); got != "openai-key" {
+		t.Errorf("openai env: got %q, want %q", got, "openai-key")
+	}
+
+	// Dedicated fallback var is used for providers without a specific var
+	// (e.g. the TUI spawn path passing OLLAMA_ACP_API_KEY for an ollama model).
+	t.Setenv(APIKeyEnvVar, "fallback-key")
+	if got := ResolveAPIKey("ollama:llama3", ""); got != "fallback-key" {
+		t.Errorf("fallback env: got %q, want %q", got, "fallback-key")
+	}
+
+	// Fallback also applies when the provider-specific var is empty.
+	t.Setenv("OPENAI_API_KEY", "")
+	if got := ResolveAPIKey("openai:gpt-4", ""); got != "fallback-key" {
+		t.Errorf("fallback for openai without OPENAI_API_KEY: got %q, want %q", got, "fallback-key")
+	}
+}
+
 func TestLoadPreservesProviderURL(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")

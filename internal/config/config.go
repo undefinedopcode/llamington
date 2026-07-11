@@ -117,14 +117,14 @@ func DefaultConfig() *Config {
 			ChunkSize:      2000,
 		},
 		Memory: &MemoryConfig{
-			Enabled:           true,
-			AutoRecall:        false,
-			MaxResults:        5,
-			MinSimilarity:     0.35,
-			HalfLifeDays:      14,
-			TaskHalfLifeDays:  2,
-			DedupSimilarity:   0.85,
-			MaxEntries:        1000,
+			Enabled:          true,
+			AutoRecall:       false,
+			MaxResults:       5,
+			MinSimilarity:    0.35,
+			HalfLifeDays:     14,
+			TaskHalfLifeDays: 2,
+			DedupSimilarity:  0.85,
+			MaxEntries:       1000,
 		},
 	}
 }
@@ -215,24 +215,37 @@ func DefaultConfigPath() string {
 	return "~/.ollama-acp/config.yaml"
 }
 
+// APIKeyEnvVar is a provider-agnostic environment variable for the API key.
+// The llamington TUI uses it to pass the key to the spawned server via the
+// child's environment instead of argv, keeping it out of ps / /proc/*/cmdline.
+const APIKeyEnvVar = "OLLAMA_ACP_API_KEY"
+
 // ResolveAPIKey returns the API key for a model.
 // If apiKey is provided, it is returned directly. Otherwise, falls back to
 // environment variables based on model prefix:
 //   - anthropic:* -> ANTHROPIC_API_KEY
 //   - mistral:* -> MISTRAL_API_KEY
 //   - openai:* -> OPENAI_API_KEY
+//
+// As a final, provider-agnostic fallback it reads OLLAMA_ACP_API_KEY, which the
+// TUI spawn path uses to hand the key to the child process via its environment.
 func ResolveAPIKey(model, apiKey string) string {
 	if apiKey != "" {
 		return apiKey
 	}
 	switch {
 	case strings.HasPrefix(model, "anthropic:"):
-		return os.Getenv("ANTHROPIC_API_KEY")
+		if v := os.Getenv("ANTHROPIC_API_KEY"); v != "" {
+			return v
+		}
 	case strings.HasPrefix(model, "mistral:"):
-		return os.Getenv("MISTRAL_API_KEY")
+		if v := os.Getenv("MISTRAL_API_KEY"); v != "" {
+			return v
+		}
 	case strings.HasPrefix(model, "openai:"):
-		return os.Getenv("OPENAI_API_KEY")
-	default:
-		return ""
+		if v := os.Getenv("OPENAI_API_KEY"); v != "" {
+			return v
+		}
 	}
+	return os.Getenv(APIKeyEnvVar)
 }

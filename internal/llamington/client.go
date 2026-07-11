@@ -15,6 +15,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/pkg/jsonrpc"
 )
 
@@ -72,15 +73,18 @@ func NewClient(acpPath string, opts ClientOptions, teaChan chan tea.Msg) (*Clien
 		args = append(args, "-provider-url", providerURL)
 	}
 
-	if opts.APIKey != "" {
-		args = append(args, "-api-key", opts.APIKey)
-	}
-
 	if opts.ContextSize > 0 {
 		args = append(args, "-context-size", fmt.Sprintf("%d", opts.ContextSize))
 	}
 
 	cmd := exec.Command(acpPath, args...)
+
+	// Pass the API key via the child's environment rather than argv so it is
+	// not exposed to other local users via ps / /proc/*/cmdline. The server
+	// picks it up through config.ResolveAPIKey (OLLAMA_ACP_API_KEY).
+	if opts.APIKey != "" {
+		cmd.Env = append(os.Environ(), config.APIKeyEnvVar+"="+opts.APIKey)
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("stdin pipe: %w", err)

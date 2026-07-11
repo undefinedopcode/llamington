@@ -242,7 +242,10 @@ func extractCommand(rawInput string) string {
 }
 
 // extractPath extracts the file path from a tool call's RawInput JSON.
-// It looks for "file_path" or "path" fields in the JSON object.
+// It looks for "file_path", "path", "src", or "dst" fields in the JSON object.
+// The src/dst fallbacks let per-file permission rules match the move/copy tools,
+// which name their operand src/dst rather than file_path/path — without them an
+// "allow this file/folder" decision could never apply to a move or copy call.
 func extractPath(rawInput string) string {
 	if rawInput == "" {
 		return ""
@@ -251,18 +254,15 @@ func extractPath(rawInput string) string {
 	if err := json.Unmarshal([]byte(rawInput), &args); err != nil {
 		return ""
 	}
-	// Try file_path first (used by edit, insert, replace_lines, write)
-	if raw, ok := args["file_path"]; ok {
-		var p string
-		if err := json.Unmarshal(raw, &p); err == nil && p != "" {
-			return p
-		}
-	}
-	// Fallback to path (used by some tools)
-	if raw, ok := args["path"]; ok {
-		var p string
-		if err := json.Unmarshal(raw, &p); err == nil && p != "" {
-			return p
+	// Try keys in priority order. file_path/path are the common file-tool names;
+	// src (the source operand) then dst cover move/copy. src is preferred over dst
+	// because it names the file actually being read/removed by the operation.
+	for _, key := range []string{"file_path", "path", "src", "dst"} {
+		if raw, ok := args[key]; ok {
+			var p string
+			if err := json.Unmarshal(raw, &p); err == nil && p != "" {
+				return p
+			}
 		}
 	}
 	return ""

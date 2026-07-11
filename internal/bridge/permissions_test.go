@@ -305,6 +305,53 @@ func TestFindMatchingRulePathMatch(t *testing.T) {
 	}
 }
 
+// TestFindMatchingRulePathMatchMove verifies that a per-file "allow this file"
+// rule matches a move call, whose operand is named src/dst rather than
+// file_path/path. Without extractPath's src fallback the rule would never fire
+// and the user would be re-prompted for every move of the approved file.
+func TestFindMatchingRulePathMatchMove(t *testing.T) {
+	pm := &PermissionManager{
+		rules: make(map[string][]PermissionRule),
+	}
+
+	sessionID := "test-session"
+	pm.cacheRule(sessionID, PermissionRule{
+		Kind:      acp.ToolKindEdit,
+		MatchType: MatchPath,
+		Pattern:   "/src/old.py",
+		Allowed:   true,
+	})
+
+	// A move whose src is the approved file should match.
+	pm.rulesMu.RLock()
+	rule := pm.findMatchingRule(sessionID, acp.ToolCallInfo{
+		Name:     "move",
+		Kind:     acp.ToolKindEdit,
+		RawInput: `{"src":"/src/old.py","dst":"/src/new.py"}`,
+	})
+	pm.rulesMu.RUnlock()
+
+	if rule == nil {
+		t.Fatal("expected per-file rule to match move call by src")
+	}
+	if !rule.Allowed {
+		t.Error("expected matched rule to be allowed")
+	}
+
+	// A move of a different source file should NOT match.
+	pm.rulesMu.RLock()
+	rule = pm.findMatchingRule(sessionID, acp.ToolCallInfo{
+		Name:     "move",
+		Kind:     acp.ToolKindEdit,
+		RawInput: `{"src":"/src/other.py","dst":"/src/new.py"}`,
+	})
+	pm.rulesMu.RUnlock()
+
+	if rule != nil {
+		t.Error("expected no match for move of a different source file")
+	}
+}
+
 func TestFindMatchingRuleFolderMatch(t *testing.T) {
 	pm := &PermissionManager{
 		rules: make(map[string][]PermissionRule),
@@ -649,6 +696,9 @@ func TestExtractPath(t *testing.T) {
 		{"file_path field", `{"file_path":"/src/main.py"}`, "/src/main.py"},
 		{"path field", `{"path":"/src/main.py"}`, "/src/main.py"},
 		{"file_path preferred", `{"file_path":"/a.py","path":"/b.py"}`, "/a.py"},
+		{"src field (move/copy)", `{"src":"/src/old.py","dst":"/src/new.py"}`, "/src/old.py"},
+		{"dst fallback when no src", `{"dst":"/src/new.py"}`, "/src/new.py"},
+		{"file_path preferred over src", `{"file_path":"/a.py","src":"/b.py"}`, "/a.py"},
 		{"empty input", "", ""},
 		{"no path field", `{"foo":"bar"}`, ""},
 		{"invalid JSON", `not json`, ""},

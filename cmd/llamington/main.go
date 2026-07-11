@@ -5,6 +5,8 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,12 +17,36 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/llamington"
 )
 
+// setupLogging routes slog away from stderr: anything written there paints
+// over the Bubble Tea display (the in-process engine logs authz decisions,
+// bridge activity, etc. through the default logger). Logs go to the file
+// named by LLAMINGTON_DEBUG_LOG, or are discarded when it is unset.
+func setupLogging() *os.File {
+	path := os.Getenv("LLAMINGTON_DEBUG_LOG")
+	if path == "" {
+		slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
+		return nil
+	}
+	logFile, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if err != nil {
+		slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
+		return nil
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logFile, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	slog.Info("llamington starting")
+	return logFile
+}
+
 func main() {
 	configPath := flag.String("config", llamington.DefaultConfigPath(), "config file path")
 	cwd := flag.String("cwd", "", "working directory")
 	acpPath := flag.String("acp", "", "path to an external ollama-acp binary (implies -external)")
 	external := flag.Bool("external", false, "run the ACP server as a separate ollama-acp process instead of in-process")
 	flag.Parse()
+
+	if logFile := setupLogging(); logFile != nil {
+		defer logFile.Close()
+	}
 
 	// Load .env file for API keys and other env vars
 	config.LoadEnvFile("~/.llamington/.env")

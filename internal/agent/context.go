@@ -251,9 +251,9 @@ func (cm *ContextManager) SummarizeMessages(messages []Message) string {
 	bag := tldr.New()
 	sentences, err := bag.Summarize(text, 3) // Get top 3 sentences
 	if err != nil || len(sentences) == 0 {
-		// Fallback: just take first 200 chars
+		// Fallback: just take first 200 bytes (rune-boundary safe).
 		if len(text) > 200 {
-			return text[:200] + "..."
+			return trimToRuneBoundary(text, 200) + "..."
 		}
 		return text
 	}

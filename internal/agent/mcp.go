@@ -50,11 +50,11 @@ func (m *MCPManager) Connect(ctx context.Context, config MCPServerConfig) error 
 		return fmt.Errorf("SSE transport not yet implemented")
 	}
 
-	// Default to stdio transport
-	env := os.Environ()
-	for k, v := range config.Env {
-		env = append(env, k+"="+v)
-	}
+	// Default to stdio transport. Do NOT inherit the parent's full environment:
+	// for ollama-acp that includes cloud provider secrets (ANTHROPIC_API_KEY,
+	// OPENAI_API_KEY, ...) which must not leak into every spawned MCP server,
+	// including untrusted third-party ones (SEC-7).
+	env := minimalMCPEnv(config.Env)
 
 	// Create stdio transport
 	stdio := transport.NewStdio(config.Command, env, config.Args...)
@@ -170,10 +170,50 @@ func (m *MCPManager) callTool(ctx context.Context, server *MCPServer, toolName s
 	}
 
 	if result.IsError {
-		return strings.Join(texts, "\n"), fmt.Errorf("tool error: %s", strings.Join(texts, "\n"))
+		// Surface the server's error text exactly once, flagged as an error.
+		// Returning it wrapped in ToolResultError makes the agent loop emit the
+		// text verbatim instead of re-wrapping it as "Error: tool error: ...",
+		// which previously triple-prefixed MCP errors (TOOL-8).
+		return "", &ToolResultError{Text: strings.Join(texts, "\n")}
 	}
 
 	return strings.Join(texts, "\n"), nil
+}
+
+// mcpEnvAllowlist is the set of parent environment variables passed through to
+// spawned MCP server processes. It is deliberately minimal — process-hygiene
+// variables only, never secrets. Everything else a server needs must be provided
+// explicitly via its per-server config env (SEC-7).
+//
+// The bundled ollama-acp-tools server was audited: the only environment variable
+// it reads is ACP_SESSION_CWD, which the bridge already sets explicitly through
+// config.Env, so no server-specific allowlist entries are required here.
+var mcpEnvAllowlist = []string{"PATH", "HOME", "LANG", "TERM"}
+
+// minimalMCPEnv builds the environment for a spawned MCP server: the allowlisted
+// parent variables plus the explicit per-server config env. Config entries take
+// precedence over inherited ones and may introduce variables outside the
+// allowlist (that is the intended, audited escape hatch).
+func minimalMCPEnv(configEnv map[string]string) []string {
+	env := make([]string, 0, len(mcpEnvAllowlist)+len(configEnv))
+	seen := make(map[string]bool, len(configEnv))
+
+	// Explicit per-server config first; these win over inherited values.
+	for k, v := range configEnv {
+		env = append(env, k+"="+v)
+		seen[k] = true
+	}
+
+	for _, k := range mcpEnvAllowlist {
+		if seen[k] {
+			continue
+		}
+		if v, ok := os.LookupEnv(k); ok {
+			env = append(env, k+"="+v)
+		}
+	}
+
+	return env
 }
 
 // Close closes all MCP server connections.

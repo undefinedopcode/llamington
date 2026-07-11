@@ -7,7 +7,36 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 )
+
+// DefaultToolCallTimeout is the per-tool-call timeout applied by the agent loop
+// unless overridden with WithToolCallTimeout. It is deliberately generous:
+// most tool calls finish in well under a second, and the only role of the
+// timeout is to keep one hung MCP tool from stalling the whole loop until the
+// session is cancelled (TOOL-8).
+const DefaultToolCallTimeout = 5 * time.Minute
+
+// ToolResultError is an error a tool Handler may return to indicate that its
+// wrapped Text is already the complete, model-facing error message and must be
+// surfaced verbatim (with the error flag set) rather than run through the
+// generic "Error: %v" formatting. This prevents the triple-prefixed
+// "Error: tool error: [ERROR] ..." that MCP IsError results previously produced
+// (TOOL-8).
+type ToolResultError struct {
+	Text string
+}
+
+func (e *ToolResultError) Error() string { return e.Text }
+
+// defaultTimeoutExempt reports whether a tool manages its own execution timeout
+// and should therefore be exempt from the agent's per-call timeout. The
+// bash/terminal tools accept a timeout_ms argument and run user commands that
+// may legitimately run for many minutes, so a fixed agent-side cap would kill
+// legitimate long-running work.
+func defaultTimeoutExempt(name string) bool {
+	return name == "bash" || strings.Contains(name, "terminal")
+}
 
 // ErrMaxTurnsExceeded is returned (wrapped) by Run/RunStreaming when the agent
 // loop hits the configured turn limit before the model finished. Callers can
@@ -30,16 +59,18 @@ type Agent struct {
 	systemPrompt        string
 	tools               []Tool
 	messages            []Message
-	maxTurns            int              // Maximum agent turns (0 = unlimited)
-	numCtx              int              // Context size for Ollama
-	contextManager      *ContextManager  // Manages token counting and truncation
-	maxToolResult       int              // Max tokens for tool results (0 = no limit)
-	ragQuery            RAGQueryFunc     // Optional RAG query function
-	ragMaxK             int              // Max fragments for RAG queries
-	memoryRecall        MemoryRecallFunc // Optional auto memory recall function
-	memoryMaxK          int              // Max memories for auto recall
-	memoryRecallEnabled bool             // Whether auto recall is active (toggleable at runtime)
-	cacheStats          CacheStats       // Cache performance metrics (Anthropic only)
+	maxTurns            int               // Maximum agent turns (0 = unlimited)
+	numCtx              int               // Context size for Ollama
+	contextManager      *ContextManager   // Manages token counting and truncation
+	maxToolResult       int               // Max tokens for tool results (0 = no limit)
+	ragQuery            RAGQueryFunc      // Optional RAG query function
+	ragMaxK             int               // Max fragments for RAG queries
+	memoryRecall        MemoryRecallFunc  // Optional auto memory recall function
+	memoryMaxK          int               // Max memories for auto recall
+	memoryRecallEnabled bool              // Whether auto recall is active (toggleable at runtime)
+	cacheStats          CacheStats        // Cache performance metrics (Anthropic only)
+	toolCallTimeout     time.Duration     // Per-tool-call timeout (0 = disabled)
+	timeoutExempt       func(string) bool // Tools exempt from the per-call timeout
 }
 
 // CacheStats tracks prompt caching performance for Anthropic API.
@@ -88,6 +119,22 @@ func WithMaxToolResultTokens(n int) Option {
 	return func(a *Agent) { a.maxToolResult = n }
 }
 
+// WithToolCallTimeout sets the maximum time a single tool call may run before
+// the agent abandons it and returns a timeout error the model can act on. A
+// value <= 0 disables the per-call timeout entirely. Tools that manage their
+// own timeout (bash/terminal) are exempt by default; see
+// WithToolCallTimeoutExempt. Defaults to DefaultToolCallTimeout.
+func WithToolCallTimeout(d time.Duration) Option {
+	return func(a *Agent) { a.toolCallTimeout = d }
+}
+
+// WithToolCallTimeoutExempt overrides the predicate deciding which tools are
+// exempt from the per-call timeout (because they enforce their own). Passing nil
+// applies the timeout to every tool.
+func WithToolCallTimeoutExempt(exempt func(name string) bool) Option {
+	return func(a *Agent) { a.timeoutExempt = exempt }
+}
+
 // WithRAG sets up RAG query function for context enrichment.
 func WithRAG(queryFunc RAGQueryFunc, maxK int) Option {
 	return func(a *Agent) {
@@ -126,9 +173,11 @@ func (a *Agent) AutoRecallEnabled() bool {
 // New creates a new Agent.
 func New(provider Provider, opts ...Option) *Agent {
 	a := &Agent{
-		provider:      provider,
-		maxTurns:      50,   // Default limit
-		maxToolResult: 4096, // Default max tool result size
+		provider:        provider,
+		maxTurns:        50,                     // Default limit
+		maxToolResult:   4096,                   // Default max tool result size
+		toolCallTimeout: DefaultToolCallTimeout, // Per-tool-call timeout
+		timeoutExempt:   defaultTimeoutExempt,   // bash/terminal manage their own
 	}
 	// Check if provider supports caching (currently only Anthropic)
 	_, isAnthropicProvider := provider.(*AnthropicProvider)
@@ -402,13 +451,42 @@ func (a *Agent) executeTool(ctx context.Context, call ToolCall) (result string, 
 		}
 	}
 
+	// Apply a per-call timeout unless the tool manages its own (bash/terminal).
+	// This keeps one hung MCP tool from stalling the whole loop until the
+	// session is cancelled (TOOL-8).
+	callCtx := ctx
+	if a.toolCallTimeout > 0 && (a.timeoutExempt == nil || !a.timeoutExempt(call.Name)) {
+		var cancel context.CancelFunc
+		callCtx, cancel = context.WithTimeout(ctx, a.toolCallTimeout)
+		defer cancel()
+	}
+
 	// Execute
-	res, err := tool.Handler(ctx, args)
+	res, err := tool.Handler(callCtx, args)
 	if err != nil {
+		// Distinguish our per-call timeout from a parent cancel: a cancelled
+		// parent surfaces as context.Canceled on callCtx, whereas our own
+		// deadline surfaces as context.DeadlineExceeded.
+		if callCtx != ctx && callCtx.Err() == context.DeadlineExceeded {
+			return toolTimeoutMessage(call.Name, a.toolCallTimeout), true
+		}
+		// A tool may hand back a fully-formed, model-facing error message that
+		// should be surfaced verbatim (e.g. an MCP IsError result) rather than
+		// re-wrapped with the generic "Error: " prefix.
+		var tre *ToolResultError
+		if errors.As(err, &tre) {
+			return tre.Text, true
+		}
 		return fmt.Sprintf("Error: %v", err), true
 	}
 
 	return res, false
+}
+
+// toolTimeoutMessage builds a clear, actionable message the model can respond to
+// after a tool call exceeds the per-call timeout.
+func toolTimeoutMessage(name string, d time.Duration) string {
+	return fmt.Sprintf("[ERROR] Tool %q timed out after %s. It did not return in time and may be hung or overloaded. Try a narrower request; for long-running shell work use the bash tool's timeout_ms parameter.", name, d)
 }
 
 // Messages returns the current message history.
@@ -691,7 +769,7 @@ func (a *Agent) buildCompactionPrompt(messages []Message) string {
 		case RoleTool:
 			content := msg.Content
 			if len(content) > 500 {
-				content = content[:500] + "... [truncated]"
+				content = trimToRuneBoundary(content, 500) + "... [truncated]"
 			}
 			sb.WriteString(fmt.Sprintf("**Tool result** (%s): %s\n\n", msg.Name, content))
 		}
@@ -753,7 +831,7 @@ func (a *Agent) CompactHistory() string {
 			if msg.Content != "" && (msg.Role == RoleUser || msg.Role == RoleAssistant) {
 				content := msg.Content
 				if len(content) > 100 {
-					content = content[:100] + "..."
+					content = trimToRuneBoundary(content, 100) + "..."
 				}
 				parts = append(parts, string(msg.Role)+": "+content)
 			}

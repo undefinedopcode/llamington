@@ -1,0 +1,257 @@
+package llamington
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/undefinedopcode/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/pkg/jsonrpc"
+)
+
+// PermissionDialog state for the permission prompt.
+type PermissionDialog struct {
+	RequestID    *jsonrpc.RequestID
+	ToolCall     acp.ToolCallInfo
+	Options      []acp.PermissionOption
+	Selected     int
+	ContentLines []string // Pre-rendered content lines for scrolling
+	ScrollOffset int      // Current scroll position
+	MaxVisible   int      // Max visible lines in content area
+}
+
+func (d *PermissionDialog) Update(m Model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	maxScroll := len(d.ContentLines) - d.MaxVisible
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+
+	switch msg.Type {
+	case tea.KeyUp:
+		if d.Selected > 0 {
+			d.Selected--
+		}
+	case tea.KeyDown:
+		if d.Selected < len(d.Options)-1 {
+			d.Selected++
+		}
+	case tea.KeyEnter:
+		selected := d.Options[d.Selected]
+		resp := &acp.RequestPermissionResponse{
+			Outcome: acp.PermissionOutcome{
+				Type:     "selected",
+				OptionID: selected.ID,
+			},
+		}
+		m.client.RespondToRequest(d.RequestID, resp)
+		m.permDialog = nil
+	case tea.KeyEsc:
+		resp := &acp.RequestPermissionResponse{
+			Outcome: acp.PermissionOutcome{
+				Type: "cancelled",
+			},
+		}
+		m.client.RespondToRequest(d.RequestID, resp)
+		m.permDialog = nil
+	case tea.KeyRunes:
+		switch string(msg.Runes) {
+		case "j": // Scroll content down
+			if d.ScrollOffset < maxScroll {
+				d.ScrollOffset++
+			}
+		case "k": // Scroll content up
+			if d.ScrollOffset > 0 {
+				d.ScrollOffset--
+			}
+		}
+	case tea.KeyPgDown:
+		d.ScrollOffset += d.MaxVisible
+		if d.ScrollOffset > maxScroll {
+			d.ScrollOffset = maxScroll
+		}
+	case tea.KeyPgUp:
+		d.ScrollOffset -= d.MaxVisible
+		if d.ScrollOffset < 0 {
+			d.ScrollOffset = 0
+		}
+	}
+	return m, m.listenForMessages()
+}
+
+func (d *PermissionDialog) Render(m Model) string {
+	var b strings.Builder
+
+	// Use most of window width, with some padding
+	maxWidth := m.width - 12
+	if maxWidth < 60 {
+		maxWidth = 60
+	}
+
+	b.WriteString(m.styles.DialogTitle.Render(" Permission Required "))
+	b.WriteString("\n\n")
+
+	// Tool name
+	toolName := shortenToolName(d.ToolCall.Name)
+	b.WriteString(fmt.Sprintf("Tool: %s\n", toolName))
+
+	// Scrollable content area
+	if len(d.ContentLines) > 0 {
+		b.WriteString("\n")
+
+		// Calculate visible range
+		start := d.ScrollOffset
+		end := start + d.MaxVisible
+		if end > len(d.ContentLines) {
+			end = len(d.ContentLines)
+		}
+
+		// Show scroll indicator if needed
+		if start > 0 {
+			b.WriteString(m.styles.ToolSummary.Render("  ↑ more above"))
+			b.WriteString("\n")
+		}
+
+		// Render visible lines (already styled, don't truncate - let dialog box handle it)
+		for i := start; i < end; i++ {
+			b.WriteString(d.ContentLines[i])
+			b.WriteString("\n")
+		}
+
+		// Show scroll indicator if needed
+		if end < len(d.ContentLines) {
+			b.WriteString(m.styles.ToolSummary.Render(fmt.Sprintf("  ↓ %d more lines", len(d.ContentLines)-end)))
+			b.WriteString("\n")
+		}
+	}
+
+	b.WriteString("\n")
+
+	// Options
+	for i, opt := range d.Options {
+		cursor := "  "
+		style := m.styles.OptionItem
+		if i == d.Selected {
+			cursor = "> "
+			style = m.styles.SelectedOpt
+		}
+		b.WriteString(style.Render(fmt.Sprintf("%s%s", cursor, opt.Label)))
+		b.WriteString("\n")
+	}
+
+	// Help text
+	helpText := "[↑/↓] Select  [Enter] Confirm  [Esc] Cancel"
+	if len(d.ContentLines) > d.MaxVisible {
+		helpText = "[j/k] Scroll  [↑/↓] Select  [Enter] Confirm  [Esc] Cancel"
+	}
+	b.WriteString("\n" + m.styles.ToolSummary.Render(helpText))
+
+	return m.styles.DialogBox.Width(maxWidth).Render(b.String())
+}
+
+// prepareContent generates the content lines for the permission dialog
+// with syntax highlighting for edit (diff) and write (code) operations.
+func (d *PermissionDialog) prepareContent(m Model) []string {
+	name := strings.ToLower(d.ToolCall.Name)
+	input := d.ToolCall.RawInput
+	var lines []string
+
+	switch {
+	case strings.Contains(name, "edit"):
+		// Show diff view
+		filePath := extractJSONField(input, "file_path")
+		oldStr := extractJSONField(input, "old_string")
+		newStr := extractJSONField(input, "new_string")
+
+		if filePath != "" {
+			lines = append(lines, m.styles.ToolSummary.Render("File: "+shortPath(filePath)))
+			lines = append(lines, "")
+		}
+
+		if oldStr != "" || newStr != "" {
+			ops := diffLines(strings.Split(oldStr, "\n"), strings.Split(newStr, "\n"))
+			for _, op := range ops {
+				highlighted := highlightLine(op.Content, filePath, m.styles.ChromaStyle)
+				switch op.Kind {
+				case DiffEqual:
+					lines = append(lines, m.styles.ToolDetailText.Render("  "+highlighted))
+				case DiffDelete:
+					lines = append(lines, m.styles.ToolDiffRemove.Render("- "+highlighted))
+				case DiffInsert:
+					lines = append(lines, m.styles.ToolDiffAdd.Render("+ "+highlighted))
+				}
+			}
+		}
+
+	case strings.Contains(name, "write"):
+		// Show code content
+		filePath := extractJSONField(input, "file_path")
+		content := extractJSONField(input, "content")
+
+		if filePath != "" {
+			lines = append(lines, m.styles.ToolSummary.Render("File: "+shortPath(filePath)))
+			lines = append(lines, "")
+		}
+
+		if content != "" {
+			for _, line := range strings.Split(content, "\n") {
+				lines = append(lines, m.styles.ToolDetailText.Render(line))
+			}
+		}
+
+	case strings.Contains(name, "bash"):
+		// Show command
+		command := extractJSONField(input, "command")
+		if command != "" {
+			lines = append(lines, m.styles.ToolSummary.Render("Command:"))
+			for _, line := range strings.Split(command, "\n") {
+				lines = append(lines, "  "+line)
+			}
+		}
+
+	case strings.Contains(name, "replace_lines"):
+		// Show file, line range, and new content
+		filePath := extractJSONField(input, "file_path")
+		startLine := extractJSONField(input, "start_line")
+		endLine := extractJSONField(input, "end_line")
+		newContent := extractJSONField(input, "new_content")
+
+		if filePath != "" {
+			lines = append(lines, m.styles.ToolSummary.Render("File: "+shortPath(filePath)))
+		}
+		if startLine != "" && endLine != "" {
+			lines = append(lines, m.styles.ToolSummary.Render(fmt.Sprintf("Lines: %s-%s", startLine, endLine)))
+		}
+		lines = append(lines, "")
+
+		if newContent != "" {
+			lines = append(lines, m.styles.ToolSummary.Render("New content:"))
+			for _, line := range strings.Split(newContent, "\n") {
+				highlighted := highlightLine(line, filePath, m.styles.ChromaStyle)
+				lines = append(lines, m.styles.ToolDiffAdd.Render("+ "+highlighted))
+			}
+		}
+
+	default:
+		// Generic JSON display
+		if input != "" {
+			lines = append(lines, m.styles.ToolSummary.Render("Input:"))
+			// Pretty print JSON if possible
+			var prettyJSON map[string]any
+			if err := json.Unmarshal([]byte(input), &prettyJSON); err == nil {
+				for k, v := range prettyJSON {
+					vStr := fmt.Sprintf("%v", v)
+					if len(vStr) > 50 {
+						vStr = vStr[:47] + "..."
+					}
+					lines = append(lines, fmt.Sprintf("  %s: %s", k, vStr))
+				}
+			} else {
+				lines = append(lines, "  "+input)
+			}
+		}
+	}
+
+	return lines
+}

@@ -1,0 +1,580 @@
+package llamington
+
+import (
+	"fmt"
+	"math/rand"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/glamour"
+	gansi "github.com/charmbracelet/glamour/ansi"
+	gstyles "github.com/charmbracelet/glamour/styles"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/reflow/wordwrap"
+
+	"github.com/undefinedopcode/ollama-acp/internal/acp"
+)
+
+// updateMarkdownRenderer creates or updates the markdown renderer for the current width.
+func (m *Model) updateMarkdownRenderer() {
+	// Leave room for margins (4) plus the "⬢ " label prefix (2 columns) that
+	// precedes the first line of every assistant message. Without subtracting
+	// the label indent, glamour wraps at m.width-4 but the first line is
+	// actually prefixed by "⬢ ", so its last word overflows the viewport's
+	// content area and soft-wraps onto an extra line — producing a spurious
+	// blank line break before the next wrapped line. Wrapping narrower by
+	// the indent keeps the first line within the content area.
+	width := m.width - 4 - 2
+	if width < 40 {
+		width = 40
+	}
+
+	// Use light or dark glamour style based on theme
+	styleName := "dark"
+	if IsLightTheme(m.themeName) {
+		styleName = "light"
+	}
+
+	// Glamour's "dark"/"light" standard styles apply a 2-space document
+	// margin to every rendered line. That margin is applied per-line and
+	// wrapped in ANSI colour escapes, which made it difficult to strip after
+	// rendering. Instead, start from the standard style config and disable
+	// the document margin outright so output starts flush at column 0.
+	cfg := *gstyles.DefaultStyles[styleName]
+	margin := uint(0)
+	cfg.Document.Margin = &margin
+
+	// Recolor the stock config from the active theme so headings, links,
+	// blockquotes and fenced code follow /theme instead of the fixed
+	// dark/light palette.
+	m.applyThemeToMarkdown(&cfg)
+
+	renderer, _ := glamour.NewTermRenderer(
+		glamour.WithStyles(cfg),
+		glamour.WithWordWrap(width),
+	)
+	m.mdRenderer = renderer
+}
+
+// applyThemeToMarkdown overrides heading, link, blockquote and code-fence
+// colors on a glamour StyleConfig from the current theme's palette. Heading
+// colors reuse the assistant accent, links the user accent, blockquotes the
+// muted summary color, and code fences the theme's chroma style (THEME-2). Only
+// non-empty overrides are applied so the stock config supplies the rest.
+func (m *Model) applyThemeToMarkdown(cfg *gansi.StyleConfig) {
+	heading := fgHexString(m.styles.AssistantLabel)
+	link := fgHexString(m.styles.UserLabel)
+	quote := fgHexString(m.styles.ToolSummary)
+
+	setColor := func(p *gansi.StylePrimitive, hex string) {
+		if hex == "" {
+			return
+		}
+		c := hex
+		p.Color = &c
+	}
+
+	if heading != "" {
+		for _, h := range []*gansi.StyleBlock{&cfg.H1, &cfg.H2, &cfg.H3, &cfg.H4, &cfg.H5, &cfg.H6} {
+			setColor(&h.StylePrimitive, heading)
+		}
+	}
+	setColor(&cfg.Link, link)
+	setColor(&cfg.BlockQuote.StylePrimitive, quote)
+
+	// Route fenced code blocks through the theme's chroma style. Clearing
+	// Chroma forces glamour to honor Theme (a non-nil Chroma overrides it).
+	cfg.CodeBlock.Chroma = nil
+	cfg.CodeBlock.Theme = m.styles.ChromaStyle
+}
+
+// fgHexString returns the hex string of a lipgloss style's foreground color, or
+// "" if it is unset or not a plain hex color. All theme styles set foregrounds
+// via lipgloss.Color("#..."), so this recovers the palette slot for renderers
+// (glamour) that need raw hex rather than a lipgloss style.
+func fgHexString(s lipgloss.Style) string {
+	if c, ok := s.GetForeground().(lipgloss.Color); ok {
+		return string(c)
+	}
+	return ""
+}
+
+// renderMarkdown renders markdown content, falling back to plain text on error.
+func (m Model) renderMarkdown(content string) string {
+	if m.mdRenderer == nil {
+		return content
+	}
+
+	rendered, err := m.mdRenderer.Render(content)
+	if err != nil {
+		return content
+	}
+
+	// Trim leading/trailing newlines that glamour adds
+	return strings.Trim(rendered, "\n")
+}
+
+// View renders the UI.
+func (m Model) View() string {
+	if m.width == 0 {
+		return "Initializing..."
+	}
+
+	var b strings.Builder
+
+	// Main chat area
+	b.WriteString(m.viewport.View())
+	b.WriteString("\n")
+
+	// Status line
+	status := m.renderStatus()
+	b.WriteString(status)
+	b.WriteString("\n")
+
+	// Input area
+	b.WriteString(m.textarea.View())
+
+	// Overlay the single active dialog, if any.
+	if d := m.activeDialog(); d != nil {
+		return m.overlayDialog(b.String(), d.Render(m))
+	}
+
+	return b.String()
+}
+
+// overlayDialog centers a dialog on top of the output, preserving the chat
+// content on both sides of the dialog rather than blanking the full width of
+// every row the dialog occupies.
+//
+// Each overlaid row is rebuilt as: originalLeft (startX cells) + dialogLine +
+// originalRight (everything past startX+dialogWidth). The slicing is
+// ANSI-aware via x/ansi so styled chat text keeps its escape codes intact.
+func (m Model) overlayDialog(output, dialog string) string {
+	lines := strings.Split(dialog, "\n")
+	// The dialog box width is the widest line — using lines[0] alone breaks
+	// when the first line (e.g. a title) is narrower than the body.
+	dialogWidth := 0
+	for _, l := range lines {
+		if w := lipgloss.Width(l); w > dialogWidth {
+			dialogWidth = w
+		}
+	}
+	startY := (m.height - len(lines)) / 2
+	startX := (m.width - dialogWidth) / 2
+	if startX < 0 {
+		startX = 0
+	}
+
+	outputLines := strings.Split(output, "\n")
+
+	for i, line := range lines {
+		y := startY + i
+		if y < 0 || y >= len(outputLines) {
+			continue
+		}
+		orig := outputLines[y]
+		lineWidth := lipgloss.Width(line)
+
+		// Left portion of the original row: first startX cells. Truncate
+		// keeps the leading n cells and drops the rest (tail = "").
+		leftPart := ansi.Truncate(orig, startX, "")
+
+		// Right portion of the original row: everything past the dialog.
+		// TruncateLeft drops the leading n cells and returns the remainder,
+		// so passing (startX + dialogWidth) yields the tail of the row.
+		// We pad the dialog line to dialogWidth so the right portion aligns
+		// even when this particular line is narrower than the box.
+		paddedLine := line + strings.Repeat(" ", max(0, dialogWidth-lineWidth))
+		rightPart := ansi.TruncateLeft(orig, startX+dialogWidth, "")
+
+		outputLines[y] = leftPart + paddedLine + rightPart
+	}
+	return strings.Join(outputLines, "\n")
+}
+
+func (m Model) renderChat() string {
+	var b strings.Builder
+
+	// Reserve some space for borders/padding
+	wrapWidth := m.width - 4
+	if wrapWidth < 20 {
+		wrapWidth = 20
+	}
+
+	for i := range m.messages {
+		msg := &m.messages[i]
+		// True line offset of this message block within the rendered chat
+		// string, measured from the builder's actual newline count. Used for
+		// click-to-copy hit-testing; can never drift from the real layout.
+		startY := strings.Count(b.String(), "\n")
+
+		switch msg.Role {
+		case "banner":
+			b.WriteString(m.renderBanner())
+		case "user":
+			b.WriteString(m.styles.UserLabel.Render("❱ "))
+			wrapped := wordwrap.String(msg.Content, wrapWidth-5)
+			b.WriteString(m.styles.UserMessage.Render(wrapped))
+		case "assistant":
+			b.WriteString(m.styles.AssistantLabel.UnsetBold().Render("⬢") + " ")
+			b.WriteString(m.renderMarkdown(msg.Content))
+		case "system":
+			wrapped := wordwrap.String(msg.Content, wrapWidth)
+			b.WriteString(m.styles.SystemMessage.Render(wrapped))
+		case "command":
+			wrapped := wordwrap.String(msg.Content, wrapWidth-3) // Account for border
+			b.WriteString(m.styles.CommandOutput.Render(wrapped))
+			b.WriteString("\n")
+		case "error":
+			wrapped := wordwrap.String(msg.Content, wrapWidth-3) // Account for border
+			b.WriteString(m.styles.ErrorBox.Render(wrapped))
+			b.WriteString("\n")
+		case "reasoning":
+			// Dynamic reasoning RAG context (blue border)
+			header := m.styles.ReasoningLabel.Render("RAG Context")
+			wrapped := wordwrap.String(msg.Content, wrapWidth-3) // Account for border
+			content := m.styles.ReasoningText.Render(wrapped)
+			b.WriteString(m.styles.ReasoningBorder.Render(header + "\n" + content))
+			b.WriteString("\n")
+		case "tool":
+			if msg.ToolCall != nil {
+				// The tool block's own hit-box (click to expand/collapse),
+				// measured from the builder's actual newline count so it can
+				// never drift from the real layout.
+				msg.ToolCall.RenderY = strings.Count(b.String(), "\n")
+				rendered := m.renderToolCall(msg.ToolCall)
+				b.WriteString(rendered)
+				msg.ToolCall.RenderHeight = strings.Count(rendered, "\n") + 1
+			}
+		}
+
+		// Record the message-level hit-box for click-to-copy. It spans from
+		// startY through (but not including) the trailing "\n\n" separator we
+		// add below — i.e. just the message content, so a click on blank space
+		// between messages doesn't count as hitting the prior message. Tool
+		// blocks own their own hit-box (handled in handleToolClick), so we
+		// exclude them here to avoid a single click both toggling a tool and
+		// copying its parent message.
+		endY := strings.Count(b.String(), "\n")
+		if msg.Role != "tool" && msg.Role != "banner" {
+			msg.RenderY = startY
+			msg.RenderHeight = endY - startY
+		}
+		b.WriteString("\n\n")
+	}
+
+	return b.String()
+}
+
+// renderStreamingBlock renders the in-progress assistant text held in
+// streamBuffer using the same label and markdown rendering as a committed
+// assistant message. It is composed onto the cached transcript prefix during
+// throttled live streaming.
+func (m Model) renderStreamingBlock() string {
+	label := m.styles.AssistantLabel.UnsetBold().Render("⬢") + " "
+	return label + m.renderMarkdown(m.streamBuffer.String())
+}
+
+// stopReasonNote returns a user-facing note for a turn stop reason that needs
+// explaining, or "" for normal endings. end_turn is the expected case, and
+// cancelled is already surfaced by the Ctrl+C path, so both are silent here.
+func stopReasonNote(reason string) string {
+	switch reason {
+	case string(acp.StopReasonMaxTurnRequests):
+		return "⚠ Stopped: reached the max turns limit before finishing. " +
+			"Increase `maxTurns` in your llamington config (or send another message to continue) to allow longer tasks."
+	case string(acp.StopReasonMaxTokens):
+		return "⚠ Stopped: reached the model's maximum output length."
+	case string(acp.StopReasonRefusal):
+		return "⚠ Stopped: the model declined to continue (refusal)."
+	default:
+		return ""
+	}
+}
+
+// formatConnectionError formats an error message with helpful suggestions.
+func (m Model) formatConnectionError(err error) string {
+	errStr := err.Error()
+	var b strings.Builder
+
+	b.WriteString("Connection Error\n\n")
+	b.WriteString(errStr)
+	b.WriteString("\n\n")
+
+	// Add suggestions based on error type
+	if strings.Contains(errStr, "connection refused") || strings.Contains(errStr, "cannot connect") {
+		b.WriteString("Suggestions:\n")
+		b.WriteString("  • Check that your model provider is running\n")
+		b.WriteString("  • For Ollama: run 'ollama serve' or check if Ollama app is running\n")
+		b.WriteString("  • For LM Studio/OpenAI: verify the server is started\n")
+		b.WriteString("  • Check your ~/.llamington/settings.json for correct providerUrl\n")
+	} else if strings.Contains(errStr, "timeout") {
+		b.WriteString("Suggestions:\n")
+		b.WriteString("  • The model provider may be slow to respond\n")
+		b.WriteString("  • Check if the model is still loading\n")
+		b.WriteString("  • Verify network connectivity\n")
+	} else if strings.Contains(errStr, "404") || strings.Contains(errStr, "not found") {
+		b.WriteString("Suggestions:\n")
+		b.WriteString("  • The model may not be installed\n")
+		b.WriteString("  • For Ollama: run 'ollama pull <model-name>'\n")
+		b.WriteString("  • Check model name in ~/.llamington/settings.json\n")
+	} else {
+		b.WriteString("Check ~/.llamington/settings.json for configuration issues.\n")
+	}
+
+	b.WriteString("\nPress /exit to quit.")
+	return b.String()
+}
+
+// initBannerState chooses the banner's random elements (face, tip, and the two
+// sprinkle rows) once. It is called whenever a banner marker is added to the
+// chat so those elements stay fixed while the banner restyles/rewraps on
+// /theme and resize.
+func (m *Model) initBannerState() {
+	faces := []string{
+		"◠  ‿  ◠", // happy
+		"◉  ◡  ◉", // excited
+		"◠  _  ◠", // thinking
+		"●  ◕  ●", // focused
+		"◠  ω  ◠", // cute
+		"◕  ‿  ◕", // cheerful
+		"◉  ◠  ◉", // surprised
+		"◠  ▽  ◠", // content
+	}
+	m.bannerFace = faces[rand.Intn(len(faces))]
+
+	tips := []string{
+		"Press Ctrl+O to switch models",
+		"Type / to open the command picker",
+		"Use /resume to continue a past session",
+		"Press Ctrl+C to cancel a streaming response",
+		"Use Tab to toggle tool expansion",
+		"Try /prompt to customize the system prompt",
+		"Press Up/Down arrows for input history",
+		"Use /theme to change the color scheme",
+		"Try Shift+Tab to expand all tool details",
+		"Use /tasks to check background operations",
+	}
+	m.bannerTip = tips[rand.Intn(len(tips))]
+
+	// Generate random sprinkle positions for coconut flakes.
+	sprinkleChars := []string{"░", "·", "•", "°"}
+	sprinkleRow := func() string {
+		row := "│"
+		for i := 0; i < 9; i++ {
+			if rand.Intn(4) == 0 {
+				row += sprinkleChars[rand.Intn(len(sprinkleChars))]
+			} else {
+				row += "░"
+			}
+		}
+		return row + "│"
+	}
+	m.bannerLine2 = sprinkleRow()
+	m.bannerLine4 = sprinkleRow()
+}
+
+// bannerMessage seeds the banner's random state and returns the role-only chat
+// marker for it. The actual styling/wrapping happens in renderBanner at render
+// time so the banner tracks the current theme and terminal width.
+func (m *Model) bannerMessage() ChatMessage {
+	m.initBannerState()
+	return ChatMessage{Role: "banner", Timestamp: time.Now()}
+}
+
+func (m Model) renderBanner() string {
+	// Fall back to freshly generated state if a banner marker predates the
+	// stored state (e.g. a resumed session before initBannerState ran).
+	face := m.bannerFace
+	line2 := m.bannerLine2
+	line4 := m.bannerLine4
+	tip := m.bannerTip
+	if face == "" {
+		m.initBannerState()
+		face, line2, line4, tip = m.bannerFace, m.bannerLine2, m.bannerLine4, m.bannerTip
+	}
+
+	// Cute lamington ASCII art - a happy chocolate-coated coconut cube
+	logoLines := []string{
+		"╭─────────╮",
+		line2,
+		"│ " + face + " │",
+		line4,
+		"╰─O─────O─╯",
+	}
+
+	logoStyle := m.styles.BannerLogo
+	title := m.styles.BannerTitle.Render("Llamington")
+	version := m.styles.BannerVersion.Render("v" + Version)
+	labelStyle := m.styles.BannerVersion
+
+	activeModel := m.config.ActiveModel()
+	model := m.styles.BannerModel.Render(activeModel.Name)
+	cwd := m.styles.BannerDir.Render(m.cwd)
+	tipStyle := m.styles.BannerTip.Render("💡 " + tip)
+
+	// Text lines to show next to the logo
+	textLines := []string{
+		"",
+		title + " " + version,
+		labelStyle.Render("Model: ") + model,
+		labelStyle.Render("Dir:   ") + cwd,
+	}
+
+	// Combine logo and text side by side
+	var content strings.Builder
+	for i, logoLine := range logoLines {
+		content.WriteString(logoStyle.Render(logoLine))
+		content.WriteString("  ")
+		if i < len(textLines) {
+			content.WriteString(textLines[i])
+		}
+		content.WriteString("\n")
+	}
+
+	// Add tip line below the logo
+	content.WriteString("  ")
+	content.WriteString(tipStyle)
+	content.WriteString("\n")
+
+	// Calculate box width
+	boxWidth := m.width - 4
+	if boxWidth < 40 {
+		boxWidth = 40
+	}
+
+	boxStyle := lipgloss.NewStyle().
+		Padding(0, 1).
+		Width(boxWidth).Height(6)
+
+	return boxStyle.Render(content.String())
+}
+
+func (m Model) renderStatus() string {
+	// Choose accent: blue when connected, red when disconnected
+	accentStyle := m.styles.StatusAccent
+	if !m.connected {
+		accentStyle = m.styles.ErrorStyle
+	}
+
+	// Left side: ⬢ Connected/Disconnected or spinner + thinking
+	var leftStr string
+	if m.pendingPrompt {
+		leftStr = m.spinner.View() + m.styles.StatusLabel.Render("thinking...")
+	} else {
+		stateText := "Connected"
+		if !m.connected {
+			stateText = "Disconnected"
+		}
+		// Shell mode: when the current input starts with "!", indicate
+		// that submitting will run it in the shell rather than prompt
+		// the model. The connection is unaffected; only the label changes.
+		if m.connected && strings.HasPrefix(m.textarea.Value(), "!") {
+			stateText = "Shell mode"
+		}
+		leftStr = accentStyle.Render("⬢") + " " + m.styles.StatusLabel.Render(stateText)
+	}
+	leftWidth := lipgloss.Width(leftStr)
+
+	// Right info parts (only when connected)
+	gradient := "░▒▓█"
+	var rightParts []string
+	if m.connected {
+		activeModel := m.config.ActiveModel()
+		if activeModel.Name != "" {
+			rightParts = append(rightParts, activeModel.Name)
+		}
+		if m.gitBranch != "" {
+			rightParts = append(rightParts, m.gitBranch)
+		}
+		if m.contextMaxTokens > 0 && m.contextTokens > 0 {
+			pct := float64(m.contextTokens) / float64(m.contextMaxTokens) * 100
+			rightParts = append(rightParts, fmt.Sprintf("ctx %.0f%%", pct))
+		}
+		if m.turnCount > 0 {
+			rightParts = append(rightParts, fmt.Sprintf("~%d turns", m.turnCount))
+		}
+		if taskCount := m.handlers.TaskCount(); taskCount > 0 {
+			rightParts = append(rightParts, fmt.Sprintf("%d tasks", taskCount))
+		}
+	}
+
+	rightStr := ""
+	rightWidth := 0
+	if len(rightParts) > 0 {
+		rightStr = m.styles.StatusInfo.Render(strings.Join(rightParts, " | "))
+		rightWidth = lipgloss.Width(rightStr)
+	}
+
+	// Calculate fill: ⬢(1) + space(1) + label + space(1) + fill + space(1) + info + space(1) + gradient(4)
+	usedWidth := leftWidth
+	if rightWidth > 0 {
+		usedWidth += 1 + rightWidth // " " + info
+	}
+	usedWidth += 1 + 4 // " " + gradient
+
+	fillCount := m.width - usedWidth
+	// Narrow terminal: drop right info if fill < 3
+	if fillCount < 3 && rightWidth > 0 {
+		rightStr = ""
+		rightWidth = 0
+		usedWidth = leftWidth + 1 + 4
+		fillCount = m.width - usedWidth
+	}
+	// Still too narrow: drop gradient
+	if fillCount < 3 {
+		gradient = ""
+		usedWidth = leftWidth
+		if rightWidth > 0 {
+			usedWidth += 1 + rightWidth
+		}
+		fillCount = m.width - usedWidth
+	}
+	if fillCount < 0 {
+		fillCount = 0
+	}
+
+	var b strings.Builder
+	b.WriteString(leftStr)
+	if fillCount > 0 {
+		b.WriteString(" ")
+		b.WriteString(accentStyle.Render(strings.Repeat("┄", fillCount)))
+	}
+	if rightStr != "" {
+		b.WriteString(" ")
+		b.WriteString(rightStr)
+	}
+	if gradient != "" {
+		b.WriteString(" ")
+		b.WriteString(accentStyle.Render(gradient))
+	}
+
+	result := b.String()
+
+	// Append a single extra line below the status bar for transient notices.
+	// Prefer the copy confirmation while it's active; otherwise show the last
+	// error. Keeping them mutually exclusive avoids pushing the textarea down
+	// by more than one line (the viewport is sized for height-6 assuming a
+	// single status line, so we never stack both).
+	if m.copyFlash != "" {
+		result += "\n" + m.styles.StatusInfo.Render(m.copyFlash)
+	} else if m.lastError != "" {
+		result += "\n" + m.styles.ErrorStyle.Render("Error: "+m.lastError)
+	}
+
+	return result
+}
+
+// getGitBranch returns the current git branch for the given directory,
+// or an empty string if not in a git repo or on error.
+func getGitBranch(cwd string) string {
+	cmd := exec.Command("git", "rev-parse", "--abbrev-ref", "HEAD")
+	cmd.Dir = cwd
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}

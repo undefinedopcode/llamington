@@ -1,0 +1,149 @@
+package llamington
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/undefinedopcode/ollama-acp/internal/config"
+	"github.com/undefinedopcode/ollama-acp/internal/transcript"
+)
+
+// SessionDialog state for the session resume picker.
+type SessionDialog struct {
+	Sessions []SessionItem // Available sessions
+	Selected int           // Currently selected index
+}
+
+// SessionItem represents a session in the resume picker.
+type SessionItem struct {
+	ID        string
+	Path      string
+	StartTime time.Time
+	Preview   string
+}
+
+// SessionsLoadedMsg is sent when sessions are loaded.
+type SessionsLoadedMsg struct {
+	Sessions []SessionItem
+	Err      error
+}
+
+// showSessionDialog loads sessions and shows the picker.
+func (m *Model) showSessionDialog() tea.Cmd {
+	currentSessionID := m.sessionID // Capture for closure
+	cwd := m.cwd
+	transcriptDir := m.config.TranscriptDir
+	if transcriptDir == "" {
+		transcriptDir = config.DefaultConfig().TranscriptDir
+	}
+	return func() tea.Msg {
+		sessions, err := transcript.ListSessions(transcriptDir, cwd)
+		if err != nil {
+			return SessionsLoadedMsg{Err: err}
+		}
+
+		// Filter out current session
+		var items []SessionItem
+		for _, s := range sessions {
+			if s.ID == currentSessionID {
+				continue // Skip current session
+			}
+			items = append(items, SessionItem{
+				ID:        s.ID,
+				Path:      s.Path,
+				StartTime: s.StartTime,
+				Preview:   s.Preview,
+			})
+		}
+		return SessionsLoadedMsg{Sessions: items}
+	}
+}
+
+// Update handles input in the session picker.
+func (d *SessionDialog) Update(m Model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.KeyUp:
+		if d.Selected > 0 {
+			d.Selected--
+		}
+	case tea.KeyDown:
+		if d.Selected < len(d.Sessions)-1 {
+			d.Selected++
+		}
+	case tea.KeyEnter:
+		if len(d.Sessions) > 0 {
+			selected := d.Sessions[d.Selected]
+			m.sessionDialog = nil
+			return m, m.loadSession(selected.Path)
+		}
+		m.sessionDialog = nil
+	case tea.KeyEsc:
+		m.sessionDialog = nil
+	}
+	return m, m.listenForMessages()
+}
+
+// SessionLoadedMsg is sent when a session transcript is loaded.
+type SessionLoadedMsg struct {
+	Messages []transcript.ConversationMessage
+	Err      error
+}
+
+// loadSession loads conversation from a transcript file.
+func (m *Model) loadSession(path string) tea.Cmd {
+	return func() tea.Msg {
+		messages, err := transcript.LoadConversation(path)
+		return SessionLoadedMsg{Messages: messages, Err: err}
+	}
+}
+
+func (d *SessionDialog) Render(m Model) string {
+	var b strings.Builder
+
+	b.WriteString(m.styles.DialogTitle.Render(" Resume Session "))
+	b.WriteString("\n\n")
+
+	// Show sessions (limit to fit screen)
+	maxItems := 10
+	if len(d.Sessions) < maxItems {
+		maxItems = len(d.Sessions)
+	}
+
+	for i := 0; i < maxItems; i++ {
+		sess := d.Sessions[i]
+
+		// Format time
+		timeStr := sess.StartTime.Format("Jan 02 15:04")
+
+		// Build line
+		preview := sess.Preview
+		if preview == "" {
+			preview = "(empty session)"
+		}
+		line := fmt.Sprintf("%s  %s", timeStr, preview)
+
+		// Truncate if too long
+		maxWidth := 60
+		if len(line) > maxWidth {
+			line = line[:maxWidth-3] + "..."
+		}
+
+		if i == d.Selected {
+			b.WriteString(m.styles.SelectedOpt.Render("> " + line))
+		} else {
+			b.WriteString("  " + line)
+		}
+		b.WriteString("\n")
+	}
+
+	if len(d.Sessions) > maxItems {
+		b.WriteString(fmt.Sprintf("\n  ... and %d more", len(d.Sessions)-maxItems))
+	}
+
+	b.WriteString("\n\n[↑/↓] Select  [Enter] Resume  [Esc] Cancel")
+
+	return m.styles.DialogBox.Render(b.String())
+}

@@ -172,14 +172,20 @@ func (d *PermissionDialog) prepareContent(m Model) []string {
 		if oldStr != "" || newStr != "" {
 			ops := diffLines(strings.Split(oldStr, "\n"), strings.Split(newStr, "\n"))
 			for _, op := range ops {
-				highlighted := highlightLine(op.Content, filePath, m.styles.ChromaStyle)
+				// Render the diff preview as plain text wrapped in a single
+				// lipgloss foreground rather than chroma-highlighted content:
+				// chroma emits its own foregrounds and resets, so wrapping it
+				// in ToolDiffAdd/Remove leaked the base color after the first
+				// reset (only the +/- prefix stayed colored). Plain text keeps
+				// each diff line a coherent solid green/red (THEME-8).
+				content := expandTabs(op.Content, 4)
 				switch op.Kind {
 				case DiffEqual:
-					lines = append(lines, m.styles.ToolDetailText.Render("  "+highlighted))
+					lines = append(lines, m.styles.ToolDetailText.Render("  "+content))
 				case DiffDelete:
-					lines = append(lines, m.styles.ToolDiffRemove.Render("- "+highlighted))
+					lines = append(lines, m.styles.ToolDiffRemove.Render("- "+content))
 				case DiffInsert:
-					lines = append(lines, m.styles.ToolDiffAdd.Render("+ "+highlighted))
+					lines = append(lines, m.styles.ToolDiffAdd.Render("+ "+content))
 				}
 			}
 		}
@@ -228,8 +234,10 @@ func (d *PermissionDialog) prepareContent(m Model) []string {
 		if newContent != "" {
 			lines = append(lines, m.styles.ToolSummary.Render("New content:"))
 			for _, line := range strings.Split(newContent, "\n") {
-				highlighted := highlightLine(line, filePath, m.styles.ChromaStyle)
-				lines = append(lines, m.styles.ToolDiffAdd.Render("+ "+highlighted))
+				// Plain text keeps each added line a coherent solid green;
+				// see the edit-diff branch above for why chroma highlighting is
+				// dropped in the permission preview (THEME-8).
+				lines = append(lines, m.styles.ToolDiffAdd.Render("+ "+expandTabs(line, 4)))
 			}
 		}
 

@@ -18,10 +18,12 @@ import (
 	"github.com/charmbracelet/glamour"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/version"
 )
 
-// Version is the current version of llamington.
-const Version = "0.1.1"
+// Version is the current version of llamington, shared with the server via
+// internal/version (override with -ldflags at build time).
+var Version = version.Version
 
 // ChatMessage represents a message in the chat.
 type ChatMessage struct {
@@ -178,13 +180,10 @@ func NewModel(client *Client, handlers *Handlers, config *Config, teaChan chan t
 		FPS:    time.Second / 4, // 4 FPS — gentle on CPU while still animated
 	}
 
-	// Load theme from config or use default
-	themeName := config.Theme
-	if themeName == "" {
-		themeName = "default"
-	}
-	styles := GetTheme(themeName)
-	sp.Style = styles.Spinner
+	// Resolve the startup theme: an explicit config theme wins, otherwise pick
+	// dark vs light from the terminal background (THEME-7). applyTheme below
+	// installs every theme-dependent piece of state.
+	themeName := detectDefaultTheme(config.Theme)
 
 	// Load input history
 	history := NewHistory(500)
@@ -198,7 +197,7 @@ func NewModel(client *Client, handlers *Handlers, config *Config, teaChan chan t
 	projectCmdDir := filepath.Join(cwd, ".llamington", "commands")
 	customCommands := LoadCommands(globalCmdDir, projectCmdDir)
 
-	return Model{
+	m := Model{
 		client:         client,
 		handlers:       handlers,
 		config:         config,
@@ -210,12 +209,44 @@ func NewModel(client *Client, handlers *Handlers, config *Config, teaChan chan t
 		toolCalls:      make(map[string]*ToolCallState),
 		textarea:       ta,
 		spinner:        sp,
-		styles:         styles,
-		themeName:      themeName,
 		history:        history,
 		customCommands: customCommands,
 		listening:      &atomic.Bool{},
 	}
+	// Install styles, spinner, textarea styling and the markdown renderer for
+	// the resolved theme through the single applyTheme entry point.
+	m.applyTheme(themeName)
+	return m
+}
+
+// applyTheme rebuilds every theme-dependent piece of model state from the named
+// theme: the style set, spinner style, textarea styles, and the markdown
+// renderer, and it invalidates the cached streaming transcript. It is the one
+// place theming is applied, called from both NewModel and the /theme handler so
+// no stateful consumer can be missed.
+func (m *Model) applyTheme(name string) {
+	m.themeName = name
+	m.styles = GetTheme(name)
+	m.spinner.Style = m.styles.Spinner
+	m.applyTextareaStyles()
+	m.updateMarkdownRenderer()
+	// The cached streaming transcript prefix was rendered with the previous
+	// theme's styles and must be rebuilt (mirrors the resize path).
+	m.streamStaticValid = false
+}
+
+// applyTextareaStyles themes the input textarea from the active palette so the
+// prompt gutter, typed text, placeholder and cursor follow /theme (THEME-8).
+func (m *Model) applyTextareaStyles() {
+	m.textarea.FocusedStyle.Prompt = m.styles.InputPrompt
+	m.textarea.FocusedStyle.Text = m.styles.InputText
+	m.textarea.FocusedStyle.Placeholder = m.styles.InputPlaceholder
+	m.textarea.FocusedStyle.CursorLine = m.styles.InputText
+	m.textarea.BlurredStyle.Prompt = m.styles.StatusInfo
+	m.textarea.BlurredStyle.Text = m.styles.InputText
+	m.textarea.BlurredStyle.Placeholder = m.styles.InputPlaceholder
+	m.textarea.BlurredStyle.CursorLine = m.styles.InputText
+	m.textarea.Cursor.Style = m.styles.InputCursor
 }
 
 // Init initializes the model.

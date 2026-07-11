@@ -1,21 +1,232 @@
 package llamington
 
 import (
+	"fmt"
+
 	chromastyles "github.com/alecthomas/chroma/v2/styles"
 	"github.com/charmbracelet/lipgloss"
 )
 
-// Styles holds all UI styles.
+// Theme is a pure color palette. Every renderer (lipgloss, glamour, chroma and
+// the diff ANSI gutters) derives its colors from these slots via BuildStyles,
+// so a theme is described once here rather than as ~30 hand-copied lipgloss
+// styles. Adding a theme means filling in this struct, not restyling the UI.
+type Theme struct {
+	Name        string // theme identifier (matches ThemeNames)
+	IsLight     bool   // true for light-background terminals
+	ChromaStyle string // chroma v2 syntax style name (see chromaStyleName)
+
+	Bg        string // terminal background (contrast reference for badges)
+	Fg        string // primary foreground text
+	Muted     string // secondary text: system messages, tool summaries, info
+	Subtle    string // faint gray: borders, gray tool accent, context gutters
+	Accent    string // primary cool accent: user, reasoning, status, links
+	Warm      string // warm accent: assistant label, emphasis, headings
+	Green     string // additions, success
+	Red       string // removals, errors
+	Purple    string // dialog border / title accent
+	Selection string // selected-option background
+}
+
+// ThemeNames returns all available theme names.
+var ThemeNames = []string{"default", "light", "dracula", "solarized", "monokai", "nord", "gruvbox", "tokyonight", "catppuccin", "onedark", "github"}
+
+// themeFor returns the palette for the given theme name, falling back to the
+// default dark palette for unknown names.
+func themeFor(name string) Theme {
+	switch name {
+	case "light":
+		return lightTheme()
+	case "dracula":
+		return draculaTheme()
+	case "solarized":
+		return solarizedTheme()
+	case "monokai":
+		return monokaiTheme()
+	case "nord":
+		return nordTheme()
+	case "gruvbox":
+		return gruvboxTheme()
+	case "tokyonight":
+		return tokyonightTheme()
+	case "catppuccin":
+		return catppuccinTheme()
+	case "onedark":
+		return onedarkTheme()
+	case "github":
+		return githubDarkTheme()
+	default:
+		return defaultTheme()
+	}
+}
+
+// IsLightTheme reports whether the named theme has a light background.
+func IsLightTheme(name string) bool {
+	return themeFor(name).IsLight
+}
+
+// defaultThemeName resolves the theme to use at startup. An explicit config
+// theme always wins (so terminal detection never fights a user's choice); with
+// no configured theme it picks "default" on a dark terminal and "light" on a
+// light one. hasDark is lipgloss.HasDarkBackground(), injected for testability.
+func defaultThemeName(configTheme string, hasDark bool) string {
+	if configTheme != "" {
+		return configTheme
+	}
+	if hasDark {
+		return "default"
+	}
+	return "light"
+}
+
+// detectDefaultTheme resolves the startup theme name. It only queries the
+// terminal background (via lipgloss.HasDarkBackground) when the config leaves
+// the theme unset, so an explicit configured theme is never overridden.
+func detectDefaultTheme(configTheme string) string {
+	if configTheme != "" {
+		return configTheme
+	}
+	return defaultThemeName(configTheme, lipgloss.HasDarkBackground())
+}
+
+// GetTheme returns the derived style set for the given theme name.
+func GetTheme(name string) Styles {
+	return BuildStyles(themeFor(name))
+}
+
+// chromaStyleName validates a desired chroma style name against the chroma v2
+// registry and falls back to a sensible default (github for light themes,
+// monokai for dark) when the requested style is unavailable. This keeps syntax
+// highlighting coherent even if a chroma release drops a style we reference.
+func chromaStyleName(desired string, isLight bool) string {
+	if desired != "" {
+		if _, ok := chromastyles.Registry[desired]; ok {
+			return desired
+		}
+	}
+	if isLight {
+		return "github"
+	}
+	return "monokai"
+}
+
+// --- palette definitions (one ~15-line declaration per theme) ---------------
+
+func defaultTheme() Theme {
+	return Theme{
+		Name: "default", IsLight: false, ChromaStyle: "monokai",
+		Bg: "#1e1e1e", Fg: "#FFFFFF", Muted: "#888888", Subtle: "#666666",
+		Accent: "#87CEEB", Warm: "#FFB347", Green: "#32CD32", Red: "#FF6B6B",
+		Purple: "#874BFD", Selection: "#555555",
+	}
+}
+
+func lightTheme() Theme {
+	return Theme{
+		Name: "light", IsLight: true, ChromaStyle: "github",
+		Bg: "#FFFFFF", Fg: "#333333", Muted: "#666666", Subtle: "#999999",
+		Accent: "#0066CC", Warm: "#CC7A00", Green: "#228B22", Red: "#CC0000",
+		Purple: "#6A5ACD", Selection: "#6A5ACD",
+	}
+}
+
+func draculaTheme() Theme {
+	return Theme{
+		Name: "dracula", IsLight: false, ChromaStyle: "dracula",
+		Bg: "#282a36", Fg: "#f8f8f2", Muted: "#6272a4", Subtle: "#6272a4",
+		Accent: "#8be9fd", Warm: "#ffb86c", Green: "#50fa7b", Red: "#ff5555",
+		Purple: "#bd93f9", Selection: "#ff79c6",
+	}
+}
+
+func solarizedTheme() Theme {
+	// Solarized Dark (base03 background) — a dark theme despite the name.
+	return Theme{
+		Name: "solarized", IsLight: false, ChromaStyle: "solarized-dark",
+		Bg: "#002b36", Fg: "#839496", Muted: "#586e75", Subtle: "#586e75",
+		Accent: "#268bd2", Warm: "#b58900", Green: "#859900", Red: "#dc322f",
+		Purple: "#6c71c4", Selection: "#2aa198",
+	}
+}
+
+func monokaiTheme() Theme {
+	return Theme{
+		Name: "monokai", IsLight: false, ChromaStyle: "monokai",
+		Bg: "#272822", Fg: "#f8f8f2", Muted: "#75715e", Subtle: "#75715e",
+		Accent: "#66d9ef", Warm: "#fd971f", Green: "#a6e22e", Red: "#f92672",
+		Purple: "#ae81ff", Selection: "#f92672",
+	}
+}
+
+func nordTheme() Theme {
+	return Theme{
+		Name: "nord", IsLight: false, ChromaStyle: "nord",
+		Bg: "#2e3440", Fg: "#eceff4", Muted: "#4c566a", Subtle: "#4c566a",
+		Accent: "#88c0d0", Warm: "#ebcb8b", Green: "#a3be8c", Red: "#bf616a",
+		Purple: "#5e81ac", Selection: "#88c0d0",
+	}
+}
+
+func gruvboxTheme() Theme {
+	return Theme{
+		Name: "gruvbox", IsLight: false, ChromaStyle: "gruvbox",
+		Bg: "#282828", Fg: "#ebdbb2", Muted: "#928374", Subtle: "#928374",
+		Accent: "#83a598", Warm: "#fe8019", Green: "#b8bb26", Red: "#fb4934",
+		Purple: "#8ec07c", Selection: "#fe8019",
+	}
+}
+
+func tokyonightTheme() Theme {
+	return Theme{
+		Name: "tokyonight", IsLight: false, ChromaStyle: "tokyonight-night",
+		Bg: "#1a1b26", Fg: "#c0caf5", Muted: "#565f89", Subtle: "#565f89",
+		Accent: "#7dcfff", Warm: "#ff9e64", Green: "#9ece6a", Red: "#f7768e",
+		Purple: "#7aa2f7", Selection: "#bb9af7",
+	}
+}
+
+func catppuccinTheme() Theme {
+	// Catppuccin Mocha.
+	return Theme{
+		Name: "catppuccin", IsLight: false, ChromaStyle: "catppuccin-mocha",
+		Bg: "#1e1e2e", Fg: "#cdd6f4", Muted: "#a6adc8", Subtle: "#45475a",
+		Accent: "#89b4fa", Warm: "#fab387", Green: "#a6e3a1", Red: "#f38ba8",
+		Purple: "#cba6f7", Selection: "#94e2d5",
+	}
+}
+
+func onedarkTheme() Theme {
+	return Theme{
+		Name: "onedark", IsLight: false, ChromaStyle: "onedark",
+		Bg: "#282c34", Fg: "#abb2bf", Muted: "#5c6370", Subtle: "#5c6370",
+		Accent: "#61afef", Warm: "#d19a66", Green: "#98c379", Red: "#e06c75",
+		Purple: "#c678dd", Selection: "#56b6c2",
+	}
+}
+
+func githubDarkTheme() Theme {
+	return Theme{
+		Name: "github", IsLight: false, ChromaStyle: "github-dark",
+		Bg: "#0d1117", Fg: "#c9d1d9", Muted: "#8b949e", Subtle: "#8b949e",
+		Accent: "#58a6ff", Warm: "#d29922", Green: "#3fb950", Red: "#f85149",
+		Purple: "#58a6ff", Selection: "#a371f7",
+	}
+}
+
+// --- style derivation -------------------------------------------------------
+
+// Styles holds all UI styles derived from a Theme. Its exported shape is stable
+// so consumers across the package can read named roles without knowing the
+// palette. Every field is produced by BuildStyles.
 type Styles struct {
 	// Chat area
 	UserLabel      lipgloss.Style
 	UserMessage    lipgloss.Style
 	AssistantLabel lipgloss.Style
-	AssistantMsg   lipgloss.Style
 	SystemMessage  lipgloss.Style
 	CommandOutput  lipgloss.Style
 
-	// Dynamic reasoning RAG context (blue border)
+	// Dynamic reasoning RAG context (accent border)
 	ReasoningBorder lipgloss.Style
 	ReasoningLabel  lipgloss.Style
 	ReasoningText   lipgloss.Style
@@ -44,15 +255,19 @@ type Styles struct {
 	SelectedOpt lipgloss.Style
 
 	// Input area
-	InputBox   lipgloss.Style
-	StatusBar  lipgloss.Style
 	ErrorStyle lipgloss.Style
 	ErrorBox   lipgloss.Style // Error messages with left border
 
 	// Status line (tool-header style)
-	StatusAccent lipgloss.Style // Blue accent for hexagon, fill, gradient
-	StatusLabel  lipgloss.Style // Bold white for connection label
+	StatusAccent lipgloss.Style // Accent for hexagon, fill, gradient
+	StatusLabel  lipgloss.Style // Bold text for connection label
 	StatusInfo   lipgloss.Style // Dimmer for right-side info (model, branch, turns)
+
+	// Textarea (input) styles derived from the palette (THEME-8)
+	InputPrompt      lipgloss.Style // prompt gutter
+	InputText        lipgloss.Style // typed text
+	InputPlaceholder lipgloss.Style // placeholder text
+	InputCursor      lipgloss.Style // block cursor
 
 	// Spinner style (streaming activity indicator)
 	Spinner lipgloss.Style
@@ -64,1324 +279,180 @@ type Styles struct {
 	BannerModel   lipgloss.Style // active model name
 	BannerDir     lipgloss.Style // working directory
 	BannerTip     lipgloss.Style // rotating tip line
+	BannerBox     lipgloss.Style // layout box around the banner
 
 	// ChromaStyle is the chroma syntax-highlighting style name for this theme
 	// (used for both inline code fences via glamour and diff/code highlighting).
-	// It must be a style registered in the chroma v2 styles registry; see
+	// It is always a name registered in the chroma v2 styles registry; see
 	// chromaStyleName for the validated fallback behaviour.
 	ChromaStyle string
 }
 
-// ThemeNames returns all available theme names.
-var ThemeNames = []string{"default", "light", "dracula", "solarized", "monokai", "nord", "gruvbox", "tokyonight", "catppuccin", "onedark", "github"}
-
-// IsLightTheme returns true if the theme name is a light background theme.
-// Note: "solarized" is Solarized *Dark* (base03 background), so it is a dark
-// theme despite the name; only "light" is a light-background theme.
-func IsLightTheme(name string) bool {
-	return name == "light"
+// fg is a small constructor for a foreground-only style. It lives in styles.go
+// so BuildStyles is the single place that touches lipgloss color primitives.
+func fg(hex string) lipgloss.Style {
+	return lipgloss.NewStyle().Foreground(lipgloss.Color(hex))
 }
 
-// GetTheme returns styles for the given theme name.
-func GetTheme(name string) Styles {
-	var s Styles
-	switch name {
-	case "light":
-		s = lightTheme()
-	case "dracula":
-		s = draculaTheme()
-	case "solarized":
-		s = solarizedTheme()
-	case "monokai":
-		s = monokaiTheme()
-	case "nord":
-		s = nordTheme()
-	case "gruvbox":
-		s = gruvboxTheme()
-	case "tokyonight":
-		s = tokyonightTheme()
-	case "catppuccin":
-		s = catppuccinTheme()
-	case "onedark":
-		s = onedarkTheme()
-	case "github":
-		s = githubDarkTheme()
-	default:
-		s = DefaultStyles()
+// BuildStyles derives the full style set from a palette. This is the single
+// place where UI roles map to palette slots: change a role's color here, not in
+// eleven theme copies. Diff backgrounds and line-number gutters are blended
+// from the semantic colors rather than hand-tuned per theme, killing the
+// copy-paste drift the old per-theme constants suffered from.
+func BuildStyles(t Theme) Styles {
+	chroma := chromaStyleName(t.ChromaStyle, t.IsLight)
+
+	s := Styles{
+		ChromaStyle: chroma,
+
+		UserLabel:      fg(t.Accent).Bold(true),
+		UserMessage:    fg(t.Fg),
+		AssistantLabel: fg(t.Warm).Bold(true),
+		SystemMessage:  fg(t.Muted).Italic(true),
+		CommandOutput: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color(t.Subtle)).
+			PaddingLeft(1).
+			Foreground(lipgloss.Color(t.Muted)),
+
+		ReasoningBorder: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color(t.Accent)).
+			PaddingLeft(1),
+		ReasoningLabel: lipgloss.NewStyle().
+			Background(lipgloss.Color(t.Accent)).
+			Foreground(lipgloss.Color(contrastText(t.Accent, t))).
+			Padding(0, 1),
+		ReasoningText: fg(t.Accent),
+
+		ToolName:        fg(t.Fg).Bold(true),
+		ToolAccentGray:  fg(t.Subtle),
+		ToolAccentGreen: fg(t.Green),
+		ToolAccentRed:   fg(t.Red),
+		ToolEmphasis:    fg(t.Warm),
+		ToolSummary:     fg(t.Muted),
+		ToolDetailText:  fg(t.Muted),
+		ToolDiffAdd:     fg(t.Green),
+		ToolDiffRemove:  fg(t.Red),
+		// Diff backgrounds are dark/light tints of the semantic color blended
+		// toward the theme background; gutters are the semantic color lightened
+		// toward the foreground for legibility on the tinted background.
+		ToolDiffAddBg:          blend(t.Green, t.Bg, 0.25),
+		ToolDiffRemoveBg:       blend(t.Red, t.Bg, 0.25),
+		ToolDiffAddLineNum:     blend(t.Green, t.Fg, 0.65),
+		ToolDiffRemoveLineNum:  blend(t.Red, t.Fg, 0.65),
+		ToolDiffContextLineNum: t.Subtle,
+		ToolStderr:             fg(t.Red),
+
+		DialogBox: lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color(t.Purple)).
+			Padding(1, 2),
+		DialogTitle: lipgloss.NewStyle().
+			Background(lipgloss.Color(t.Purple)).
+			Foreground(lipgloss.Color(contrastText(t.Purple, t))).
+			Padding(0, 1).
+			Bold(true),
+		OptionItem: fg(t.Fg),
+		SelectedOpt: lipgloss.NewStyle().
+			Background(lipgloss.Color(t.Selection)).
+			Foreground(lipgloss.Color(contrastText(t.Selection, t))),
+
+		ErrorStyle: fg(t.Red).Bold(true),
+		ErrorBox: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color(t.Red)).
+			PaddingLeft(1),
+
+		StatusAccent: fg(t.Accent),
+		StatusLabel:  fg(t.Fg).Bold(true),
+		StatusInfo:   fg(t.Muted),
+
+		// Textarea styles (THEME-8b).
+		InputPrompt:      fg(t.Accent),
+		InputText:        fg(t.Fg),
+		InputPlaceholder: fg(t.Muted),
+		InputCursor:      fg(t.Accent),
+
+		// Spinner tracks the primary accent.
+		Spinner: fg(t.Accent),
+
+		// Banner slots map onto palette colors.
+		BannerLogo:    fg(t.Warm),
+		BannerTitle:   fg(t.Accent).Bold(true),
+		BannerVersion: fg(t.Muted),
+		BannerModel:   fg(t.Accent),
+		BannerDir:     fg(t.Green),
+		BannerTip:     fg(t.Warm),
+		BannerBox:     lipgloss.NewStyle().Padding(0, 1),
 	}
-	return withDerivedStyles(name, s)
-}
-
-// withDerivedStyles fills in the spinner and banner styles that are not written
-// out per-theme, deriving their colors from the theme's existing semantic
-// styles so a single palette drives every renderer. It also normalizes the
-// ChromaStyle to a name that is actually registered in the chroma v2 registry.
-func withDerivedStyles(name string, s Styles) Styles {
-	s.ChromaStyle = chromaStyleName(s.ChromaStyle, IsLightTheme(name))
-
-	// Spinner tracks the status accent (blue-ish in most palettes).
-	s.Spinner = lipgloss.NewStyle().Foreground(s.StatusAccent.GetForeground())
-
-	// Banner elements map onto existing palette slots:
-	//   logo  -> assistant accent (warm brand color)
-	//   title -> user accent (brand), bold
-	//   info  -> muted summary color
-	//   model -> reasoning/info accent
-	//   dir   -> green
-	//   tip   -> emphasis/highlight
-	s.BannerLogo = lipgloss.NewStyle().Foreground(s.AssistantLabel.GetForeground())
-	s.BannerTitle = lipgloss.NewStyle().Bold(true).Foreground(s.UserLabel.GetForeground())
-	s.BannerVersion = lipgloss.NewStyle().Foreground(s.ToolSummary.GetForeground())
-	s.BannerModel = lipgloss.NewStyle().Foreground(s.ReasoningText.GetForeground())
-	s.BannerDir = lipgloss.NewStyle().Foreground(s.ToolAccentGreen.GetForeground())
-	s.BannerTip = lipgloss.NewStyle().Foreground(s.ToolEmphasis.GetForeground())
 	return s
 }
 
-// chromaStyleName validates a desired chroma style name against the chroma v2
-// registry and falls back to a sensible default (github for light themes,
-// monokai for dark) when the requested style is unavailable. This keeps syntax
-// highlighting coherent even if a chroma release drops a style we reference.
-func chromaStyleName(desired string, isLight bool) string {
-	if desired != "" {
-		if _, ok := chromastyles.Registry[desired]; ok {
-			return desired
+// --- color math helpers -----------------------------------------------------
+
+// blend linearly mixes color a into color b by weight t (0..1): the result is
+// a*t + b*(1-t). Used to derive diff tints and gutters from palette slots so a
+// theme never hand-writes them. On unparseable input it returns whichever
+// operand parsed, or a if neither did.
+func blend(a, b string, t float64) string {
+	ar, ag, ab := parseHexColor(a)
+	br, bg, bb := parseHexColor(b)
+	switch {
+	case ar < 0 && br < 0:
+		return a
+	case ar < 0:
+		return b
+	case br < 0:
+		return a
+	}
+	if t < 0 {
+		t = 0
+	} else if t > 1 {
+		t = 1
+	}
+	mix := func(x, y int) int {
+		v := float64(x)*t + float64(y)*(1-t)
+		n := int(v + 0.5)
+		if n < 0 {
+			n = 0
+		} else if n > 255 {
+			n = 255
 		}
+		return n
 	}
-	if isLight {
-		return "github"
-	}
-	return "monokai"
+	return fmt.Sprintf("#%02x%02x%02x", mix(ar, br), mix(ag, bg), mix(ab, bb))
 }
 
-// DefaultStyles returns the default dark theme.
-func DefaultStyles() Styles {
-	return Styles{
-		ChromaStyle: "monokai",
-		UserLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#87CEEB")).
-			Bold(true),
-		UserMessage: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#FFFFFF")),
-		AssistantLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#FFB347")).
-			Bold(true),
-		AssistantMsg: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#E0E0E0")),
-		SystemMessage: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#888888")).
-			Italic(true),
-		CommandOutput: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color("#555555")).
-			PaddingLeft(1).
-			Foreground(lipgloss.Color("#AAAAAA")),
-
-		// Dynamic reasoning RAG context
-		ReasoningBorder: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color("#4169E1")). // Royal Blue
-			PaddingLeft(1),
-		ReasoningLabel: lipgloss.NewStyle().
-			Background(lipgloss.Color("#4169E1")).
-			Foreground(lipgloss.Color("#FFFFFF")).
-			Padding(0, 1),
-		ReasoningText: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#87CEEB")), // Sky Blue
-
-		// Tool calls with horizontal accent line
-		ToolName: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#FFFFFF")).
-			Bold(true),
-		ToolAccentGray: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#666666")),
-		ToolAccentGreen: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#32CD32")),
-		ToolAccentRed: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#FF6B6B")),
-		ToolEmphasis: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#AAAAAA")),
-		ToolSummary: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#888888")),
-		ToolDetailText: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#888888")),
-		ToolDiffAdd: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#32CD32")),
-		ToolDiffRemove: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#FF6B6B")),
-		ToolDiffAddBg:          "#2d4a2d",
-		ToolDiffRemoveBg:       "#4a2d2d",
-		ToolDiffAddLineNum:     "#7acc7a", // Light green for added line numbers
-		ToolDiffRemoveLineNum:  "#cc7a7a", // Light red for removed line numbers
-		ToolDiffContextLineNum: "#666666",
-		ToolStderr: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#FF6B6B")),
-
-		DialogBox: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color("#874BFD")).
-			Padding(1, 2),
-		DialogTitle: lipgloss.NewStyle().
-			Background(lipgloss.Color("#874BFD")).
-			Foreground(lipgloss.Color("#FFFFFF")).
-			Padding(0, 1).
-			Bold(true),
-		OptionItem: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#CCCCCC")),
-		SelectedOpt: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#FFFFFF")).
-			Background(lipgloss.Color("#555555")),
-
-		InputBox: lipgloss.NewStyle().
-			Border(lipgloss.NormalBorder()).
-			BorderForeground(lipgloss.Color("#555555")),
-		StatusBar: lipgloss.NewStyle().
-			Background(lipgloss.Color("#333333")).
-			Foreground(lipgloss.Color("#AAAAAA")).
-			Padding(0, 1),
-		ErrorStyle: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#FF6B6B")).
-			Bold(true),
-		ErrorBox: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color("#FF6B6B")).
-			PaddingLeft(1),
-
-		StatusAccent: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#4169E1")),
-		StatusLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#FFFFFF")).
-			Bold(true),
-		StatusInfo: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#888888")),
+// relLuminance returns a perceptual luminance in 0..1 for a hex color, or 0 if
+// it cannot be parsed.
+func relLuminance(hex string) float64 {
+	r, g, b := parseHexColor(hex)
+	if r < 0 {
+		return 0
 	}
+	return (0.299*float64(r) + 0.587*float64(g) + 0.114*float64(b)) / 255
 }
 
-// lightTheme returns a light background theme.
-func lightTheme() Styles {
-	return Styles{
-		ChromaStyle: "github",
-		UserLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#0066CC")).
-			Bold(true),
-		UserMessage: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#333333")),
-		AssistantLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#CC7A00")).
-			Bold(true),
-		AssistantMsg: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#444444")),
-		SystemMessage: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#666666")).
-			Italic(true),
-		CommandOutput: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color("#AAAAAA")).
-			PaddingLeft(1).
-			Foreground(lipgloss.Color("#555555")),
-
-		// Dynamic reasoning RAG context
-		ReasoningBorder: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color("#0066CC")).
-			PaddingLeft(1),
-		ReasoningLabel: lipgloss.NewStyle().
-			Background(lipgloss.Color("#0066CC")).
-			Foreground(lipgloss.Color("#FFFFFF")).
-			Padding(0, 1),
-		ReasoningText: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#0066CC")),
-
-		ToolName: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#333333")).
-			Bold(true),
-		ToolAccentGray: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#999999")),
-		ToolAccentGreen: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#228B22")),
-		ToolAccentRed: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#CC0000")),
-		ToolEmphasis: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#555555")),
-		ToolSummary: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#666666")),
-		ToolDetailText: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#666666")),
-		ToolDiffAdd: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#228B22")),
-		ToolDiffRemove: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#CC0000")),
-		ToolDiffAddBg:          "#e6ffec",
-		ToolDiffRemoveBg:       "#ffebe9",
-		ToolDiffAddLineNum:     "#1a6b1a", // Darker green for light theme
-		ToolDiffRemoveLineNum:  "#8b1a1a", // Darker red for light theme
-		ToolDiffContextLineNum: "#999999",
-		ToolStderr: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#CC0000")),
-
-		DialogBox: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color("#6A5ACD")).
-			Padding(1, 2),
-		DialogTitle: lipgloss.NewStyle().
-			Background(lipgloss.Color("#6A5ACD")).
-			Foreground(lipgloss.Color("#FFFFFF")).
-			Padding(0, 1).
-			Bold(true),
-		OptionItem: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#444444")),
-		SelectedOpt: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#FFFFFF")).
-			Background(lipgloss.Color("#6A5ACD")),
-
-		InputBox: lipgloss.NewStyle().
-			Border(lipgloss.NormalBorder()).
-			BorderForeground(lipgloss.Color("#AAAAAA")),
-		StatusBar: lipgloss.NewStyle().
-			Background(lipgloss.Color("#E0E0E0")).
-			Foreground(lipgloss.Color("#444444")).
-			Padding(0, 1),
-		ErrorStyle: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#CC0000")).
-			Bold(true),
-		ErrorBox: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color("#CC0000")).
-			PaddingLeft(1),
-
-		StatusAccent: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#0066CC")),
-		StatusLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#333333")).
-			Bold(true),
-		StatusInfo: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#666666")),
-	}
+// isLightHex reports whether a color reads as light (luminance above the mid).
+func isLightHex(hex string) bool {
+	return relLuminance(hex) > 0.5
 }
 
-// draculaTheme returns Dracula color scheme.
-func draculaTheme() Styles {
-	// Dracula colors
-	bg := "#282a36"
-	fg := "#f8f8f2"
-	cyan := "#8be9fd"
-	green := "#50fa7b"
-	orange := "#ffb86c"
-	pink := "#ff79c6"
-	purple := "#bd93f9"
-	red := "#ff5555"
-	yellow := "#f1fa8c"
-	comment := "#6272a4"
-	_ = yellow // defined for palette completeness
-
-	return Styles{
-		ChromaStyle: "dracula",
-		UserLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(cyan)).
-			Bold(true),
-		UserMessage: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(fg)),
-		AssistantLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(orange)).
-			Bold(true),
-		AssistantMsg: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(fg)),
-		SystemMessage: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(comment)).
-			Italic(true),
-		CommandOutput: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(comment)).
-			PaddingLeft(1).
-			Foreground(lipgloss.Color(fg)),
-
-		// Dynamic reasoning RAG context
-		ReasoningBorder: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(cyan)).
-			PaddingLeft(1),
-		ReasoningLabel: lipgloss.NewStyle().
-			Background(lipgloss.Color(cyan)).
-			Foreground(lipgloss.Color(bg)).
-			Padding(0, 1),
-		ReasoningText: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(cyan)),
-
-		ToolName: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(fg)).
-			Bold(true),
-		ToolAccentGray: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(comment)),
-		ToolAccentGreen: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(green)),
-		ToolAccentRed: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)),
-		ToolEmphasis: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(orange)),
-		ToolSummary: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(comment)),
-		ToolDetailText: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(comment)),
-		ToolDiffAdd: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(green)),
-		ToolDiffRemove: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)),
-		ToolDiffAddBg:          "#2d4a3d",
-		ToolDiffRemoveBg:       "#4a2d3d",
-		ToolDiffAddLineNum:     "#7acc7a",
-		ToolDiffRemoveLineNum:  "#cc7a7a",
-		ToolDiffContextLineNum: "#666666",
-		ToolStderr: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)),
-
-		DialogBox: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color(purple)).
-			Padding(1, 2),
-		DialogTitle: lipgloss.NewStyle().
-			Background(lipgloss.Color(purple)).
-			Foreground(lipgloss.Color(fg)).
-			Padding(0, 1).
-			Bold(true),
-		OptionItem: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(fg)),
-		SelectedOpt: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(bg)).
-			Background(lipgloss.Color(pink)),
-
-		InputBox: lipgloss.NewStyle().
-			Border(lipgloss.NormalBorder()).
-			BorderForeground(lipgloss.Color(comment)),
-		StatusBar: lipgloss.NewStyle().
-			Background(lipgloss.Color(comment)).
-			Foreground(lipgloss.Color(fg)).
-			Padding(0, 1),
-		ErrorStyle: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)).
-			Bold(true),
-		ErrorBox: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(red)).
-			PaddingLeft(1),
-
-		StatusAccent: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(purple)),
-		StatusLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(fg)).
-			Bold(true),
-		StatusInfo: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(comment)),
+// contrastText picks the palette color (Bg or Fg) that best contrasts with a
+// badge background, so themed badges (reasoning label, dialog title, selected
+// option) stay legible whether the fill is a light pastel or a dark slate.
+func contrastText(bg string, t Theme) string {
+	if isLightHex(bg) {
+		// Light fill: use the darker of Bg/Fg.
+		if relLuminance(t.Bg) <= relLuminance(t.Fg) {
+			return t.Bg
+		}
+		return t.Fg
 	}
-}
-
-// solarizedTheme returns Solarized Dark color scheme.
-func solarizedTheme() Styles {
-	// Solarized colors
-	base03 := "#002b36"
-	base01 := "#586e75"
-	base0 := "#839496"
-	base1 := "#93a1a1"
-	yellow := "#b58900"
-	orange := "#cb4b16"
-	red := "#dc322f"
-	magenta := "#d33682"
-	violet := "#6c71c4"
-	blue := "#268bd2"
-	cyan := "#2aa198"
-	green := "#859900"
-	_, _, _ = orange, magenta, yellow // defined for palette completeness
-
-	return Styles{
-		ChromaStyle: "solarized-dark",
-		UserLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(blue)).
-			Bold(true),
-		UserMessage: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(base0)),
-		AssistantLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(yellow)).
-			Bold(true),
-		AssistantMsg: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(base0)),
-		SystemMessage: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(base01)).
-			Italic(true),
-		CommandOutput: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(base01)).
-			PaddingLeft(1).
-			Foreground(lipgloss.Color(base1)),
-
-		// Dynamic reasoning RAG context
-		ReasoningBorder: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(blue)).
-			PaddingLeft(1),
-		ReasoningLabel: lipgloss.NewStyle().
-			Background(lipgloss.Color(blue)).
-			Foreground(lipgloss.Color(base03)).
-			Padding(0, 1),
-		ReasoningText: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(blue)),
-
-		ToolName: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(base1)).
-			Bold(true),
-		ToolAccentGray: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(base01)),
-		ToolAccentGreen: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(green)),
-		ToolAccentRed: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)),
-		ToolEmphasis: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(yellow)),
-		ToolSummary: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(base01)),
-		ToolDetailText: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(base01)),
-		ToolDiffAdd: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(green)),
-		ToolDiffRemove: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)),
-		// Solarized is a DARK theme (base03 background): diff backgrounds are
-		// dark tints derived from base02 (#073642), not light pastels.
-		ToolDiffAddBg:          "#0a3d2a", // base02 nudged green
-		ToolDiffRemoveBg:       "#3d1e28", // base02 nudged red
-		ToolDiffAddLineNum:     "#7acc7a",
-		ToolDiffRemoveLineNum:  "#cc7a7a",
-		ToolDiffContextLineNum: "#666666",
-		ToolStderr: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)),
-
-		DialogBox: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color(violet)).
-			Padding(1, 2),
-		DialogTitle: lipgloss.NewStyle().
-			Background(lipgloss.Color(violet)).
-			Foreground(lipgloss.Color(base1)).
-			Padding(0, 1).
-			Bold(true),
-		OptionItem: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(base0)),
-		SelectedOpt: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(base03)).
-			Background(lipgloss.Color(cyan)),
-
-		InputBox: lipgloss.NewStyle().
-			Border(lipgloss.NormalBorder()).
-			BorderForeground(lipgloss.Color(base01)),
-		StatusBar: lipgloss.NewStyle().
-			Background(lipgloss.Color(base01)).
-			Foreground(lipgloss.Color(base1)).
-			Padding(0, 1),
-		ErrorStyle: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)).
-			Bold(true),
-		ErrorBox: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(red)).
-			PaddingLeft(1),
-
-		StatusAccent: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(blue)),
-		StatusLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(base1)).
-			Bold(true),
-		StatusInfo: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(base01)),
+	// Dark fill: use the lighter of Bg/Fg.
+	if relLuminance(t.Bg) >= relLuminance(t.Fg) {
+		return t.Bg
 	}
-}
-
-// monokaiTheme returns Monokai color scheme.
-func monokaiTheme() Styles {
-	// Monokai colors
-	bg := "#272822"
-	fg := "#f8f8f2"
-	comment := "#75715e"
-	red := "#f92672"
-	orange := "#fd971f"
-	yellow := "#e6db74"
-	green := "#a6e22e"
-	cyan := "#66d9ef"
-	purple := "#ae81ff"
-	_ = yellow // defined for palette completeness
-
-	return Styles{
-		ChromaStyle: "monokai",
-		UserLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(cyan)).
-			Bold(true),
-		UserMessage: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(fg)),
-		AssistantLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(orange)).
-			Bold(true),
-		AssistantMsg: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(fg)),
-		SystemMessage: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(comment)).
-			Italic(true),
-		CommandOutput: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(comment)).
-			PaddingLeft(1).
-			Foreground(lipgloss.Color(fg)),
-
-		// Dynamic reasoning RAG context
-		ReasoningBorder: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(cyan)).
-			PaddingLeft(1),
-		ReasoningLabel: lipgloss.NewStyle().
-			Background(lipgloss.Color(cyan)).
-			Foreground(lipgloss.Color(bg)).
-			Padding(0, 1),
-		ReasoningText: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(cyan)),
-
-		ToolName: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(fg)).
-			Bold(true),
-		ToolAccentGray: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(comment)),
-		ToolAccentGreen: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(green)),
-		ToolAccentRed: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)),
-		ToolEmphasis: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(orange)),
-		ToolSummary: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(comment)),
-		ToolDetailText: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(comment)),
-		ToolDiffAdd: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(green)),
-		ToolDiffRemove: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)),
-		ToolDiffAddBg:          "#3d5a3d",
-		ToolDiffRemoveBg:       "#5a3d3d",
-		ToolDiffAddLineNum:     "#7acc7a",
-		ToolDiffRemoveLineNum:  "#cc7a7a",
-		ToolDiffContextLineNum: "#666666",
-		ToolStderr: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)),
-
-		DialogBox: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color(purple)).
-			Padding(1, 2),
-		DialogTitle: lipgloss.NewStyle().
-			Background(lipgloss.Color(purple)).
-			Foreground(lipgloss.Color(fg)).
-			Padding(0, 1).
-			Bold(true),
-		OptionItem: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(fg)),
-		SelectedOpt: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(bg)).
-			Background(lipgloss.Color(red)),
-
-		InputBox: lipgloss.NewStyle().
-			Border(lipgloss.NormalBorder()).
-			BorderForeground(lipgloss.Color(comment)),
-		StatusBar: lipgloss.NewStyle().
-			Background(lipgloss.Color(comment)).
-			Foreground(lipgloss.Color(fg)).
-			Padding(0, 1),
-		ErrorStyle: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)).
-			Bold(true),
-		ErrorBox: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(red)).
-			PaddingLeft(1),
-
-		StatusAccent: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(cyan)),
-		StatusLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(fg)).
-			Bold(true),
-		StatusInfo: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(comment)),
-	}
-}
-
-// nordTheme returns Nord color scheme.
-func nordTheme() Styles {
-	// Nord colors - arctic, north-bluish palette
-	polar0 := "#2e3440"  // dark bg
-	polar3 := "#4c566a"  // lighter bg/comments
-	snow0 := "#d8dee9"   // main text
-	snow2 := "#eceff4"   // bright text
-	frost0 := "#8fbcbb"  // teal
-	frost1 := "#88c0d0"  // light blue
-	frost3 := "#5e81ac"  // dark blue
-	aurora0 := "#bf616a" // red
-	aurora2 := "#ebcb8b" // yellow
-	aurora3 := "#a3be8c" // green
-
-	return Styles{
-		ChromaStyle: "nord",
-		UserLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(frost1)).
-			Bold(true),
-		UserMessage: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(snow2)),
-		AssistantLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(aurora2)).
-			Bold(true),
-		AssistantMsg: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(snow0)),
-		SystemMessage: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(polar3)).
-			Italic(true),
-		CommandOutput: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(polar3)).
-			PaddingLeft(1).
-			Foreground(lipgloss.Color(snow0)),
-
-		// Dynamic reasoning RAG context
-		ReasoningBorder: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(frost1)).
-			PaddingLeft(1),
-		ReasoningLabel: lipgloss.NewStyle().
-			Background(lipgloss.Color(frost1)).
-			Foreground(lipgloss.Color(polar0)).
-			Padding(0, 1),
-		ReasoningText: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(frost1)),
-
-		ToolName: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(snow2)).
-			Bold(true),
-		ToolAccentGray: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(polar3)),
-		ToolAccentGreen: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(aurora3)),
-		ToolAccentRed: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(aurora0)),
-		ToolEmphasis: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(frost0)),
-		ToolSummary: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(polar3)),
-		ToolDetailText: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(polar3)),
-		ToolDiffAdd: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(aurora3)),
-		ToolDiffRemove: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(aurora0)),
-		ToolDiffAddBg:          "#3d5a4a",
-		ToolDiffRemoveBg:       "#5a3d4a",
-		ToolDiffAddLineNum:     "#7acc7a",
-		ToolDiffRemoveLineNum:  "#cc7a7a",
-		ToolDiffContextLineNum: "#666666",
-		ToolStderr: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(aurora0)),
-
-		DialogBox: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color(frost3)).
-			Padding(1, 2),
-		DialogTitle: lipgloss.NewStyle().
-			Background(lipgloss.Color(frost3)).
-			Foreground(lipgloss.Color(snow2)).
-			Padding(0, 1).
-			Bold(true),
-		OptionItem: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(snow0)),
-		SelectedOpt: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(polar0)).
-			Background(lipgloss.Color(frost1)),
-
-		InputBox: lipgloss.NewStyle().
-			Border(lipgloss.NormalBorder()).
-			BorderForeground(lipgloss.Color(polar3)),
-		StatusBar: lipgloss.NewStyle().
-			Background(lipgloss.Color(polar3)).
-			Foreground(lipgloss.Color(snow0)).
-			Padding(0, 1),
-		ErrorStyle: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(aurora0)).
-			Bold(true),
-		ErrorBox: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(aurora0)).
-			PaddingLeft(1),
-
-		StatusAccent: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(frost1)),
-		StatusLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(snow2)).
-			Bold(true),
-		StatusInfo: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(polar3)),
-	}
-}
-
-// gruvboxTheme returns Gruvbox Dark color scheme.
-func gruvboxTheme() Styles {
-	// Gruvbox dark colors
-	bg := "#282828"
-	fg := "#ebdbb2"
-	gray := "#928374"
-	red := "#fb4934"
-	green := "#b8bb26"
-	aqua := "#8ec07c"
-	orange := "#fe8019"
-	blue := "#83a598"
-
-	return Styles{
-		ChromaStyle: "gruvbox",
-		UserLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(blue)).
-			Bold(true),
-		UserMessage: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(fg)),
-		AssistantLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(orange)).
-			Bold(true),
-		AssistantMsg: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(fg)),
-		SystemMessage: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(gray)).
-			Italic(true),
-		CommandOutput: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(gray)).
-			PaddingLeft(1).
-			Foreground(lipgloss.Color(fg)),
-
-		// Dynamic reasoning RAG context
-		ReasoningBorder: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(blue)).
-			PaddingLeft(1),
-		ReasoningLabel: lipgloss.NewStyle().
-			Background(lipgloss.Color(blue)).
-			Foreground(lipgloss.Color(bg)).
-			Padding(0, 1),
-		ReasoningText: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(blue)),
-
-		ToolName: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(fg)).
-			Bold(true),
-		ToolAccentGray: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(gray)),
-		ToolAccentGreen: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(green)),
-		ToolAccentRed: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)),
-		ToolEmphasis: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(orange)),
-		ToolSummary: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(gray)),
-		ToolDetailText: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(gray)),
-		ToolDiffAdd: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(green)),
-		ToolDiffRemove: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)),
-		ToolDiffAddBg:          "#4a5a2d",
-		ToolDiffRemoveBg:       "#5a2d2d",
-		ToolDiffAddLineNum:     "#7acc7a",
-		ToolDiffRemoveLineNum:  "#cc7a7a",
-		ToolDiffContextLineNum: "#666666",
-		ToolStderr: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)),
-
-		DialogBox: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color(aqua)).
-			Padding(1, 2),
-		DialogTitle: lipgloss.NewStyle().
-			Background(lipgloss.Color(aqua)).
-			Foreground(lipgloss.Color(bg)).
-			Padding(0, 1).
-			Bold(true),
-		OptionItem: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(fg)),
-		SelectedOpt: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(bg)).
-			Background(lipgloss.Color(orange)),
-
-		InputBox: lipgloss.NewStyle().
-			Border(lipgloss.NormalBorder()).
-			BorderForeground(lipgloss.Color(gray)),
-		StatusBar: lipgloss.NewStyle().
-			Background(lipgloss.Color(gray)).
-			Foreground(lipgloss.Color(fg)).
-			Padding(0, 1),
-		ErrorStyle: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)).
-			Bold(true),
-		ErrorBox: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(red)).
-			PaddingLeft(1),
-
-		StatusAccent: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(blue)),
-		StatusLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(fg)).
-			Bold(true),
-		StatusInfo: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(gray)),
-	}
-}
-
-// tokyonightTheme returns Tokyo Night color scheme.
-func tokyonightTheme() Styles {
-	// Tokyo Night colors
-	bg := "#1a1b26"
-	fg := "#c0caf5"
-	comment := "#565f89"
-	red := "#f7768e"
-	orange := "#ff9e64"
-	green := "#9ece6a"
-	cyan := "#7dcfff"
-	blue := "#7aa2f7"
-	purple := "#bb9af7"
-
-	return Styles{
-		ChromaStyle: "tokyonight-night",
-		UserLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(cyan)).
-			Bold(true),
-		UserMessage: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(fg)),
-		AssistantLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(orange)).
-			Bold(true),
-		AssistantMsg: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(fg)),
-		SystemMessage: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(comment)).
-			Italic(true),
-		CommandOutput: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(comment)).
-			PaddingLeft(1).
-			Foreground(lipgloss.Color(fg)),
-
-		// Dynamic reasoning RAG context
-		ReasoningBorder: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(blue)).
-			PaddingLeft(1),
-		ReasoningLabel: lipgloss.NewStyle().
-			Background(lipgloss.Color(blue)).
-			Foreground(lipgloss.Color(bg)).
-			Padding(0, 1),
-		ReasoningText: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(blue)),
-
-		ToolName: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(fg)).
-			Bold(true),
-		ToolAccentGray: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(comment)),
-		ToolAccentGreen: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(green)),
-		ToolAccentRed: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)),
-		ToolEmphasis: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(orange)),
-		ToolSummary: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(comment)),
-		ToolDetailText: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(comment)),
-		ToolDiffAdd: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(green)),
-		ToolDiffRemove: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)),
-		ToolDiffAddBg:          "#2d4a3d",
-		ToolDiffRemoveBg:       "#4a2d3d",
-		ToolDiffAddLineNum:     "#7acc7a",
-		ToolDiffRemoveLineNum:  "#cc7a7a",
-		ToolDiffContextLineNum: "#666666",
-		ToolStderr: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)),
-
-		DialogBox: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color(blue)).
-			Padding(1, 2),
-		DialogTitle: lipgloss.NewStyle().
-			Background(lipgloss.Color(blue)).
-			Foreground(lipgloss.Color(bg)).
-			Padding(0, 1).
-			Bold(true),
-		OptionItem: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(fg)),
-		SelectedOpt: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(bg)).
-			Background(lipgloss.Color(purple)),
-
-		InputBox: lipgloss.NewStyle().
-			Border(lipgloss.NormalBorder()).
-			BorderForeground(lipgloss.Color(comment)),
-		StatusBar: lipgloss.NewStyle().
-			Background(lipgloss.Color(comment)).
-			Foreground(lipgloss.Color(fg)).
-			Padding(0, 1),
-		ErrorStyle: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)).
-			Bold(true),
-		ErrorBox: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(red)).
-			PaddingLeft(1),
-
-		StatusAccent: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(blue)),
-		StatusLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(fg)).
-			Bold(true),
-		StatusInfo: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(comment)),
-	}
-}
-
-// catppuccinTheme returns Catppuccin Mocha color scheme.
-func catppuccinTheme() Styles {
-	// Catppuccin Mocha colors
-	base := "#1e1e2e"
-	surface0 := "#313244"
-	surface1 := "#45475a"
-	text := "#cdd6f4"
-	subtext0 := "#a6adc8"
-	red := "#f38ba8"
-	peach := "#fab387"
-	green := "#a6e3a1"
-	teal := "#94e2d5"
-	blue := "#89b4fa"
-	mauve := "#cba6f7"
-
-	return Styles{
-		ChromaStyle: "catppuccin-mocha",
-		UserLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(blue)).
-			Bold(true),
-		UserMessage: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(text)),
-		AssistantLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(peach)).
-			Bold(true),
-		AssistantMsg: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(text)),
-		SystemMessage: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(subtext0)).
-			Italic(true),
-		CommandOutput: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(surface1)).
-			PaddingLeft(1).
-			Foreground(lipgloss.Color(text)),
-
-		// Dynamic reasoning RAG context
-		ReasoningBorder: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(blue)).
-			PaddingLeft(1),
-		ReasoningLabel: lipgloss.NewStyle().
-			Background(lipgloss.Color(blue)).
-			Foreground(lipgloss.Color(base)).
-			Padding(0, 1),
-		ReasoningText: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(blue)),
-
-		ToolName: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(text)).
-			Bold(true),
-		ToolAccentGray: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(surface1)),
-		ToolAccentGreen: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(green)),
-		ToolAccentRed: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)),
-		ToolEmphasis: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(peach)),
-		ToolSummary: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(subtext0)),
-		ToolDetailText: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(subtext0)),
-		ToolDiffAdd: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(green)),
-		ToolDiffRemove: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)),
-		ToolDiffAddBg:          "#3d4a3d",
-		ToolDiffRemoveBg:       "#4a3d3d",
-		ToolDiffAddLineNum:     "#7acc7a",
-		ToolDiffRemoveLineNum:  "#cc7a7a",
-		ToolDiffContextLineNum: "#666666",
-		ToolStderr: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)),
-
-		DialogBox: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color(mauve)).
-			Padding(1, 2),
-		DialogTitle: lipgloss.NewStyle().
-			Background(lipgloss.Color(mauve)).
-			Foreground(lipgloss.Color(base)).
-			Padding(0, 1).
-			Bold(true),
-		OptionItem: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(text)),
-		SelectedOpt: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(base)).
-			Background(lipgloss.Color(teal)),
-
-		InputBox: lipgloss.NewStyle().
-			Border(lipgloss.NormalBorder()).
-			BorderForeground(lipgloss.Color(surface0)),
-		StatusBar: lipgloss.NewStyle().
-			Background(lipgloss.Color(surface0)).
-			Foreground(lipgloss.Color(text)).
-			Padding(0, 1),
-		ErrorStyle: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)).
-			Bold(true),
-		ErrorBox: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(red)).
-			PaddingLeft(1),
-
-		StatusAccent: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(blue)),
-		StatusLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(text)).
-			Bold(true),
-		StatusInfo: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(subtext0)),
-	}
-}
-
-// onedarkTheme returns One Dark color scheme (Atom).
-func onedarkTheme() Styles {
-	// One Dark colors
-	bg := "#282c34"
-	fg := "#abb2bf"
-	comment := "#5c6370"
-	red := "#e06c75"
-	green := "#98c379"
-	blue := "#61afef"
-	purple := "#c678dd"
-	cyan := "#56b6c2"
-	orange := "#d19a66"
-
-	return Styles{
-		ChromaStyle: "onedark",
-		UserLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(blue)).
-			Bold(true),
-		UserMessage: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(fg)),
-		AssistantLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(orange)).
-			Bold(true),
-		AssistantMsg: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(fg)),
-		SystemMessage: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(comment)).
-			Italic(true),
-		CommandOutput: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(comment)).
-			PaddingLeft(1).
-			Foreground(lipgloss.Color(fg)),
-
-		// Dynamic reasoning RAG context
-		ReasoningBorder: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(blue)).
-			PaddingLeft(1),
-		ReasoningLabel: lipgloss.NewStyle().
-			Background(lipgloss.Color(blue)).
-			Foreground(lipgloss.Color(bg)).
-			Padding(0, 1),
-		ReasoningText: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(blue)),
-
-		ToolName: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(fg)).
-			Bold(true),
-		ToolAccentGray: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(comment)),
-		ToolAccentGreen: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(green)),
-		ToolAccentRed: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)),
-		ToolEmphasis: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(orange)),
-		ToolSummary: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(comment)),
-		ToolDetailText: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(comment)),
-		ToolDiffAdd: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(green)),
-		ToolDiffRemove: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)),
-		ToolDiffAddBg:          "#3d4a3d",
-		ToolDiffRemoveBg:       "#4a3d3d",
-		ToolDiffAddLineNum:     "#7acc7a",
-		ToolDiffRemoveLineNum:  "#cc7a7a",
-		ToolDiffContextLineNum: "#666666",
-		ToolStderr: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)),
-
-		DialogBox: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color(purple)).
-			Padding(1, 2),
-		DialogTitle: lipgloss.NewStyle().
-			Background(lipgloss.Color(purple)).
-			Foreground(lipgloss.Color(bg)).
-			Padding(0, 1).
-			Bold(true),
-		OptionItem: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(fg)),
-		SelectedOpt: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(bg)).
-			Background(lipgloss.Color(cyan)),
-
-		InputBox: lipgloss.NewStyle().
-			Border(lipgloss.NormalBorder()).
-			BorderForeground(lipgloss.Color(comment)),
-		StatusBar: lipgloss.NewStyle().
-			Background(lipgloss.Color(comment)).
-			Foreground(lipgloss.Color(fg)).
-			Padding(0, 1),
-		ErrorStyle: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)).
-			Bold(true),
-		ErrorBox: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(red)).
-			PaddingLeft(1),
-
-		StatusAccent: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(blue)),
-		StatusLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(fg)).
-			Bold(true),
-		StatusInfo: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(comment)),
-	}
-}
-
-// githubDarkTheme returns GitHub Dark color scheme.
-func githubDarkTheme() Styles {
-	// GitHub Dark colors
-	bg := "#0d1117"
-	fg := "#c9d1d9"
-	muted := "#8b949e"
-	red := "#f85149"
-	orange := "#d29922"
-	green := "#3fb950"
-	blue := "#58a6ff"
-	purple := "#a371f7"
-
-	return Styles{
-		ChromaStyle: "github-dark",
-		UserLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(blue)).
-			Bold(true),
-		UserMessage: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(fg)),
-		AssistantLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(orange)).
-			Bold(true),
-		AssistantMsg: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(fg)),
-		SystemMessage: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(muted)).
-			Italic(true),
-		CommandOutput: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(muted)).
-			PaddingLeft(1).
-			Foreground(lipgloss.Color(fg)),
-
-		// Dynamic reasoning RAG context
-		ReasoningBorder: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(blue)).
-			PaddingLeft(1),
-		ReasoningLabel: lipgloss.NewStyle().
-			Background(lipgloss.Color(blue)).
-			Foreground(lipgloss.Color(bg)).
-			Padding(0, 1),
-		ReasoningText: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(blue)),
-
-		ToolName: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(fg)).
-			Bold(true),
-		ToolAccentGray: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(muted)),
-		ToolAccentGreen: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(green)),
-		ToolAccentRed: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)),
-		ToolEmphasis: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(orange)),
-		ToolSummary: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(muted)),
-		ToolDetailText: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(muted)),
-		ToolDiffAdd: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(green)),
-		ToolDiffRemove: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)),
-		ToolDiffAddBg:          "#2d4a2d",
-		ToolDiffRemoveBg:       "#4a2d2d",
-		ToolDiffAddLineNum:     "#7acc7a",
-		ToolDiffRemoveLineNum:  "#cc7a7a",
-		ToolDiffContextLineNum: "#666666",
-		ToolStderr: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)),
-
-		DialogBox: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color(blue)).
-			Padding(1, 2),
-		DialogTitle: lipgloss.NewStyle().
-			Background(lipgloss.Color(blue)).
-			Foreground(lipgloss.Color(bg)).
-			Padding(0, 1).
-			Bold(true),
-		OptionItem: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(fg)),
-		SelectedOpt: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(bg)).
-			Background(lipgloss.Color(purple)),
-
-		InputBox: lipgloss.NewStyle().
-			Border(lipgloss.NormalBorder()).
-			BorderForeground(lipgloss.Color(muted)),
-		StatusBar: lipgloss.NewStyle().
-			Background(lipgloss.Color(muted)).
-			Foreground(lipgloss.Color(fg)).
-			Padding(0, 1),
-		ErrorStyle: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(red)).
-			Bold(true),
-		ErrorBox: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color(red)).
-			PaddingLeft(1),
-
-		StatusAccent: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(blue)),
-		StatusLabel: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(fg)).
-			Bold(true),
-		StatusInfo: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(muted)),
-	}
+	return t.Fg
 }

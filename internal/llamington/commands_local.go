@@ -98,7 +98,6 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 		}
 
 		themeName := parts[1]
-		newStyles := GetTheme(themeName)
 
 		// Check if theme exists
 		found := false
@@ -120,13 +119,10 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 			return true, *m, m.listenForMessages()
 		}
 
-		m.styles = newStyles
-		m.themeName = themeName
-		m.spinner.Style = newStyles.Spinner
-		m.updateMarkdownRenderer() // Update glamour style for new theme
-		// The cached streaming transcript prefix was rendered with the old
-		// theme's styles and must be rebuilt (mirrors the resize path).
-		m.streamStaticValid = false
+		// Rebuild every theme-dependent piece of state through the single
+		// applyTheme entry point (styles, spinner, textarea, markdown renderer,
+		// and cache invalidation) so no consumer is missed.
+		m.applyTheme(themeName)
 
 		// Persist to config
 		if err := m.config.SetTheme(themeName); err != nil {

@@ -293,7 +293,7 @@ func (c *Client) Initialize(ctx context.Context) error {
 		},
 		ClientInfo: &acp.Implementation{
 			Name:    "llamington",
-			Version: "0.1.1",
+			Version: Version,
 		},
 	}
 

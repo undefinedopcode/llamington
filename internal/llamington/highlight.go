@@ -12,14 +12,6 @@ import (
 	"github.com/muesli/termenv"
 )
 
-// highlightLine applies chroma syntax highlighting to a single line of code.
-// It uses the filename to detect the language and highlights with the given
-// chroma style name (from the active theme's Styles.ChromaStyle). On any error
-// it returns the original code unmodified.
-func highlightLine(code, filename, chromaStyle string) string {
-	return highlightLineWithBackground(code, filename, chromaStyle, "", 0)
-}
-
 // highlightDiffLine renders a diff line with line number and +/- prefix inside the colored background.
 // The line number is colored with lineNumFg (e.g., light red for removals, light green for additions).
 // The diffPrefix should be "-" or "+" to indicate removal or addition.
@@ -90,14 +82,34 @@ func chromaFormatterName() string {
 	return "terminal256"
 }
 
-// hexToAnsiForeground converts a hex color like "#ff8888" to a 24-bit true-color
-// ANSI foreground sequence. Returns an empty string if the color cannot be parsed.
+// hexToAnsiForeground converts a hex color like "#ff8888" to an ANSI foreground
+// sequence rendered through the active terminal color profile (THEME-8), so it
+// degrades from 24-bit to 256/16-color instead of emitting raw truecolor
+// escapes on terminals that ignore them. Returns "" if the color cannot be
+// parsed or the profile has no color.
 func hexToAnsiForeground(hexColor string) string {
-	r, g, b := parseHexColor(hexColor)
-	if r < 0 {
+	return hexToAnsiSequence(hexColor, false)
+}
+
+// hexToAnsiSequence renders a hex color as an ANSI SGR sequence via
+// lipgloss/termenv's active color profile. bg selects a background (48;..)
+// rather than foreground (38;..) sequence. The reset-reinjection mechanism in
+// injectBackgroundAfterResets is preserved — it is fed these profile-aware
+// sequences so backgrounds both persist through chroma resets and degrade on
+// non-truecolor terminals.
+func hexToAnsiSequence(hexColor string, bg bool) string {
+	if r, _, _ := parseHexColor(hexColor); r < 0 {
 		return ""
 	}
-	return fmt.Sprintf("\x1b[38;2;%d;%d;%dm", r, g, b)
+	c := lipgloss.ColorProfile().Color(hexColor)
+	if c == nil {
+		return ""
+	}
+	seq := c.Sequence(bg)
+	if seq == "" {
+		return ""
+	}
+	return "\x1b[" + seq + "m"
 }
 
 // highlightLineWithBackground applies chroma syntax highlighting with a forced background color.
@@ -161,14 +173,13 @@ func highlightLineWithBackground(code, filename, chromaStyle, bgColor string, pa
 	return result + "\x1b[0m"
 }
 
-// hexToAnsiBackground converts a hex color like "#2d4a2d" to a 24-bit true-color
-// ANSI background sequence. Returns an empty string if the color cannot be parsed.
+// hexToAnsiBackground converts a hex color like "#2d4a2d" to an ANSI background
+// sequence rendered through the active terminal color profile (THEME-8), so
+// diff gutters degrade on non-truecolor terminals instead of emitting raw
+// 24-bit escapes. Returns "" if the color cannot be parsed or the profile has
+// no color.
 func hexToAnsiBackground(hexColor string) string {
-	r, g, b := parseHexColor(hexColor)
-	if r < 0 {
-		return ""
-	}
-	return fmt.Sprintf("\x1b[48;2;%d;%d;%dm", r, g, b)
+	return hexToAnsiSequence(hexColor, true)
 }
 
 // parseHexColor parses a hex color string like "#2d4a2d" into RGB values.

@@ -92,7 +92,7 @@ func (m *Model) applyThemeToMarkdown(cfg *gansi.StyleConfig) {
 
 // fgHexString returns the hex string of a lipgloss style's foreground color, or
 // "" if it is unset or not a plain hex color. All theme styles set foregrounds
-// via lipgloss.Color("#..."), so this recovers the palette slot for renderers
+// from a palette hex, so this recovers the palette slot for renderers
 // (glamour) that need raw hex rather than a lipgloss style.
 func fgHexString(s lipgloss.Style) string {
 	if c, ok := s.GetForeground().(lipgloss.Color); ok {
@@ -445,9 +445,7 @@ func (m Model) renderBanner() string {
 		boxWidth = 40
 	}
 
-	boxStyle := lipgloss.NewStyle().
-		Padding(0, 1).
-		Width(boxWidth).Height(6)
+	boxStyle := m.styles.BannerBox.Width(boxWidth).Height(6)
 
 	return boxStyle.Render(content.String())
 }

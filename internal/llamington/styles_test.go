@@ -1,6 +1,9 @@
 package llamington
 
 import (
+	"os"
+	"reflect"
+	"strings"
 	"testing"
 
 	chromastyles "github.com/alecthomas/chroma/v2/styles"
@@ -86,6 +89,140 @@ func TestDerivedStylesPopulated(t *testing.T) {
 		}
 		if fgHexString(s.BannerTip) == "" {
 			t.Errorf("theme %q has an unset BannerTip foreground", name)
+		}
+	}
+}
+
+// TestEveryThemeDerivesNonEmptyFields verifies BuildStyles produces non-empty
+// foreground colors for the semantic style roles and non-empty derived diff
+// gutter/background hex strings for every theme — so no palette leaves a
+// consumer reading a zero-value style (THEME-1).
+func TestEveryThemeDerivesNonEmptyFields(t *testing.T) {
+	for _, name := range ThemeNames {
+		s := GetTheme(name)
+		checks := map[string]string{
+			"UserLabel":        fgHexString(s.UserLabel),
+			"AssistantLabel":   fgHexString(s.AssistantLabel),
+			"ToolDiffAdd":      fgHexString(s.ToolDiffAdd),
+			"ToolDiffRemove":   fgHexString(s.ToolDiffRemove),
+			"StatusAccent":     fgHexString(s.StatusAccent),
+			"InputPrompt":      fgHexString(s.InputPrompt),
+			"InputText":        fgHexString(s.InputText),
+			"InputPlaceholder": fgHexString(s.InputPlaceholder),
+			"InputCursor":      fgHexString(s.InputCursor),
+		}
+		for role, hex := range checks {
+			if hex == "" {
+				t.Errorf("theme %q derives an empty %s foreground", name, role)
+			}
+		}
+		diffStrings := map[string]string{
+			"ToolDiffAddBg":          s.ToolDiffAddBg,
+			"ToolDiffRemoveBg":       s.ToolDiffRemoveBg,
+			"ToolDiffAddLineNum":     s.ToolDiffAddLineNum,
+			"ToolDiffRemoveLineNum":  s.ToolDiffRemoveLineNum,
+			"ToolDiffContextLineNum": s.ToolDiffContextLineNum,
+		}
+		for role, hex := range diffStrings {
+			if len(hex) != 7 || hex[0] != '#' {
+				t.Errorf("theme %q derives invalid %s = %q (want #rrggbb)", name, role, hex)
+			}
+		}
+		if s.ChromaStyle == "" {
+			t.Errorf("theme %q derives an empty ChromaStyle", name)
+		}
+	}
+}
+
+// TestBuildStylesDeterministic verifies BuildStyles is a pure function of its
+// palette: identical input yields deeply-equal Styles across repeated calls, so
+// applyTheme can be re-run on every /theme switch without hidden state.
+func TestBuildStylesDeterministic(t *testing.T) {
+	for _, name := range ThemeNames {
+		th := themeFor(name)
+		a := BuildStyles(th)
+		b := BuildStyles(th)
+		if !reflect.DeepEqual(a, b) {
+			t.Errorf("BuildStyles(%q) is not deterministic", name)
+		}
+	}
+}
+
+// TestBlend checks the blend helper's endpoints, midpoint, clamping and
+// graceful handling of unparseable input.
+func TestBlend(t *testing.T) {
+	cases := []struct {
+		a, b string
+		t    float64
+		want string
+	}{
+		{"#000000", "#ffffff", 0, "#ffffff"}, // all b
+		{"#000000", "#ffffff", 1, "#000000"}, // all a
+		{"#000000", "#ffffff", 0.5, "#808080"},
+		{"#20cd20", "#000000", 1, "#20cd20"},
+		{"#ffffff", "#000000", 2, "#ffffff"},  // t clamps to 1
+		{"#ffffff", "#000000", -1, "#000000"}, // t clamps to 0
+		{"bad", "#123456", 0.5, "#123456"},    // a unparseable -> b
+		{"#123456", "bad", 0.5, "#123456"},    // b unparseable -> a
+	}
+	for _, c := range cases {
+		if got := blend(c.a, c.b, c.t); got != c.want {
+			t.Errorf("blend(%q,%q,%v) = %q, want %q", c.a, c.b, c.t, got, c.want)
+		}
+	}
+}
+
+// TestDefaultThemeNameFallback verifies THEME-7: the terminal-background
+// fallback only applies when the config theme is empty, and never overrides an
+// explicit configured theme.
+func TestDefaultThemeNameFallback(t *testing.T) {
+	cases := []struct {
+		configTheme string
+		hasDark     bool
+		want        string
+	}{
+		{"", true, "default"},
+		{"", false, "light"},
+		{"dracula", false, "dracula"}, // config wins over light terminal
+		{"dracula", true, "dracula"},
+		{"light", true, "light"}, // explicit light on dark terminal is honored
+	}
+	for _, c := range cases {
+		if got := defaultThemeName(c.configTheme, c.hasDark); got != c.want {
+			t.Errorf("defaultThemeName(%q, %v) = %q, want %q", c.configTheme, c.hasDark, got, c.want)
+		}
+	}
+}
+
+// TestNoRawStyleConstructionOutsideStyles enforces THEME-1: lipgloss color and
+// style construction (lipgloss.NewStyle( / lipgloss.Color(") must live in
+// styles.go only, so every color the UI renders is a derived palette role. Any
+// new offender must be fixed by adding a style role, not allowlisted here.
+func TestNoRawStyleConstructionOutsideStyles(t *testing.T) {
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("read package dir: %v", err)
+	}
+	forbidden := []string{"lipgloss.NewStyle(", "lipgloss.Color(\""}
+	// styles.go is the single sanctioned home for palette->style construction.
+	allow := map[string]bool{"styles.go": true}
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		if allow[name] {
+			continue
+		}
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		src := string(data)
+		for _, f := range forbidden {
+			if strings.Contains(src, f) {
+				t.Errorf("%s contains %q outside styles.go; add a style role instead", name, f)
+			}
 		}
 	}
 }

@@ -1,4 +1,4 @@
-.PHONY: build test clean tidy
+.PHONY: build test clean tidy fmt fmt-check lint check install
 
 # Build all binaries
 build:
@@ -28,9 +28,18 @@ install:
 fmt:
 	go fmt ./...
 
+# Check formatting without modifying files
+fmt-check:
+	@out="$$(gofmt -l .)"; \
+	if [ -n "$$out" ]; then \
+		echo "The following files are not gofmt-formatted:"; \
+		echo "$$out"; \
+		exit 1; \
+	fi
+
 # Lint code
 lint:
 	golangci-lint run
 
 # All checks
-check: fmt test lint
+check: fmt-check test lint

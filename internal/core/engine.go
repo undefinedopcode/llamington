@@ -82,6 +82,7 @@ func (e *Engine) Bind(handler *transport.Handler) {
 		APIKey:            e.cfg.APIKey,
 		ContextSize:       e.cfg.ContextSize,
 		ModelContextSizes: e.cfg.ModelContextSizes,
+		ShowAllTools:      e.cfg.ShowAllTools,
 	})
 
 	// Configure RAG if enabled.

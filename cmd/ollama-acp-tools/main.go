@@ -51,10 +51,12 @@ func main() {
 	s.AddTool(copyTool(), handleCopy)
 	s.AddTool(deleteTool(), handleDelete)
 
-	// Safety tools
+	// Safety tools. undo_edit is the single revert tool: it restores the agent's
+	// most recent edit from the in-process journal and falls back to git checkout
+	// only when no snapshot exists. It supersedes the former `undo` (git-only) and
+	// `restore_last_edit` (journal) tools, which were merged to shrink the surface.
 	s.AddTool(diffTool(), handleDiff)
-	s.AddTool(undoTool(), handleUndo)
-	s.AddTool(restoreLastEditTool(), handleRestoreLastEdit)
+	s.AddTool(undoEditTool(), handleUndoEdit)
 
 	// Aliases for models trained on other tool-using systems
 	s.AddTool(strReplaceEditorTool(), handleStrReplaceEditor)
@@ -167,42 +169,65 @@ func handleGlob(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		gi = loadGitignore(absBase)
 	}
 
-	// Combine base path and pattern
-	fullPattern := filepath.Join(absBase, pattern)
-
-	// Use doublestar for ** support
-	matches, err := doublestar.FilepathGlob(fullPattern)
-	if err != nil {
-		return errorResult(fmt.Sprintf("invalid glob pattern: %v", err)), nil
+	// Validate the pattern up front so a bad pattern is a clean error rather than
+	// silently matching nothing during the walk.
+	if !doublestar.ValidatePattern(pattern) {
+		return errorResult(fmt.Sprintf("invalid glob pattern: %s", pattern)), nil
 	}
 
-	// Get file info for sorting by modification time
+	// Walk the tree and match each file against the pattern, pruning ignored
+	// directories DURING traversal instead of globbing the whole tree and
+	// filtering afterward. .git is always skipped, and with respect_gitignore any
+	// directory matched by the root .gitignore (e.g. node_modules) is skipped with
+	// SkipDir, so large ignored trees are never descended into.
 	var files []fileWithTime
-	for _, match := range matches {
-		info, err := os.Stat(match)
+	walkErr := filepath.WalkDir(absBase, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
-			continue // Skip files we can't stat
-		}
-		// Skip directories - only return files
-		if info.IsDir() {
-			continue
+			return nil // skip entries we can't access
 		}
 
-		name := filepath.Base(match)
-		if !showHidden && isHidden(name) {
-			continue
-		}
-		if gi != nil {
-			relPath, _ := filepath.Rel(absBase, match)
-			if ignoredBy(gi, relPath, info.IsDir()) {
-				continue
+		relPath, _ := filepath.Rel(absBase, path)
+
+		if d.IsDir() {
+			if path == absBase {
+				return nil
 			}
+			if d.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			if gi != nil && ignoredBy(gi, relPath, true) {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 
+		// Match the file's path (relative to the base, slash-separated) against
+		// the pattern. This mirrors the previous FilepathGlob semantics: '*' does
+		// not cross '/', and a leading '**/' matches at any depth (including zero).
+		matched, merr := doublestar.Match(pattern, filepath.ToSlash(relPath))
+		if merr != nil || !matched {
+			return nil
+		}
+
+		if !showHidden && isHidden(d.Name()) {
+			return nil
+		}
+		if gi != nil && ignoredBy(gi, relPath, false) {
+			return nil
+		}
+
+		info, ierr := d.Info()
+		if ierr != nil {
+			return nil // file vanished mid-walk
+		}
 		files = append(files, fileWithTime{
-			path:    match,
+			path:    path,
 			modTime: info.ModTime(),
 		})
+		return nil
+	})
+	if walkErr != nil {
+		return errorResult(fmt.Sprintf("error walking directory: %v", walkErr)), nil
 	}
 
 	// Sort by modification time (newest first)
@@ -377,18 +402,21 @@ func handleGrep(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		// Get relative path for gitignore matching
 		relPath, _ := filepath.Rel(absBase, path)
 
-		// Skip .git directory
-		if d.IsDir() && d.Name() == ".git" {
-			return filepath.SkipDir
-		}
-
-		// Skip directories
+		// Prune ignored directories DURING traversal so large ignored trees
+		// (e.g. node_modules) are never descended into. .git is always skipped;
+		// directories matched by the root .gitignore are skipped with SkipDir.
 		if d.IsDir() {
+			if d.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			if gi != nil && path != absBase && ignoredBy(gi, relPath, true) {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 
-		// Check gitignore
-		if gi != nil && gi.MatchesPath(relPath) {
+		// Check gitignore for files
+		if gi != nil && ignoredBy(gi, relPath, false) {
 			return nil
 		}
 
@@ -1418,7 +1446,7 @@ func handleWrite(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRes
 	// Write file
 	// Always snapshot: for an existing file this captures the prior content;
 	// for a new file snapshotBeforeEdit records an empty sentinel so a
-	// restore_last_edit can delete the freshly-created file.
+	// undo_edit can delete the freshly-created file.
 	snapshotBeforeEdit(filePath)
 	if err := os.WriteFile(filePath, []byte(content), mode); err != nil {
 		return errorResult(fmt.Sprintf("failed to write file: %v", err)), nil
@@ -1725,7 +1753,7 @@ func copyDir(src, dst string) error {
 // --- Edit journal (non-destructive undo) ---
 //
 // The edit journal captures the *prior* content of a file the first time it is
-// modified in a session, keyed by absolute path. This lets restore_last_edit
+// modified in a session, keyed by absolute path. This lets undo_edit
 // revert just the agent's most recent edit to that file — without discarding
 // other uncommitted changes the way `undo` (git checkout HEAD -- <file>) does.
 //
@@ -1839,7 +1867,7 @@ func popSnapshot(filePath string) (*journalEntry, bool) {
 }
 
 // clearSnapshot drops any journal snapshot for filePath. Used after a git-based
-// undo so a subsequent restore_last_edit can't resurrect stale pre-edit content
+// undo so a subsequent undo_edit can't resurrect stale pre-edit content
 // over the version git just restored.
 func clearSnapshot(filePath string) {
 	editJournal.Lock()
@@ -1847,10 +1875,10 @@ func clearSnapshot(filePath string) {
 	journalDeleteLocked(filePath)
 }
 
-func restoreLastEditTool() mcp.Tool {
+func undoEditTool() mcp.Tool {
 	return mcp.Tool{
-		Name:        "restore_last_edit",
-		Description: "Revert the agent's most recent edit to a file using the in-process edit journal, without touching git. Unlike undo (which discards ALL uncommitted changes via git checkout), this restores only the content captured before the first edit in the current session. Falls back to git-based undo if no journal snapshot exists for the file.",
+		Name:        "undo_edit",
+		Description: "Revert the agent's most recent edit to a file. Restores the content captured in the in-process edit journal before the first edit of the current session — reverting ONLY that edit, without touching other uncommitted changes. If no journal snapshot exists (e.g. the edit predates this process), falls back to git checkout, which discards ALL uncommitted changes to the file. Use right after an edit goes wrong.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
@@ -1864,7 +1892,10 @@ func restoreLastEditTool() mcp.Tool {
 	}
 }
 
-func handleRestoreLastEdit(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+// handleUndoEdit implements the merged undo_edit tool: journal-first, git
+// fallback. Named handleRestoreLastEdit historically; the journal + TOOL-4 edge
+// cases it relies on are documented above the edit-journal section.
+func handleUndoEdit(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	args, ok := req.Params.Arguments.(map[string]any)
 	if !ok {
 		return errorResult("invalid arguments"), nil
@@ -2573,23 +2604,10 @@ func handleDiff(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 	return textResult(string(output)), nil
 }
 
-func undoTool() mcp.Tool {
-	return mcp.Tool{
-		Name:        "undo",
-		Description: "Revert changes to a file using git checkout. Use this to undo edits that went wrong. WARNING: This discards all uncommitted changes to the file.",
-		InputSchema: mcp.ToolInputSchema{
-			Type: "object",
-			Properties: map[string]any{
-				"file_path": map[string]any{
-					"type":        "string",
-					"description": "Path to the file to revert",
-				},
-			},
-			Required: []string{"file_path"},
-		},
-	}
-}
-
+// handleUndo performs a git-based revert (git checkout HEAD -- <file>). It is no
+// longer a standalone tool; it is the fallback path for undo_edit when the edit
+// journal has no snapshot for the file. WARNING: discards ALL uncommitted
+// changes to the file.
 func handleUndo(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	args, ok := req.Params.Arguments.(map[string]any)
 	if !ok {
@@ -2628,7 +2646,7 @@ func handleUndo(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 	}
 
 	// Drop any journal snapshot for this path: the file now matches HEAD, so a
-	// later restore_last_edit must not resurrect stale pre-edit content on top.
+	// later undo_edit must not resurrect stale pre-edit content on top.
 	clearSnapshot(filePath)
 
 	return textResult(fmt.Sprintf("Reverted %s to last committed version", filePath)), nil

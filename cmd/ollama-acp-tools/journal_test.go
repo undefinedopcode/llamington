@@ -53,7 +53,7 @@ func TestRestoreDeletesNewFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := handleRestoreLastEdit(context.Background(), mkReq(map[string]any{"file_path": "created.txt"}))
+	res, err := handleUndoEdit(context.Background(), mkReq(map[string]any{"file_path": "created.txt"}))
 	if err != nil {
 		t.Fatalf("restore err: %v", err)
 	}
@@ -101,7 +101,7 @@ func TestJournalExistingUnreadableFileNotClassifiedAsAbsent(t *testing.T) {
 
 	// Restore must NOT delete the real file. With no git repo the unreadable
 	// branch falls back to git-undo (which fails), but the file survives.
-	_, _ = handleRestoreLastEdit(context.Background(), mkReq(map[string]any{"file_path": "secret.txt"}))
+	_, _ = handleUndoEdit(context.Background(), mkReq(map[string]any{"file_path": "secret.txt"}))
 	if _, err := os.Lstat(p); err != nil {
 		t.Errorf("existing file was destroyed by restore: %v", err)
 	}
@@ -168,7 +168,7 @@ func TestUndoClearsJournalThenRestoreDoesNotResurrect(t *testing.T) {
 
 	// Restore-after-undo must NOT resurrect "uncommitted-baseline". With the
 	// journal cleared it falls back to git-undo, keeping "committed".
-	res, err = handleRestoreLastEdit(context.Background(), mkReq(map[string]any{"file_path": "a.txt"}))
+	res, err = handleUndoEdit(context.Background(), mkReq(map[string]any{"file_path": "a.txt"}))
 	if err != nil {
 		t.Fatalf("restore err: %v", err)
 	}
@@ -180,6 +180,63 @@ func TestUndoClearsJournalThenRestoreDoesNotResurrect(t *testing.T) {
 	}
 	if got := content(t, p); got != "committed\n" {
 		t.Errorf("file = %q, want committed", got)
+	}
+}
+
+// TestUndoEditToolName pins the merged tool's advertised name so the bridge's
+// toolKinds/toolDescriptions entries and any model-facing docs stay in sync.
+func TestUndoEditToolName(t *testing.T) {
+	if got := undoEditTool().Name; got != "undo_edit" {
+		t.Errorf("undo_edit tool name = %q, want undo_edit", got)
+	}
+}
+
+// TestUndoEditJournalFirst verifies undo_edit prefers the journal snapshot over
+// git: in a git repo where HEAD and the pre-edit working copy differ, restoring
+// must recover the pre-edit working copy (journal) — not the committed version
+// (git). This is the merged tool's core "journal-first, git-fallback" contract.
+func TestUndoEditJournalFirst(t *testing.T) {
+	resetJournal(t)
+	dir := t.TempDir()
+	withCWD(t, dir)
+
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	run("init")
+	run("config", "user.email", "t@example.com")
+	run("config", "user.name", "t")
+
+	p := filepath.Join(dir, "a.txt")
+	if err := os.WriteFile(p, []byte("committed\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "a.txt")
+	run("commit", "-m", "init")
+
+	// Pre-edit working copy differs from HEAD; this is what the journal captures.
+	if err := os.WriteFile(p, []byte("working-copy\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	snapshotBeforeEdit(p)
+	if err := os.WriteFile(p, []byte("agent-edit\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := handleUndoEdit(context.Background(), mkReq(map[string]any{"file_path": "a.txt"}))
+	if err != nil {
+		t.Fatalf("undo_edit err: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("undo_edit failed: %q", resultText(t, res))
+	}
+	if got := content(t, p); got != "working-copy\n" {
+		t.Errorf("undo_edit restored %q, want the journal (working-copy) not git HEAD", got)
 	}
 }
 

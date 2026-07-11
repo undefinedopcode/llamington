@@ -215,7 +215,7 @@ func TestRestoreLastEditRevertsLastEdit(t *testing.T) {
 	}
 
 	// Restore should revert to the pre-edit content.
-	res, err := handleRestoreLastEdit(context.Background(), mkReq(map[string]any{"file_path": "j.txt"}))
+	res, err := handleUndoEdit(context.Background(), mkReq(map[string]any{"file_path": "j.txt"}))
 	if err != nil || res.IsError {
 		t.Fatalf("restore failed: %v %+v", err, res)
 	}
@@ -240,7 +240,7 @@ func TestRestoreLastEditRevertsOnlyFirstEdit(t *testing.T) {
 	}
 
 	// Restore should go all the way back to the pre-first-edit baseline.
-	res, err := handleRestoreLastEdit(context.Background(), mkReq(map[string]any{"file_path": "j2.txt"}))
+	res, err := handleUndoEdit(context.Background(), mkReq(map[string]any{"file_path": "j2.txt"}))
 	if err != nil || res.IsError {
 		t.Fatalf("restore failed: %v %+v", err, res)
 	}
@@ -261,7 +261,7 @@ func TestRestoreLastEditRemovesFreshlyCreatedFile(t *testing.T) {
 	if got := content(t, p); got != "fresh" {
 		t.Fatalf("post-write = %q", got)
 	}
-	res, err := handleRestoreLastEdit(context.Background(), mkReq(map[string]any{"file_path": "new.txt"}))
+	res, err := handleUndoEdit(context.Background(), mkReq(map[string]any{"file_path": "new.txt"}))
 	if err != nil || res.IsError {
 		t.Fatalf("restore failed: %v %+v", err, res)
 	}
@@ -286,7 +286,7 @@ func TestRestoreLastEditNoSnapshotFallsBackToGit(t *testing.T) {
 	p := filepath.Join(dir, "gitfile.txt")
 	os.WriteFile(p, []byte("committed\n"), 0644)
 	// No edit was made, so no journal snapshot.
-	res, err := handleRestoreLastEdit(context.Background(), mkReq(map[string]any{"file_path": "gitfile.txt"}))
+	res, err := handleUndoEdit(context.Background(), mkReq(map[string]any{"file_path": "gitfile.txt"}))
 	_ = res
 	_ = err
 	// The fallback delegates to handleUndo which runs `git checkout HEAD --`.
@@ -297,7 +297,7 @@ func TestRestoreLastEditNoSnapshotFallsBackToGit(t *testing.T) {
 func TestRestoreLastEditMissingParam(t *testing.T) {
 	dir := t.TempDir()
 	withCWD(t, dir)
-	res, _ := handleRestoreLastEdit(context.Background(), mkReq(map[string]any{}))
+	res, _ := handleUndoEdit(context.Background(), mkReq(map[string]any{}))
 	if !res.IsError {
 		t.Errorf("expected error for missing file_path")
 	}

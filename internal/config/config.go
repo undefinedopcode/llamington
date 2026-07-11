@@ -181,8 +181,18 @@ type Config struct {
 	// MCPServers to connect in each session.
 	MCPServers []acp.MCPServer `json:"mcpServers,omitempty" yaml:"mcpServers"`
 
-	// HiddenTools is a list of tool names to hide from the LLM.
+	// HiddenTools is a list of tool names to hide from the LLM (in addition to
+	// the default-demoted set, unless ShowAllTools is set).
 	HiddenTools []string `json:"hiddenTools,omitempty" yaml:"hiddenTools"`
+
+	// ShowAllTools disables the default demotion of rarely-needed tools. By
+	// default the agent hides a small set of tools that duplicate simpler ones
+	// for small models (the task_* terminal tools — bash covers them; the
+	// plan_*_step surgery tools — plan replaces the whole plan; and, for
+	// non-Anthropic models, str_replace_editor — read/write/edit/insert cover
+	// it). Set true to advertise the full tool surface; HiddenTools still
+	// applies on top, so you can re-hide individual tools.
+	ShowAllTools bool `json:"showAllTools,omitempty" yaml:"showAllTools"`
 
 	// MaxTurns is the maximum number of agent turns per prompt (default: 300).
 	MaxTurns int `json:"maxTurns,omitempty" yaml:"maxTurns"`

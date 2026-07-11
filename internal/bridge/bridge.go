@@ -28,6 +28,7 @@ type BridgeConfig struct {
 	APIKey            string
 	ContextSize       int            // 0 = auto-detect
 	ModelContextSizes map[string]int // per-model overrides
+	ShowAllTools      bool           // disable default demotion of rarely-needed tools
 }
 
 // Bridge connects ACP client capabilities to the Agent.
@@ -39,6 +40,7 @@ type Bridge struct {
 	apiKey            string
 	contextSize       int
 	modelContextSizes map[string]int
+	showAllTools      bool
 	ragConfig         *rag.Config
 	memoryConfig      *memory.Config
 	planner           *planner.Planner
@@ -80,6 +82,7 @@ func NewBridge(handler *transport.Handler, cfg BridgeConfig) *Bridge {
 		apiKey:            cfg.APIKey,
 		contextSize:       cfg.ContextSize,
 		modelContextSizes: cfg.ModelContextSizes,
+		showAllTools:      cfg.ShowAllTools,
 		riskAssessors:     make(map[string]authz.Assessor),
 		reminderState:     make(map[string]*planReminderState),
 		planner:           planner.NewPlanner(),
@@ -115,8 +118,7 @@ var toolDescriptions = map[string]string{
 	"replace_lines":     "Replace line range in EXISTING file. Use when you know the line range (from symbols). For text-based replacement, use edit instead.",
 	"symbols":           "Parse file structure to get functions/classes with line ranges. Use this BEFORE editing to find exact line numbers for insert or replace_lines.",
 	"edit":              "Replace text in EXISTING file. Use when you know the exact text to replace. MUST read first. Args: file_path, old_string (must match exactly), new_string",
-	"undo":              "Revert file changes using git checkout. Use when an edit went wrong. WARNING: Discards all uncommitted changes to the file.",
-	"restore_last_edit": "Revert the agent's most recent edit to a file via the in-process edit journal, without touching git. Falls back to undo if no journal snapshot exists. Prefer this over undo when only the last edit should be reverted.",
+	"undo_edit":         "Revert the agent's most recent edit to a file. Restores from the in-process edit journal (reverting only that edit); falls back to git checkout (discards ALL uncommitted changes to the file) when no snapshot exists. Use when an edit went wrong.",
 	"write":             "Create NEW file only. Args: file_path, content",
 	"move":              "Move or rename a file or directory. Args: src, dst (both required). Fails if dst exists.",
 	"copy":              "Copy a file or directory (recursively). Args: src, dst (both required). Fails if dst exists.",
@@ -158,8 +160,7 @@ var toolOrder = []string{
 	"replace_lines",
 	"symbols",
 	"edit",
-	"undo",
-	"restore_last_edit",
+	"undo_edit",
 	"write",
 	"move",
 	"copy",
@@ -229,7 +230,7 @@ Current directory: %s
 - Create a new file: use write
 - Rename/move or copy a file: use move or copy (not bash mv/cp — these are permission-gated and CWD-aware)
 - Delete a file or directory: use delete (permanent — not undoable; for reversible removals prefer git rm via bash)
-- Undo a bad edit: use restore_last_edit to revert only the agent's most recent edit (preferred), or undo to revert to the last committed version (discards ALL uncommitted changes)
+- Undo a bad edit: use undo_edit to revert the agent's most recent edit (journal-based; falls back to git checkout, which discards ALL uncommitted changes, only when no snapshot exists)
 - Look up documentation, APIs, or external info: use web_search then web_fetch on relevant results.
 - Always verify correct tool parameters.
 
@@ -363,7 +364,13 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 		slog.Debug("MCP tool", "name", t.Name)
 	}
 	tools := b.wrapToolsWithPermissions(sess.ID, mcpTools)
-	tools = filterHiddenTools(tools, sess.HiddenTools)
+
+	// Resolve the effective hidden set once: the user's per-session HiddenTools
+	// plus the default-demoted set (unless ShowAllTools). Filtering is applied
+	// once below, after every built-in tool (task_*, plan_*, recall, memory) has
+	// been appended, so the demotion reaches all of them — not just MCP tools —
+	// and the system prompt is built from the same set.
+	hidden := b.effectiveHiddenTools(sess.HiddenTools)
 
 	// Add vterm-based bash tool (delegates to client terminal handlers)
 	if sess.ClientCaps != nil && sess.ClientCaps.Terminal {
@@ -468,6 +475,10 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 		}
 	}
 
+	// Apply the resolved hidden set to the full assembled tool list (MCP tools,
+	// task_*, plan_*, ask_user_question, recall, memory) before advertising it.
+	tools = filterHiddenTools(tools, hidden)
+
 	// Wrap non-plan tools to inject plan reminders after tool results. The plan
 	// tools already return the plan, so they're excluded from the reminder to
 	// avoid duplicating it (all six, not just the first three).
@@ -522,7 +533,7 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 
 	opts := []agent.Option{
 		agent.WithModel(b.model),
-		agent.WithSystemPrompt(buildSystemPrompt(sess.CWD, sess.HiddenTools)),
+		agent.WithSystemPrompt(buildSystemPrompt(sess.CWD, hidden)),
 		agent.WithTools(tools),
 		agent.WithNumCtx(ctxSize),
 		agent.WithMaxTurns(maxTurns),
@@ -555,6 +566,68 @@ func (b *Bridge) wrapToolsWithPermissions(sessionID string, tools []agent.Tool) 
 		_ = toolName // Used in closure
 	}
 	return wrapped
+}
+
+// isAnthropicModel reports whether a model spec targets Anthropic, mirroring the
+// heuristic used for model listing (effectiveProviderURL). str_replace_editor is
+// the genuine command-dispatch tool Anthropic-trained models expect, so it stays
+// visible for them and is demoted only for other (e.g. small local) models.
+func (b *Bridge) isAnthropicModel() bool {
+	if strings.HasPrefix(b.model, "anthropic:") {
+		return true
+	}
+	return strings.Contains(b.effectiveProviderURL(b.model), "anthropic.com")
+}
+
+// defaultDemotedTools returns the built-in tools hidden from the advertised
+// surface by default to reduce tool-choice entropy for small models. Each hidden
+// tool is covered by a simpler survivor:
+//   - task_* (7): bash covers running commands; the async task manager only
+//     matters if task_start is available, so all seven are demoted together.
+//   - plan_{insert,remove,move}_step (3): plan replaces the whole plan;
+//     plan/plan_update/plan_status remain.
+//   - str_replace_editor: read/write/edit/insert cover it for non-Anthropic
+//     models (kept for Anthropic models, which are trained on it).
+//
+// The set is suppressed entirely when ShowAllTools is configured.
+func (b *Bridge) defaultDemotedTools() []string {
+	if b.showAllTools {
+		return nil
+	}
+	demoted := []string{
+		"task_start", "task_list", "task_stop", "task_logs",
+		"task_read", "task_input", "task_release",
+		"plan_insert_step", "plan_remove_step", "plan_move_step",
+	}
+	if !b.isAnthropicModel() {
+		demoted = append(demoted, "str_replace_editor")
+	}
+	return demoted
+}
+
+// effectiveHiddenTools merges the per-session user hidden list with the default
+// demoted set. The user list applies on top of ShowAllTools, so a user who opts
+// into the full surface can still re-hide individual tools.
+func (b *Bridge) effectiveHiddenTools(sessionHidden []string) []string {
+	demoted := b.defaultDemotedTools()
+	if len(demoted) == 0 {
+		return sessionHidden
+	}
+	merged := make([]string, 0, len(demoted)+len(sessionHidden))
+	seen := make(map[string]bool, len(demoted)+len(sessionHidden))
+	for _, name := range demoted {
+		if !seen[name] {
+			seen[name] = true
+			merged = append(merged, name)
+		}
+	}
+	for _, name := range sessionHidden {
+		if !seen[name] {
+			seen[name] = true
+			merged = append(merged, name)
+		}
+	}
+	return merged
 }
 
 // filterHiddenTools removes tools that are in the hidden list.
@@ -1594,14 +1667,24 @@ var toolKinds = map[string]acp.ToolKind{
 	"write":              acp.ToolKindEdit,
 	"move":               acp.ToolKindEdit,
 	"copy":               acp.ToolKindEdit,
-	"str_replace_editor": acp.ToolKindEdit, // alias for edit — must gate as edit, not fall through to execute
-	"restore_last_edit":  acp.ToolKindEdit, // reverts an edit via journal — gated so restores are visible
+	"str_replace_editor": acp.ToolKindEdit, // command-dispatched editor (view/create/str_replace/insert) — gate as edit, not fall through to execute
+	"undo_edit":          acp.ToolKindEdit, // reverts the last edit (journal-first); classified as edit — see note below
 	"memory.forget":      acp.ToolKindEdit, // destructive delete — keep gated
 	"memory.update":      acp.ToolKindEdit, // mutates stored content — gated for review
 
 	// Deletion — destructive, always gated
 	"delete": acp.ToolKindDelete,
-	"undo":   acp.ToolKindDelete, // `git checkout HEAD -- <file>` discards ALL uncommitted work — delete-grade data loss
+	// undo_edit is classified ToolKindEdit rather than ToolKindDelete: its primary,
+	// default path is the safe journal restore, which reverts only the agent's own
+	// most recent edit (a pure edit-revert, the same risk class as edit — so "Allow
+	// all edits" naturally covers it, matching the user's mental model). The former
+	// git-only `undo` tool was ToolKindDelete because `git checkout HEAD -- <file>`
+	// discards ALL uncommitted work; that data-loss path now only triggers as a
+	// fallback for a single named file when no journal snapshot exists. Classifying
+	// as edit is strictly safer than leaving it unclassified (which SEC-3 showed
+	// falls through to ToolKindExecute and gets silently approved by "Allow all
+	// bash"). The legacy "undo" name is kept below as a defensive mapping only.
+	"undo": acp.ToolKindDelete, // legacy name (tool merged into undo_edit); mapped defensively should it ever appear
 
 	// Execution / side effects
 	"bash": acp.ToolKindExecute,

@@ -108,35 +108,35 @@ func main() {
 		ModelContextSizes: cfg.ModelContextSizes,
 	})
 
-		// Configure RAG if enabled
-		if cfg.RAG != nil {
-			ragCfg := &rag.Config{
-				Enabled:        cfg.RAG.Enabled,
-				EmbeddingModel: cfg.RAG.EmbeddingModel,
-				EmbeddingURL:   cfg.RAG.EmbeddingURL,
-				MaxFragments:   cfg.RAG.MaxFragments,
-				MinSimilarity:  cfg.RAG.MinSimilarity,
-				ChunkSize:      cfg.RAG.ChunkSize,
-			}
-			brg.SetRAGConfig(ragCfg)
+	// Configure RAG if enabled
+	if cfg.RAG != nil {
+		ragCfg := &rag.Config{
+			Enabled:        cfg.RAG.Enabled,
+			EmbeddingModel: cfg.RAG.EmbeddingModel,
+			EmbeddingURL:   cfg.RAG.EmbeddingURL,
+			MaxFragments:   cfg.RAG.MaxFragments,
+			MinSimilarity:  cfg.RAG.MinSimilarity,
+			ChunkSize:      cfg.RAG.ChunkSize,
 		}
+		brg.SetRAGConfig(ragCfg)
+	}
 
-		// Configure persistent memory if present
-		if cfg.Memory != nil {
-			memCfg := &memory.Config{
-				Enabled:           cfg.Memory.Enabled,
-				EmbeddingModel:    cfg.Memory.EmbeddingModel,
-				EmbeddingURL:      cfg.Memory.EmbeddingURL,
-				AutoRecall:        cfg.Memory.AutoRecall,
-				MaxResults:        cfg.Memory.MaxResults,
-				MinSimilarity:     cfg.Memory.MinSimilarity,
-				HalfLifeDays:      cfg.Memory.HalfLifeDays,
-				TaskHalfLifeDays:  cfg.Memory.TaskHalfLifeDays,
-				DedupSimilarity:   cfg.Memory.DedupSimilarity,
-				MaxEntries:        cfg.Memory.MaxEntries,
-			}
-			brg.SetMemoryConfig(memCfg)
+	// Configure persistent memory if present
+	if cfg.Memory != nil {
+		memCfg := &memory.Config{
+			Enabled:          cfg.Memory.Enabled,
+			EmbeddingModel:   cfg.Memory.EmbeddingModel,
+			EmbeddingURL:     cfg.Memory.EmbeddingURL,
+			AutoRecall:       cfg.Memory.AutoRecall,
+			MaxResults:       cfg.Memory.MaxResults,
+			MinSimilarity:    cfg.Memory.MinSimilarity,
+			HalfLifeDays:     cfg.Memory.HalfLifeDays,
+			TaskHalfLifeDays: cfg.Memory.TaskHalfLifeDays,
+			DedupSimilarity:  cfg.Memory.DedupSimilarity,
+			MaxEntries:       cfg.Memory.MaxEntries,
 		}
+		brg.SetMemoryConfig(memCfg)
+	}
 
 	// Create server and register handlers
 	srv := &Server{
@@ -428,12 +428,20 @@ func (s *Server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 			// Uses conservative matching (no shell metacharacters, token-boundary
 			// prefixes) so an allowlist entry can't be widened by command
 			// chaining — see permcheck.
+			//
+			// Defense-in-depth: the riskcheck denylist runs BEFORE the prefix
+			// allowlist, so an irreversible command (rm -rf, dd, mkfs, git push
+			// --force, ...) can never be auto-approved just because a prefix
+			// matches (e.g. AllowedBashPrefixes: ["rm"] must not auto-approve
+			// "rm -rf ~"). A denylist hit forces the command to fall through to
+			// the interactive dialog (at least "ask").
 			if toolName == "bash" && len(sess.AllowedBashPrefixes) > 0 {
 				var args struct {
 					Command string `json:"command"`
 				}
 				if err := json.Unmarshal([]byte(toolArgs), &args); err == nil {
-					if permcheck.IsCommandAllowed(args.Command, sess.AllowedBashPrefixes) {
+					denied, _ := riskcheck.CheckDenylist(args.Command)
+					if !denied && permcheck.IsCommandAllowed(args.Command, sess.AllowedBashPrefixes) {
 						return true, "", nil
 					}
 				}

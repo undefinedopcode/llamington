@@ -7,7 +7,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -990,6 +989,7 @@ func (b *Bridge) createMemoryForgetTool(m *memory.Manager) agent.Tool {
 		},
 	}
 }
+
 // createBashTool creates the built-in bash tool that uses vterm via client terminal handlers.
 func (b *Bridge) createBashTool(sessionID string) agent.Tool {
 	return agent.Tool{
@@ -1566,18 +1566,20 @@ var toolKinds = map[string]acp.ToolKind{
 	"web_search":      acp.ToolKindSearch,
 
 	// File mutations
-	"edit":            acp.ToolKindEdit,
-	"insert":          acp.ToolKindEdit,
-	"replace_lines":   acp.ToolKindEdit,
-	"write":           acp.ToolKindEdit,
-	"move":            acp.ToolKindEdit,
-	"copy":            acp.ToolKindEdit,
-	"restore_last_edit": acp.ToolKindEdit, // reverts an edit — gated so restores are visible
-	"memory.forget":   acp.ToolKindEdit,   // destructive delete — keep gated
-	"memory.update":   acp.ToolKindEdit,   // mutates stored content — gated for review
+	"edit":               acp.ToolKindEdit,
+	"insert":             acp.ToolKindEdit,
+	"replace_lines":      acp.ToolKindEdit,
+	"write":              acp.ToolKindEdit,
+	"move":               acp.ToolKindEdit,
+	"copy":               acp.ToolKindEdit,
+	"str_replace_editor": acp.ToolKindEdit, // alias for edit — must gate as edit, not fall through to execute
+	"restore_last_edit":  acp.ToolKindEdit, // reverts an edit via journal — gated so restores are visible
+	"memory.forget":      acp.ToolKindEdit, // destructive delete — keep gated
+	"memory.update":      acp.ToolKindEdit, // mutates stored content — gated for review
 
 	// Deletion — destructive, always gated
 	"delete": acp.ToolKindDelete,
+	"undo":   acp.ToolKindDelete, // `git checkout HEAD -- <file>` discards ALL uncommitted work — delete-grade data loss
 
 	// Execution / side effects
 	"bash": acp.ToolKindExecute,
@@ -1618,24 +1620,12 @@ func GetToolKindFromName(name string) acp.ToolKind {
 	if kind, ok := toolKinds[name]; ok {
 		return kind
 	}
-	// Todo tools - internal state, auto-allow
-	if strings.HasPrefix(name, "todo_") {
-		return acp.ToolKindRead
-	}
-	// Default to execute for unknown tools (requires permission)
-	return acp.ToolKindExecute
-}
-
-// getToolsBinaryPath returns the path to the ollama-acp-tools companion binary.
-// Deprecated: Use agent.GetToolsBinaryPath() instead.
-func getToolsBinaryPath() string {
-	return agent.GetToolsBinaryPath()
-}
-
-// createSessionConfig is no longer needed - MCP servers are connected directly.
-// Deprecated: This function is kept for reference only.
-func (b *Bridge) createSessionConfig(sess *session.Session) (string, error) {
-	return filepath.Join("/tmp", "deprecated"), nil
+	// Default to "other" for unknown tools. This still requires permission
+	// (only read/search auto-allow), but — unlike execute — it is NOT covered
+	// by a blanket "Allow all bash" (execute) rule, so an unrecognised tool can
+	// never be silently approved by an unrelated blanket. It gets its own
+	// generic permission dialog instead.
+	return acp.ToolKindOther
 }
 
 // ListModels returns available models from the current provider.

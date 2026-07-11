@@ -35,6 +35,23 @@ This project provides a TUI (Terminal User Interface) frontend called **Llamingt
 - **Location**: `LLAMINGTON.md` in the project root or `~/.llamington/knowledge/default.md`
 - **Purpose**: Store knowledge fragments for the RAG system.
 
+### Bash Auto-Approval (`AllowedBashPrefixes`)
+- **Purpose**: A list of command-prefix stems whose bash commands are
+  auto-approved without prompting (see `internal/permcheck`).
+- **Matching**: A prefix matches only at a token boundary, and any command
+  containing a shell metacharacter (`; | & < > ` `` ` `` `( )`) is never
+  auto-approved. A riskcheck denylist (`rm -rf`, `dd if=`, `mkfs`,
+  `git push --force`, pipe-to-shell, ...) is evaluated **before** the prefix
+  allowlist, so a denylisted command is never auto-approved even if its prefix
+  is listed.
+- **⚠️ Warning**: Prefixes should be **full command stems**, not bare binary
+  names. The metacharacter guard cannot stop an allowed binary from executing
+  arbitrary code via its own **arguments**. Entries like `git`, `find`, `xargs`,
+  `tar`, and `npm` effectively grant arbitrary code execution
+  (`git -c core.pager='...' log`, `find . -exec ...`, `tar --checkpoint-action=exec=...`,
+  `npm run <arbitrary-script>`). Prefer specific stems such as `git status`,
+  `git log`, or `npm ci` over `git` or `npm`.
+
 ## RAG System
 
 - **Fragments**: Loaded from `LLAMINGTON.md` (delimited by `##` headers).

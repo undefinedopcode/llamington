@@ -924,3 +924,102 @@ func TestBuildSystemPromptFiltersHiddenTools(t *testing.T) {
 		t.Error("expected system prompt to include insert tool")
 	}
 }
+
+// TestGetToolKindStrReplaceEditorIsEdit verifies the str_replace_editor alias is
+// gated as an edit (not falling through to the execute default), so it is covered
+// by "Allow all edits" rather than "Allow all bash". Regression test for SEC-3.
+func TestGetToolKindStrReplaceEditorIsEdit(t *testing.T) {
+	if kind := GetToolKindFromName("str_replace_editor"); kind != acp.ToolKindEdit {
+		t.Errorf("expected str_replace_editor to map to edit, got %q", kind)
+	}
+}
+
+// TestGetToolKindUndoIsDelete verifies undo (which runs `git checkout` and discards
+// all uncommitted changes) is gated as a destructive delete, keeping it out of both
+// the execute and edit blanket rules. Regression test for SEC-3.
+func TestGetToolKindUndoIsDelete(t *testing.T) {
+	if kind := GetToolKindFromName("undo"); kind != acp.ToolKindDelete {
+		t.Errorf("expected undo to map to delete, got %q", kind)
+	}
+}
+
+// TestGetToolKindUnknownDefaultsToOther verifies unknown tools default to "other",
+// so they still require permission but are never silently approved by a blanket
+// execute rule. Part of the SEC-3 hardening.
+func TestGetToolKindUnknownDefaultsToOther(t *testing.T) {
+	if kind := GetToolKindFromName("some_unregistered_tool"); kind != acp.ToolKindOther {
+		t.Errorf("expected unknown tool to default to other, got %q", kind)
+	}
+}
+
+// TestBlanketExecuteDoesNotApproveEditTools verifies that a blanket "Allow all bash"
+// (execute) rule does NOT auto-approve str_replace_editor (edit) or undo (delete).
+// This is the core SEC-3 vulnerability: previously both fell through to execute and
+// were silently approved by an unrelated blanket-execute rule.
+func TestBlanketExecuteDoesNotApproveEditTools(t *testing.T) {
+	pm := &PermissionManager{
+		rules: make(map[string][]PermissionRule),
+	}
+	sessionID := "test-session"
+
+	// User has approved "Allow all bash" for the session.
+	pm.cacheRule(sessionID, PermissionRule{
+		Kind:      acp.ToolKindExecute,
+		MatchType: MatchBlanket,
+		Allowed:   true,
+	})
+
+	cases := []struct {
+		name string
+		kind acp.ToolKind
+	}{
+		{"str_replace_editor", GetToolKindFromName("str_replace_editor")},
+		{"undo", GetToolKindFromName("undo")},
+	}
+
+	for _, tc := range cases {
+		toolCall := acp.ToolCallInfo{
+			Name:     tc.name,
+			Kind:     tc.kind,
+			RawInput: `{"file_path":"/src/test.go"}`,
+		}
+		pm.rulesMu.RLock()
+		rule := pm.findMatchingRule(sessionID, toolCall)
+		pm.rulesMu.RUnlock()
+		if rule != nil {
+			t.Errorf("blanket execute rule must not match %s (kind %q), but it did", tc.name, tc.kind)
+		}
+	}
+}
+
+// TestBlanketEditApprovesStrReplaceEditorNotUndo verifies that a blanket "Allow all
+// edits" rule covers the str_replace_editor alias, but does NOT cover undo — undo is
+// delete-grade (git checkout discards uncommitted work) and must stay gated.
+func TestBlanketEditApprovesStrReplaceEditorNotUndo(t *testing.T) {
+	pm := &PermissionManager{
+		rules: make(map[string][]PermissionRule),
+	}
+	sessionID := "test-session"
+
+	pm.cacheRule(sessionID, PermissionRule{
+		Kind:      acp.ToolKindEdit,
+		MatchType: MatchBlanket,
+		Allowed:   true,
+	})
+
+	edit := acp.ToolCallInfo{Name: "str_replace_editor", Kind: GetToolKindFromName("str_replace_editor")}
+	pm.rulesMu.RLock()
+	editRule := pm.findMatchingRule(sessionID, edit)
+	pm.rulesMu.RUnlock()
+	if editRule == nil || !editRule.Allowed {
+		t.Error("expected blanket edit rule to approve str_replace_editor")
+	}
+
+	undo := acp.ToolCallInfo{Name: "undo", Kind: GetToolKindFromName("undo")}
+	pm.rulesMu.RLock()
+	undoRule := pm.findMatchingRule(sessionID, undo)
+	pm.rulesMu.RUnlock()
+	if undoRule != nil {
+		t.Error("blanket edit rule must not approve undo (delete-grade), but it did")
+	}
+}

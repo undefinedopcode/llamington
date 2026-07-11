@@ -24,12 +24,12 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/session"
 	"github.com/undefinedopcode/ollama-acp/internal/transcript"
 	"github.com/undefinedopcode/ollama-acp/internal/transport"
+	"github.com/undefinedopcode/ollama-acp/internal/version"
 )
 
-const (
-	agentName    = "ollama-acp"
-	agentVersion = "0.1.1"
-)
+const agentName = "ollama-acp"
+
+var agentVersion = version.Version
 
 // Engine is the transport-agnostic application core. Construct it with New,
 // bind it onto a transport.Handler with Bind (or use the Serve convenience for

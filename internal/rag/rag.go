@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/philippgille/chromem-go"
+	"github.com/undefinedopcode/ollama-acp/internal/embedstore"
 )
 
 // Config holds RAG configuration.
@@ -40,69 +41,40 @@ func DefaultConfig() Config {
 	}
 }
 
-// Manager handles knowledge retrieval using chromem-go.
+// Manager handles knowledge retrieval, layering RAG policy (chunking, source
+// boosting, re-ranking) over a shared embedstore.Store that owns the embedding
+// backend, task prefixes, and vector search.
 type Manager struct {
-	db         *chromem.DB
-	collection *chromem.Collection
-	config     Config
-	fragments  []Fragment
-	mu         sync.RWMutex
-	enabled    bool
-	loadErr    error
-
-	// queryEmbed embeds query text with the model's query task prefix. It is
-	// separate from the collection's document-prefixing embed func so that
-	// documents and queries receive different task prefixes (see RAG-1).
-	queryEmbed chromem.EmbeddingFunc
+	store     *embedstore.Store
+	config    Config
+	fragments []Fragment
+	mu        sync.RWMutex
+	enabled   bool
+	loadErr   error
 
 	// newEmbeddingFunc builds the base (un-prefixed) embedding func for a model
 	// and URL. Defaults to Ollama; overridable in tests to avoid a live server.
 	newEmbeddingFunc func(model, url string) chromem.EmbeddingFunc
 }
 
-// prefixPair holds the task prefixes a model expects for indexed documents and
-// for queries. Either may be empty (no prefix).
+// prefixPair mirrors embedstore.PrefixPair with the field names this package's
+// tests expect. The canonical task-prefix table lives in embedstore.
 type prefixPair struct {
 	document string
 	query    string
 }
 
-// modelPrefixes maps an embedding-model name prefix to its task prefixes.
-// Matched by prefix so "nomic-embed-text:latest" still matches "nomic-embed".
-// Extend this table as new embedding models are supported.
-var modelPrefixes = []struct {
-	match  string
-	prefix prefixPair
-}{
-	// nomic-embed-* is trained with distinct document/query task prefixes.
-	{"nomic-embed", prefixPair{document: "search_document: ", query: "search_query: "}},
-	// mxbai-embed-large uses a retrieval instruction on queries only.
-	{"mxbai-embed", prefixPair{document: "", query: "Represent this sentence for searching relevant passages: "}},
-	// granite embedding models use no task prefixes.
-	{"granite", prefixPair{}},
-}
-
 // prefixesForModel returns the document/query task prefixes for the given
-// embedding model name. Unknown models get no prefixes.
+// embedding model name, delegating to embedstore's canonical table.
 func prefixesForModel(model string) prefixPair {
-	m := strings.ToLower(strings.TrimSpace(model))
-	for _, entry := range modelPrefixes {
-		if strings.HasPrefix(m, entry.match) {
-			return entry.prefix
-		}
-	}
-	return prefixPair{}
+	p := embedstore.PrefixesForModel(model)
+	return prefixPair{document: p.Document, query: p.Query}
 }
 
 // withPrefix wraps base so that prefix is prepended to every text before
-// embedding. If prefix is empty, base is returned unchanged.
+// embedding. Delegates to embedstore.
 func withPrefix(base chromem.EmbeddingFunc, prefix string) chromem.EmbeddingFunc {
-	if prefix == "" {
-		return base
-	}
-	return func(ctx context.Context, text string) ([]float32, error) {
-		return base(ctx, prefix+text)
-	}
+	return embedstore.WithPrefix(base, prefix)
 }
 
 // embedText returns the text that should be embedded for a fragment: the
@@ -165,32 +137,22 @@ func (m *Manager) Load(ctx context.Context, projectDir string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	// Create in-memory database
-	db := chromem.NewDB()
-	m.db = db
-
-	// Build task-prefixed embedding functions. Documents and queries get
-	// different prefixes (RAG-1): the collection is created with the
-	// document-prefixing func (used by AddDocuments), while queries are embedded
-	// separately with the query-prefixing func and retrieved via QueryEmbedding.
-	newBase := m.newEmbeddingFunc
-	if newBase == nil {
-		newBase = chromem.NewEmbeddingFuncOllama
-	}
-	base := newBase(m.config.EmbeddingModel, m.config.EmbeddingURL)
-	prefixes := prefixesForModel(m.config.EmbeddingModel)
-	docEmbed := withPrefix(base, prefixes.document)
-	m.queryEmbed = withPrefix(base, prefixes.query)
-
-	// Create collection
-	collection, err := db.CreateCollection("knowledge", nil, docEmbed)
+	// Create an in-memory store. embedstore builds the model-aware document and
+	// query task prefixes (RAG-1): documents are embedded with the document
+	// prefix, queries with the query prefix.
+	store, err := embedstore.Open(embedstore.Options{
+		Model:            m.config.EmbeddingModel,
+		URL:              m.config.EmbeddingURL,
+		Collection:       "knowledge",
+		NewEmbeddingFunc: m.newEmbeddingFunc,
+	})
 	if err != nil {
 		m.loadErr = fmt.Errorf("create collection: %w", err)
 		m.enabled = false
 		slog.Warn("RAG disabled: failed to create collection", "error", m.loadErr)
 		return nil // Don't fail session creation
 	}
-	m.collection = collection
+	m.store = store
 
 	// Load fragments from files
 	var allFragments []Fragment
@@ -251,7 +213,7 @@ func (m *Manager) Load(ctx context.Context, projectDir string) error {
 	}
 
 	// Add documents with embeddings
-	if err := collection.AddDocuments(ctx, docs, runtime()); err != nil {
+	if err := m.store.AddDocuments(ctx, docs, runtime()); err != nil {
 		m.loadErr = fmt.Errorf("add documents: %w", err)
 		m.enabled = false
 		slog.Warn("RAG disabled: failed to embed documents", "error", m.loadErr)
@@ -282,20 +244,13 @@ func (m *Manager) retrieve(ctx context.Context, text string, k int) ([]chromem.R
 	if k < 1 {
 		k = 1
 	}
-	if m.queryEmbed == nil {
-		return m.collection.Query(ctx, text, k, nil, nil)
-	}
-	vec, err := m.queryEmbed(ctx, text)
-	if err != nil {
-		return nil, err
-	}
-	return m.collection.QueryEmbedding(ctx, vec, k, nil, nil)
+	return m.store.Query(ctx, text, k)
 }
 
 // Query retrieves the most relevant fragments for a given prompt.
 // Returns formatted context string to prepend to the system prompt.
 func (m *Manager) Query(ctx context.Context, prompt string, topK int) string {
-	if !m.enabled || m.collection == nil {
+	if !m.enabled || m.store == nil {
 		return ""
 	}
 
@@ -366,7 +321,7 @@ func (m *Manager) Query(ctx context.Context, prompt string, topK int) string {
 // Search performs a debug search and returns detailed results.
 // Results include boosted scores to show effective ranking.
 func (m *Manager) Search(ctx context.Context, query string, topK int) []SearchResult {
-	if !m.enabled || m.collection == nil {
+	if !m.enabled || m.store == nil {
 		return nil
 	}
 
@@ -442,8 +397,7 @@ type SearchResult struct {
 func (m *Manager) Reload(ctx context.Context, projectDir string) error {
 	m.mu.Lock()
 	// Reset state
-	m.db = nil
-	m.collection = nil
+	m.store = nil
 	m.fragments = nil
 	m.enabled = m.config.Enabled
 	m.loadErr = nil
@@ -456,7 +410,7 @@ func (m *Manager) Reload(ctx context.Context, projectDir string) error {
 func (m *Manager) Enabled() bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.enabled && m.collection != nil
+	return m.enabled && m.store != nil
 }
 
 // Status returns status information for display.
@@ -470,7 +424,7 @@ func (m *Manager) Status() Status {
 	}
 	status := Status{
 		Enabled:        m.config.Enabled,
-		Functional:     m.enabled && m.collection != nil,
+		Functional:     m.enabled && m.store != nil,
 		EmbeddingModel: m.config.EmbeddingModel,
 		EmbeddingURL:   m.config.EmbeddingURL,
 		FragmentCount:  len(m.fragments),

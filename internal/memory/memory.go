@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/philippgille/chromem-go"
+	"github.com/undefinedopcode/ollama-acp/internal/embedstore"
 )
 
 // Kind classifies a memory entry and drives its decay behaviour.
@@ -94,16 +95,22 @@ func DefaultConfig() Config {
 	}
 }
 
-// Manager handles persistent agent memory.
+// Manager handles persistent agent memory. It layers memory policy (decay,
+// dedup, importance/recency ranking, the JSON metadata sidecar) over a shared
+// embedstore.Store that owns the persistent vector DB, embedding backend, and
+// model-aware task prefixes.
 type Manager struct {
-	config     Config
-	db         *chromem.DB
-	collection *chromem.Collection
-	index      map[string]*Entry // id -> entry (authoritative metadata)
-	indexPath  string            // JSON sidecar path
-	mu         sync.RWMutex
-	enabled    bool
-	loadErr    error
+	config    Config
+	store     *embedstore.Store
+	index     map[string]*Entry // id -> entry (authoritative metadata)
+	indexPath string            // JSON sidecar path
+	mu        sync.RWMutex
+	enabled   bool
+	loadErr   error
+
+	// newEmbeddingFunc builds the base (un-prefixed) embedding func for a model
+	// and URL. Defaults to Ollama (via embedstore); overridable in tests.
+	newEmbeddingFunc func(model, url string) chromem.EmbeddingFunc
 }
 
 // NewManager creates a new memory manager.
@@ -145,24 +152,25 @@ func (m *Manager) Open(ctx context.Context, projectDir string) error {
 		return nil // Don't fail session creation
 	}
 
-	db, err := chromem.NewPersistentDB(filepath.Join(dir, "chromem"), false)
+	// Open the persistent vector store. embedstore builds the model-aware
+	// document/query task prefixes (RAG-1): documents are embedded with the
+	// document prefix and recall queries with the query prefix, so nomic-style
+	// models get their correct search_document:/search_query: prefixes here too.
+	store, err := embedstore.Open(embedstore.Options{
+		Model:            m.config.EmbeddingModel,
+		URL:              m.config.EmbeddingURL,
+		Collection:       "memory",
+		Persistent:       true,
+		Path:             filepath.Join(dir, "chromem"),
+		NewEmbeddingFunc: m.newEmbeddingFunc,
+	})
 	if err != nil {
-		m.loadErr = fmt.Errorf("open persistent DB: %w", err)
+		m.loadErr = fmt.Errorf("create collection: %w", err)
 		m.enabled = false
 		slog.Warn("memory disabled: persistent DB failed", "error", m.loadErr)
 		return nil
 	}
-	m.db = db
-
-	embeddingFunc := chromem.NewEmbeddingFuncOllama(m.config.EmbeddingModel, m.config.EmbeddingURL)
-	collection, err := db.GetOrCreateCollection("memory", nil, embeddingFunc)
-	if err != nil {
-		m.loadErr = fmt.Errorf("create collection: %w", err)
-		m.enabled = false
-		slog.Warn("memory disabled: collection failed", "error", m.loadErr)
-		return nil
-	}
-	m.collection = collection
+	m.store = store
 
 	// Load the metadata sidecar.
 	m.indexPath = filepath.Join(dir, "memory.json")
@@ -233,7 +241,7 @@ type RememberArgs struct {
 // creating a duplicate. Returns the resulting entry and whether it was newly
 // created (created=true) or an existing match was found (created=false).
 func (m *Manager) Remember(ctx context.Context, args RememberArgs) (*Entry, bool, error) {
-	if !m.enabled || m.collection == nil {
+	if !m.enabled || m.store == nil {
 		return nil, false, fmt.Errorf("memory not enabled")
 	}
 	args.Content = strings.TrimSpace(args.Content)
@@ -269,7 +277,7 @@ func (m *Manager) Remember(ctx context.Context, args RememberArgs) (*Entry, bool
 			"origin": args.Origin,
 		},
 	}
-	if err := m.collection.AddDocument(ctx, doc); err != nil {
+	if err := m.store.AddDocument(ctx, doc); err != nil {
 		return nil, false, fmt.Errorf("add document: %w", err)
 	}
 
@@ -298,7 +306,7 @@ func (m *Manager) Remember(ctx context.Context, args RememberArgs) (*Entry, bool
 // similarity, importance, and recency. Access metadata is updated for returned
 // entries (and persisted lazily).
 func (m *Manager) Recall(ctx context.Context, query string, k int) []*Entry {
-	if !m.enabled || m.collection == nil {
+	if !m.enabled || m.store == nil {
 		return nil
 	}
 	m.mu.Lock()
@@ -327,14 +335,14 @@ func (m *Manager) queryLocked(ctx context.Context, query string, k int) []*Entry
 	// chromem-go requires nResults <= the number of documents in the collection,
 	// otherwise Query returns an error. Cap to the live document count (and at
 	// least 1 so an empty collection still yields a clean "no hits").
-	if n := m.collection.Count(); n > 0 && queryK > n {
+	if n := m.store.Count(); n > 0 && queryK > n {
 		queryK = n
 	}
 	if queryK <= 0 {
 		return nil
 	}
 
-	results, err := m.collection.Query(ctx, query, queryK, nil, nil)
+	results, err := m.store.Query(ctx, query, queryK)
 	if err != nil {
 		slog.Debug("memory query failed", "error", err)
 		return nil
@@ -422,7 +430,7 @@ func (m *Manager) rank(similarity float32, e *Entry, now time.Time) float32 {
 
 // Update modifies an existing entry's content and importance, re-embedding it.
 func (m *Manager) Update(ctx context.Context, id string, content string, importance *float32) (*Entry, error) {
-	if !m.enabled || m.collection == nil {
+	if !m.enabled || m.store == nil {
 		return nil, fmt.Errorf("memory not enabled")
 	}
 	content = strings.TrimSpace(content)
@@ -452,7 +460,7 @@ func (m *Manager) Update(ctx context.Context, id string, content string, importa
 	// Re-embed: delete the old document and add the new one (chromem-go has no
 	// in-place update). Keep the same ID so references stay stable.
 	if content != "" && content != entry.Content {
-		if err := m.collection.Delete(ctx, nil, nil, id); err != nil {
+		if err := m.store.Delete(ctx, id); err != nil {
 			slog.Debug("memory: delete on update failed", "error", err)
 		}
 		doc := chromem.Document{
@@ -463,7 +471,7 @@ func (m *Manager) Update(ctx context.Context, id string, content string, importa
 				"origin": entry.Origin,
 			},
 		}
-		if err := m.collection.AddDocument(ctx, doc); err != nil {
+		if err := m.store.AddDocument(ctx, doc); err != nil {
 			return nil, fmt.Errorf("re-add on update: %w", err)
 		}
 	}
@@ -478,7 +486,7 @@ func (m *Manager) Update(ctx context.Context, id string, content string, importa
 
 // Forget permanently deletes an entry by ID.
 func (m *Manager) Forget(ctx context.Context, id string) error {
-	if !m.enabled || m.collection == nil {
+	if !m.enabled || m.store == nil {
 		return fmt.Errorf("memory not enabled")
 	}
 	m.mu.Lock()
@@ -487,7 +495,7 @@ func (m *Manager) Forget(ctx context.Context, id string) error {
 		return fmt.Errorf("no memory with id %s", id)
 	}
 	delete(m.index, id)
-	if err := m.collection.Delete(ctx, nil, nil, id); err != nil {
+	if err := m.store.Delete(ctx, id); err != nil {
 		slog.Debug("memory: delete vector failed", "error", err)
 	}
 	return m.saveIndex()
@@ -544,7 +552,7 @@ func (m *Manager) Decay(ctx context.Context) (int, error) {
 		e.Importance = e.Importance * float32(factor)
 		if e.Importance < 0.02 {
 			delete(m.index, id)
-			if err := m.collection.Delete(ctx, nil, nil, id); err != nil {
+			if err := m.store.Delete(ctx, id); err != nil {
 				slog.Debug("memory: decay delete failed", "id", id, "error", err)
 			}
 			removed++
@@ -586,7 +594,7 @@ func (m *Manager) pruneLocked() {
 	ctx := context.Background()
 	for i := 0; i < overflow && i < len(cands); i++ {
 		delete(m.index, cands[i].id)
-		if err := m.collection.Delete(ctx, nil, nil, cands[i].id); err != nil {
+		if err := m.store.Delete(ctx, cands[i].id); err != nil {
 			slog.Debug("memory: prune delete failed", "id", cands[i].id, "error", err)
 		}
 	}
@@ -596,7 +604,7 @@ func (m *Manager) pruneLocked() {
 func (m *Manager) Enabled() bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.enabled && m.collection != nil
+	return m.enabled && m.store != nil
 }
 
 // Status returns status information for display.
@@ -605,7 +613,7 @@ func (m *Manager) Status() Status {
 	defer m.mu.RUnlock()
 	s := Status{
 		Enabled:        m.config.Enabled,
-		Functional:     m.enabled && m.collection != nil,
+		Functional:     m.enabled && m.store != nil,
 		EmbeddingModel: m.config.EmbeddingModel,
 		EmbeddingURL:   m.config.EmbeddingURL,
 		AutoRecall:     m.config.AutoRecall,

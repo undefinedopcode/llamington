@@ -47,6 +47,18 @@ type RAGConfig struct {
 	// ChunkSize is the maximum fragment size in characters before splitting.
 	ChunkSize int `json:"chunkSize,omitempty" yaml:"chunkSize"`
 
+	// CacheDir is the root directory for the persistent RAG vector cache. A
+	// per-project, per-model subdirectory is created underneath it. When empty,
+	// RAG runs fully in-memory and re-embeds every fragment on each session
+	// (legacy behavior). The default config populates this so production runs
+	// persist embeddings and re-embed only changed fragments (content-hash
+	// invalidation). "~" is expanded to the user's home directory.
+	CacheDir string `json:"cacheDir,omitempty" yaml:"cacheDir"`
+
+	// EmbedConcurrency is the number of concurrent embedding requests used when
+	// (re-)indexing fragments. Defaults to 4 when unset.
+	EmbedConcurrency int `json:"embedConcurrency,omitempty" yaml:"embedConcurrency"`
+
 	// DynamicReasoning enables client-side RAG lookups based on detected intent
 	// statements in the model's streaming output (experimental, TUI-only).
 	DynamicReasoning bool `json:"dynamicReasoning,omitempty" yaml:"dynamicReasoning"`
@@ -209,12 +221,14 @@ func DefaultConfig() *Config {
 		Model:         "ollama:granite4:latest",
 		TranscriptDir: "~/.ollama-acp/transcripts",
 		RAG: &RAGConfig{
-			Enabled:        true,
-			EmbeddingModel: "nomic-embed-text",
-			EmbeddingURL:   "http://localhost:11434/api", // chromem-go appends /embed
-			MaxFragments:   3,
-			MinSimilarity:  0.4,
-			ChunkSize:      2000,
+			Enabled:          true,
+			EmbeddingModel:   "nomic-embed-text",
+			EmbeddingURL:     "http://localhost:11434/api", // chromem-go appends /embed
+			MaxFragments:     3,
+			MinSimilarity:    0.4,
+			ChunkSize:        2000,
+			CacheDir:         "~/.llamington/cache/rag",
+			EmbedConcurrency: 4,
 		},
 		Memory: &MemoryConfig{
 			Enabled:          true,
@@ -262,6 +276,12 @@ func finalizeDefaults(cfg *Config) {
 		}
 		if cfg.RAG.ChunkSize == 0 {
 			cfg.RAG.ChunkSize = d.ChunkSize
+		}
+		if cfg.RAG.CacheDir == "" {
+			cfg.RAG.CacheDir = d.CacheDir
+		}
+		if cfg.RAG.EmbedConcurrency == 0 {
+			cfg.RAG.EmbedConcurrency = d.EmbedConcurrency
 		}
 	}
 

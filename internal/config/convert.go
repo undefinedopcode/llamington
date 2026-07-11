@@ -14,12 +14,14 @@ func (c *RAGConfig) ToRAG() rag.Config {
 		return rag.Config{}
 	}
 	return rag.Config{
-		Enabled:        c.Enabled,
-		EmbeddingModel: c.EmbeddingModel,
-		EmbeddingURL:   c.EmbeddingURL,
-		MaxFragments:   c.MaxFragments,
-		MinSimilarity:  c.MinSimilarity,
-		ChunkSize:      c.ChunkSize,
+		Enabled:          c.Enabled,
+		EmbeddingModel:   c.EmbeddingModel,
+		EmbeddingURL:     c.EmbeddingURL,
+		MaxFragments:     c.MaxFragments,
+		MinSimilarity:    c.MinSimilarity,
+		ChunkSize:        c.ChunkSize,
+		CacheDir:         c.CacheDir,
+		EmbedConcurrency: c.EmbedConcurrency,
 	}
 }
 

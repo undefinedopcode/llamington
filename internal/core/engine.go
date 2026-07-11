@@ -21,8 +21,6 @@ import (
 
 	"github.com/undefinedopcode/ollama-acp/internal/bridge"
 	"github.com/undefinedopcode/ollama-acp/internal/config"
-	"github.com/undefinedopcode/ollama-acp/internal/memory"
-	"github.com/undefinedopcode/ollama-acp/internal/rag"
 	"github.com/undefinedopcode/ollama-acp/internal/session"
 	"github.com/undefinedopcode/ollama-acp/internal/transcript"
 	"github.com/undefinedopcode/ollama-acp/internal/transport"
@@ -88,30 +86,14 @@ func (e *Engine) Bind(handler *transport.Handler) {
 
 	// Configure RAG if enabled.
 	if e.cfg.RAG != nil {
-		brg.SetRAGConfig(&rag.Config{
-			Enabled:        e.cfg.RAG.Enabled,
-			EmbeddingModel: e.cfg.RAG.EmbeddingModel,
-			EmbeddingURL:   e.cfg.RAG.EmbeddingURL,
-			MaxFragments:   e.cfg.RAG.MaxFragments,
-			MinSimilarity:  e.cfg.RAG.MinSimilarity,
-			ChunkSize:      e.cfg.RAG.ChunkSize,
-		})
+		ragCfg := e.cfg.RAG.ToRAG()
+		brg.SetRAGConfig(&ragCfg)
 	}
 
 	// Configure persistent memory if present.
 	if e.cfg.Memory != nil {
-		brg.SetMemoryConfig(&memory.Config{
-			Enabled:          e.cfg.Memory.Enabled,
-			EmbeddingModel:   e.cfg.Memory.EmbeddingModel,
-			EmbeddingURL:     e.cfg.Memory.EmbeddingURL,
-			AutoRecall:       e.cfg.Memory.AutoRecall,
-			MaxResults:       e.cfg.Memory.MaxResults,
-			MinSimilarity:    e.cfg.Memory.MinSimilarity,
-			HalfLifeDays:     e.cfg.Memory.HalfLifeDays,
-			TaskHalfLifeDays: e.cfg.Memory.TaskHalfLifeDays,
-			DedupSimilarity:  e.cfg.Memory.DedupSimilarity,
-			MaxEntries:       e.cfg.Memory.MaxEntries,
-		})
+		memCfg := e.cfg.Memory.ToMemory()
+		brg.SetMemoryConfig(&memCfg)
 	}
 
 	e.bridge = brg

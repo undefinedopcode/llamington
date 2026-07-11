@@ -34,6 +34,7 @@ import (
 	"github.com/muesli/termenv"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/internal/rag"
 	"github.com/undefinedopcode/ollama-acp/internal/transcript"
 	"github.com/undefinedopcode/ollama-acp/pkg/jsonrpc"
@@ -292,13 +293,10 @@ func NewModel(client *Client, handlers *Handlers, config *Config, teaChan chan t
 	var ragMgr *rag.Manager
 	intentPatterns := compileIntentPatterns()
 	if config.RAG != nil && config.RAG.DynamicReasoning {
-		ragConfig := rag.Config{
-			Enabled:        true,
-			EmbeddingModel: config.RAG.EmbeddingModel,
-			MaxFragments:   config.RAG.MaxFragments,
-			MinSimilarity:  config.RAG.MinSimilarity,
-			ChunkSize:      config.RAG.ChunkSize,
-		}
+		// Single mapping from the unified RAG settings; LoadTUI has already
+		// filled embedding model / fragment / similarity defaults.
+		ragConfig := config.RAG.ToRAG()
+		ragConfig.Enabled = true
 		if ragConfig.EmbeddingModel == "" {
 			ragConfig.EmbeddingModel = "nomic-embed-text"
 		}
@@ -371,16 +369,7 @@ func (m Model) initializeConnection() tea.Cmd {
 		}
 
 		// Forward RAG config from llamington settings to the server
-		var ragCfg *acp.SessionRAGConfig
-		if m.config.RAG != nil {
-			ragCfg = &acp.SessionRAGConfig{
-				Enabled:        m.config.RAG.Enabled,
-				EmbeddingModel: m.config.RAG.EmbeddingModel,
-				MaxFragments:   m.config.RAG.MaxFragments,
-				MinSimilarity:  m.config.RAG.MinSimilarity,
-				ChunkSize:      m.config.RAG.ChunkSize,
-			}
-		}
+		ragCfg := m.config.RAG.ToSession()
 		sessionID, err := m.client.NewSession(ctx, m.cwd, m.config.MCPServers, m.config.HiddenTools, m.config.MaxTurns, ragCfg, m.config.AllowedBashPrefixes, m.config.AutoMode.ToSessionConfig())
 		if err != nil {
 			return ErrorMsg{Err: err}
@@ -2193,8 +2182,12 @@ type SessionsLoadedMsg struct {
 func (m *Model) showSessionDialog() tea.Cmd {
 	currentSessionID := m.sessionID // Capture for closure
 	cwd := m.cwd
+	transcriptDir := m.config.TranscriptDir
+	if transcriptDir == "" {
+		transcriptDir = config.DefaultConfig().TranscriptDir
+	}
 	return func() tea.Msg {
-		sessions, err := transcript.ListSessions("~/.ollama-acp/transcripts", cwd)
+		sessions, err := transcript.ListSessions(transcriptDir, cwd)
 		if err != nil {
 			return SessionsLoadedMsg{Err: err}
 		}
@@ -2461,6 +2454,7 @@ type PromptSavedMsg struct{}
 func (m *Model) switchModel(modelIndex int) tea.Cmd {
 	// Snapshot the values the goroutine needs so it never reads Model fields.
 	oldClient := m.client
+	baseCfg := m.config
 	newModel := m.config.Models[modelIndex]
 	handlers := m.handlers
 	teaChan := m.teaChan
@@ -2473,16 +2467,7 @@ func (m *Model) switchModel(modelIndex int) tea.Cmd {
 	autoMode := m.config.AutoMode.ToSessionConfig()
 
 	// Forward RAG config from llamington settings to the server.
-	var switchRagCfg *acp.SessionRAGConfig
-	if m.config.RAG != nil {
-		switchRagCfg = &acp.SessionRAGConfig{
-			Enabled:        m.config.RAG.Enabled,
-			EmbeddingModel: m.config.RAG.EmbeddingModel,
-			MaxFragments:   m.config.RAG.MaxFragments,
-			MinSimilarity:  m.config.RAG.MinSimilarity,
-			ChunkSize:      m.config.RAG.ChunkSize,
-		}
-	}
+	switchRagCfg := m.config.RAG.ToSession()
 
 	return func() tea.Msg {
 		// Build the new client for the active mode. acpPath == "" means
@@ -2490,7 +2475,7 @@ func (m *Model) switchModel(modelIndex int) tea.Cmd {
 		var newClient *Client
 		var err error
 		if acpPath == "" {
-			serverCfg := BuildServerConfig(newModel)
+			serverCfg := baseCfg.ForModel(newModel)
 			newClient, err = NewInProcessClient(serverCfg, teaChan)
 		} else {
 			opts := ClientOptions{

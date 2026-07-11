@@ -261,6 +261,13 @@ func TestResolveAPIKey(t *testing.T) {
 		t.Errorf("openai env: got %q, want %q", got, "openai-key")
 	}
 
+	// Anthropic uses its own env var (regression: the old llamington copy of
+	// this resolver omitted the anthropic + fallback branches).
+	t.Setenv("ANTHROPIC_API_KEY", "anthropic-key")
+	if got := ResolveAPIKey("anthropic:claude", ""); got != "anthropic-key" {
+		t.Errorf("anthropic env: got %q, want %q", got, "anthropic-key")
+	}
+
 	// Dedicated fallback var is used for providers without a specific var
 	// (e.g. the TUI spawn path passing OLLAMA_ACP_API_KEY for an ollama model).
 	t.Setenv(APIKeyEnvVar, "fallback-key")

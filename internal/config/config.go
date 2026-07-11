@@ -1,34 +1,55 @@
 // Package config provides configuration loading for ollama-acp.
+//
+// A single Config type carries both the agent/server settings (model, provider
+// URL, keys, context size, RAG, memory, transcripts, bash prefixes, auto-mode)
+// and the TUI settings (theme, model list). It is the one source of truth for
+// both the in-process llamington client and the external ollama-acp server.
+//
+// The canonical user file is ~/.llamington/config.json (JSON). Two legacy files
+// are still read for backward compatibility: ~/.llamington/settings.json (the
+// old TUI JSON file) and ~/.ollama-acp/config.yaml (the old server YAML file).
+// Migration is lossless: a legacy file is read but never rewritten or deleted;
+// the first Save writes the new canonical JSON file instead.
 package config
 
 import (
+	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/undefinedopcode/ollama-acp/internal/acp"
 )
 
-// RAGConfig holds RAG-specific configuration.
+// RAGConfig holds retrieval-augmented generation settings. It is shared by the
+// server (which builds a rag.Config and forwards a wire SessionRAGConfig) and
+// the TUI (which additionally uses DynamicReasoning for client-side lookups).
 type RAGConfig struct {
-	// Enabled controls whether RAG is active
-	Enabled bool `yaml:"enabled"`
+	// Enabled controls whether RAG is active.
+	Enabled bool `json:"enabled" yaml:"enabled"`
 
-	// EmbeddingModel is the Ollama model to use for embeddings
-	EmbeddingModel string `yaml:"embeddingModel"`
+	// EmbeddingModel is the Ollama model to use for embeddings.
+	EmbeddingModel string `json:"embeddingModel,omitempty" yaml:"embeddingModel"`
 
-	// EmbeddingURL is the Ollama URL for embeddings (defaults to localhost)
-	// This allows using local embeddings while chat uses a remote provider
-	EmbeddingURL string `yaml:"embeddingUrl"`
+	// EmbeddingURL is the Ollama URL for embeddings (defaults to localhost). This
+	// allows using local embeddings while chat uses a remote provider.
+	EmbeddingURL string `json:"embeddingUrl,omitempty" yaml:"embeddingUrl"`
 
-	// MaxFragments is the maximum number of fragments to retrieve per query
-	MaxFragments int `yaml:"maxFragments"`
+	// MaxFragments is the maximum number of fragments to retrieve per query.
+	MaxFragments int `json:"maxFragments,omitempty" yaml:"maxFragments"`
 
-	// MinSimilarity is the minimum similarity threshold for retrieved fragments
-	MinSimilarity float32 `yaml:"minSimilarity"`
+	// MinSimilarity is the minimum similarity threshold for retrieved fragments.
+	MinSimilarity float32 `json:"minSimilarity,omitempty" yaml:"minSimilarity"`
 
-	// ChunkSize is the maximum fragment size in characters before splitting
-	ChunkSize int `yaml:"chunkSize"`
+	// ChunkSize is the maximum fragment size in characters before splitting.
+	ChunkSize int `json:"chunkSize,omitempty" yaml:"chunkSize"`
+
+	// DynamicReasoning enables client-side RAG lookups based on detected intent
+	// statements in the model's streaming output (experimental, TUI-only).
+	DynamicReasoning bool `json:"dynamicReasoning,omitempty" yaml:"dynamicReasoning"`
 }
 
 // MemoryConfig holds configuration for the persistent agent memory store.
@@ -36,71 +57,150 @@ type RAGConfig struct {
 // (memory.remember/recall/update/forget), distinct from RAG's read-only
 // knowledge fragments.
 type MemoryConfig struct {
-	// Enabled controls whether the memory store is active
-	Enabled bool `yaml:"enabled"`
+	// Enabled controls whether the memory store is active.
+	Enabled bool `json:"enabled" yaml:"enabled"`
 
 	// EmbeddingModel is the Ollama model to use for embeddings. Defaults to the
 	// RAG embedding model when empty.
-	EmbeddingModel string `yaml:"embeddingModel"`
+	EmbeddingModel string `json:"embeddingModel,omitempty" yaml:"embeddingModel"`
 
 	// EmbeddingURL is the Ollama URL for embeddings. Defaults to the RAG
 	// embedding URL when empty.
-	EmbeddingURL string `yaml:"embeddingUrl"`
+	EmbeddingURL string `json:"embeddingUrl,omitempty" yaml:"embeddingUrl"`
 
 	// AutoRecall, when true, automatically injects the top relevant memories
 	// before each chat call (in addition to the explicit memory.recall tool).
-	AutoRecall bool `yaml:"autoRecall"`
+	AutoRecall bool `json:"autoRecall,omitempty" yaml:"autoRecall"`
 
-	// MaxResults is the default number of memories to retrieve per recall
-	MaxResults int `yaml:"maxResults"`
+	// MaxResults is the default number of memories to retrieve per recall.
+	MaxResults int `json:"maxResults,omitempty" yaml:"maxResults"`
 
-	// MinSimilarity is the minimum similarity threshold for retrieved memories
-	MinSimilarity float32 `yaml:"minSimilarity"`
+	// MinSimilarity is the minimum similarity threshold for retrieved memories.
+	MinSimilarity float32 `json:"minSimilarity,omitempty" yaml:"minSimilarity"`
 
 	// HalfLifeDays is the recency-decay half-life for decaying memory kinds
 	// (episodes). Facts, preferences, and decisions do not decay.
-	HalfLifeDays float64 `yaml:"halfLifeDays"`
+	HalfLifeDays float64 `json:"halfLifeDays,omitempty" yaml:"halfLifeDays"`
 
 	// TaskHalfLifeDays is the faster decay half-life for task-type memories.
-	TaskHalfLifeDays float64 `yaml:"taskHalfLifeDays"`
+	TaskHalfLifeDays float64 `json:"taskHalfLifeDays,omitempty" yaml:"taskHalfLifeDays"`
 
 	// DedupSimilarity is the similarity above which memory.remember nudges the
 	// caller to update an existing entry instead of creating a duplicate.
-	DedupSimilarity float32 `yaml:"dedupSimilarity"`
+	DedupSimilarity float32 `json:"dedupSimilarity,omitempty" yaml:"dedupSimilarity"`
 
 	// MaxEntries is the soft cap on stored memories; oldest low-importance
 	// entries are pruned beyond this.
-	MaxEntries int `yaml:"maxEntries"`
+	MaxEntries int `json:"maxEntries,omitempty" yaml:"maxEntries"`
 }
 
-// Config holds application configuration.
+// AutoModeConfig holds LLM risk-assessment auto-approval settings. When enabled,
+// bash commands that aren't auto-approved by allowedBashPrefixes are classified
+// by an LLM risk assessor: safe commands run automatically, unsafe ones are
+// blocked, and uncertain ones still prompt. See internal/authz.
+type AutoModeConfig struct {
+	Enabled                  bool     `json:"enabled" yaml:"enabled"`
+	AssessorModel            string   `json:"assessorModel,omitempty" yaml:"assessorModel"`
+	AssessorProviderURL      string   `json:"assessorProviderUrl,omitempty" yaml:"assessorProviderUrl"`
+	AssessorAPIKey           string   `json:"assessorApiKey,omitempty" yaml:"assessorApiKey"`
+	TimeoutMs                int      `json:"timeoutMs,omitempty" yaml:"timeoutMs"`
+	AllowConfidenceThreshold float64  `json:"allowConfidenceThreshold,omitempty" yaml:"allowConfidenceThreshold"`
+	DenyPatterns             []string `json:"denyPatterns,omitempty" yaml:"denyPatterns"`
+}
+
+// ModelConfig defines a selectable model with an optional provider URL and key.
+type ModelConfig struct {
+	// Name is a short display name for selection (e.g., "granite", "llama3").
+	Name string `json:"name" yaml:"name"`
+
+	// Model is the full model identifier (e.g., "ollama:granite4:latest").
+	Model string `json:"model" yaml:"model"`
+
+	// ProviderURL is the base URL for this model's provider (optional).
+	ProviderURL string `json:"providerUrl,omitempty" yaml:"providerUrl"`
+
+	// APIKey is the API key for this model's provider (optional).
+	APIKey string `json:"apiKey,omitempty" yaml:"apiKey"`
+
+	// ContextSize overrides the model's context window size (in tokens). If 0,
+	// auto-detected from the provider (Ollama) or defaults to 32768.
+	ContextSize int `json:"contextSize,omitempty" yaml:"contextSize"`
+}
+
+// ResolveAPIKey returns the API key to use for this model, falling back to the
+// provider-specific and OLLAMA_ACP_API_KEY environment variables via the shared
+// package-level ResolveAPIKey.
+func (m ModelConfig) ResolveAPIKey() string {
+	return ResolveAPIKey(m.Model, m.APIKey)
+}
+
+// Config holds the unified application configuration.
 type Config struct {
-	// Model to use (e.g., "ollama:llama3.1" or "openai:gpt-4")
-	Model string `yaml:"model"`
+	// ---- Agent / server settings ----
 
-	// ProviderURL is the base URL for the provider API (for OpenAI-compatible endpoints like LM Studio)
-	ProviderURL string `yaml:"providerUrl"`
+	// Model to use (e.g., "ollama:llama3.1" or "openai:gpt-4"). For the TUI the
+	// active model comes from Models; this is the effective single model for the
+	// server and the fallback for ActiveModel.
+	Model string `json:"model,omitempty" yaml:"model"`
 
-	// APIKey is the API key for the provider (for authenticated APIs like Mistral, OpenAI)
-	APIKey string `yaml:"apiKey"`
+	// ProviderURL is the base URL for the provider API (for OpenAI-compatible
+	// endpoints like LM Studio).
+	ProviderURL string `json:"providerUrl,omitempty" yaml:"providerUrl"`
 
-	// ContextSize overrides the model's context window size (in tokens).
-	// If 0, auto-detected from the provider or defaults to 32768.
-	ContextSize int `yaml:"contextSize"`
+	// APIKey is the API key for the provider (for authenticated APIs).
+	APIKey string `json:"apiKey,omitempty" yaml:"apiKey"`
+
+	// ContextSize overrides the model's context window size (in tokens). If 0,
+	// auto-detected from the provider or defaults to 32768.
+	ContextSize int `json:"contextSize,omitempty" yaml:"contextSize"`
 
 	// ModelContextSizes provides per-model context size overrides (in tokens).
-	// Keys are model names (e.g. "glm-5:cloud"), values are context sizes.
-	// These take precedence over auto-detection but not the global ContextSize.
-	ModelContextSizes map[string]int `yaml:"modelContextSizes"`
+	ModelContextSizes map[string]int `json:"modelContextSizes,omitempty" yaml:"modelContextSizes"`
 
-	// TranscriptDir is the directory for session transcripts
-	TranscriptDir string `yaml:"transcriptDir"`
+	// TranscriptDir is the directory for session transcripts.
+	TranscriptDir string `json:"transcriptDir,omitempty" yaml:"transcriptDir"`
 
-	// RAG holds retrieval-augmented generation settings
-	RAG *RAGConfig `yaml:"rag"`
+	// AllowedBashPrefixes is a list of command prefixes that are auto-approved.
+	// Matching is conservative: prefixes match only at a token boundary, and a
+	// command containing shell metacharacters is never auto-approved. See
+	// internal/authz.
+	AllowedBashPrefixes []string `json:"allowedBashPrefixes,omitempty" yaml:"allowedBashPrefixes"`
 
-	// Memory holds persistent agent memory settings
-	Memory *MemoryConfig `yaml:"memory"`
+	// MCPServers to connect in each session.
+	MCPServers []acp.MCPServer `json:"mcpServers,omitempty" yaml:"mcpServers"`
+
+	// HiddenTools is a list of tool names to hide from the LLM.
+	HiddenTools []string `json:"hiddenTools,omitempty" yaml:"hiddenTools"`
+
+	// MaxTurns is the maximum number of agent turns per prompt (default: 300).
+	MaxTurns int `json:"maxTurns,omitempty" yaml:"maxTurns"`
+
+	// RAG holds retrieval-augmented generation settings.
+	RAG *RAGConfig `json:"rag,omitempty" yaml:"rag"`
+
+	// Memory holds persistent agent memory settings.
+	Memory *MemoryConfig `json:"memory,omitempty" yaml:"memory"`
+
+	// AutoMode configures the LLM risk-assessment auto-approval mode.
+	AutoMode *AutoModeConfig `json:"autoMode,omitempty" yaml:"autoMode"`
+
+	// ---- TUI settings ----
+
+	// Theme is the UI color theme name.
+	Theme string `json:"theme,omitempty" yaml:"theme"`
+
+	// Models is the list of selectable models (TUI). The active model folds into
+	// the top-level Model/ProviderURL/APIKey/ContextSize via ForModel.
+	Models []ModelConfig `json:"models,omitempty" yaml:"models"`
+
+	// ---- runtime-only (never serialized) ----
+
+	// selectedIndex tracks the currently active model.
+	selectedIndex int
+
+	// configPath stores where a Save should write. Loading a legacy file points
+	// this at the new canonical file so the first Save migrates.
+	configPath string
 }
 
 // DefaultConfig returns the default configuration.
@@ -129,95 +229,286 @@ func DefaultConfig() *Config {
 	}
 }
 
-// Load loads configuration from a file.
-// If the file doesn't exist, returns default configuration.
-func Load(path string) (*Config, error) {
-	// Expand ~ in path
-	if len(path) >= 2 && path[:2] == "~/" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return DefaultConfig(), nil
-		}
-		path = filepath.Join(home, path[2:])
+// unmarshalInto decodes data into cfg, choosing JSON or YAML by file extension
+// (.yaml/.yml -> YAML, everything else -> JSON).
+func unmarshalInto(path string, data []byte, cfg *Config) error {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".yaml", ".yml":
+		return yaml.Unmarshal(data, cfg)
+	default:
+		return json.Unmarshal(data, cfg)
 	}
+}
+
+// finalizeDefaults fills in missing RAG and Memory sub-fields from the defaults.
+func finalizeDefaults(cfg *Config) {
+	defaults := DefaultConfig()
+
+	if cfg.RAG == nil {
+		cfg.RAG = defaults.RAG
+	} else {
+		d := defaults.RAG
+		if cfg.RAG.EmbeddingModel == "" {
+			cfg.RAG.EmbeddingModel = d.EmbeddingModel
+		}
+		if cfg.RAG.EmbeddingURL == "" {
+			cfg.RAG.EmbeddingURL = d.EmbeddingURL
+		}
+		if cfg.RAG.MaxFragments == 0 {
+			cfg.RAG.MaxFragments = d.MaxFragments
+		}
+		if cfg.RAG.MinSimilarity == 0 {
+			cfg.RAG.MinSimilarity = d.MinSimilarity
+		}
+		if cfg.RAG.ChunkSize == 0 {
+			cfg.RAG.ChunkSize = d.ChunkSize
+		}
+	}
+
+	if cfg.Memory == nil {
+		cfg.Memory = defaults.Memory
+	} else if d := defaults.Memory; d != nil {
+		if cfg.Memory.MaxResults == 0 {
+			cfg.Memory.MaxResults = d.MaxResults
+		}
+		if cfg.Memory.MinSimilarity == 0 {
+			cfg.Memory.MinSimilarity = d.MinSimilarity
+		}
+		if cfg.Memory.HalfLifeDays == 0 {
+			cfg.Memory.HalfLifeDays = d.HalfLifeDays
+		}
+		if cfg.Memory.TaskHalfLifeDays == 0 {
+			cfg.Memory.TaskHalfLifeDays = d.TaskHalfLifeDays
+		}
+		if cfg.Memory.DedupSimilarity == 0 {
+			cfg.Memory.DedupSimilarity = d.DedupSimilarity
+		}
+		if cfg.Memory.MaxEntries == 0 {
+			cfg.Memory.MaxEntries = d.MaxEntries
+		}
+	}
+}
+
+// migrateLegacyModel populates Models from the deprecated single Model field so
+// TUI model selection has at least one entry.
+func migrateLegacyModel(cfg *Config) {
+	if len(cfg.Models) == 0 && cfg.Model != "" {
+		name := cfg.Model
+		if idx := strings.LastIndexByte(name, ':'); idx > 0 {
+			name = name[idx+1:]
+		}
+		cfg.Models = []ModelConfig{{
+			Name:        name,
+			Model:       cfg.Model,
+			ProviderURL: cfg.ProviderURL,
+		}}
+	}
+}
+
+// Load loads server configuration from a file (the external ollama-acp path).
+// The file is parsed as YAML (.yaml/.yml) or JSON by extension. If the file does
+// not exist, defaults are returned. RAG/Memory defaults are filled and the API
+// key is resolved from the environment.
+func Load(path string) (*Config, error) {
+	path = expandPath(path)
+
+	cfg := DefaultConfig()
 
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return DefaultConfig(), nil
+			cfg.APIKey = ResolveAPIKey(cfg.Model, cfg.APIKey)
+			return cfg, nil
 		}
 		return nil, err
 	}
 
-	cfg := DefaultConfig()
-	if err := yaml.Unmarshal(data, cfg); err != nil {
+	if err := unmarshalInto(path, data, cfg); err != nil {
 		return nil, err
 	}
 
-	// Apply RAG defaults if not specified in config
-	if cfg.RAG == nil {
-		cfg.RAG = DefaultConfig().RAG
-	} else {
-		// Fill in missing RAG fields with defaults
-		defaults := DefaultConfig().RAG
-		if cfg.RAG.EmbeddingModel == "" {
-			cfg.RAG.EmbeddingModel = defaults.EmbeddingModel
-		}
-		if cfg.RAG.EmbeddingURL == "" {
-			cfg.RAG.EmbeddingURL = defaults.EmbeddingURL
-		}
-		if cfg.RAG.MaxFragments == 0 {
-			cfg.RAG.MaxFragments = defaults.MaxFragments
-		}
-		if cfg.RAG.MinSimilarity == 0 {
-			cfg.RAG.MinSimilarity = defaults.MinSimilarity
-		}
-		if cfg.RAG.ChunkSize == 0 {
-			cfg.RAG.ChunkSize = defaults.ChunkSize
-		}
-	}
+	finalizeDefaults(cfg)
 
-	// Apply memory defaults if not specified in config
-	if cfg.Memory == nil {
-		cfg.Memory = DefaultConfig().Memory
-	} else {
-		memDefaults := DefaultConfig().Memory
-		if memDefaults != nil {
-			if cfg.Memory.MaxResults == 0 {
-				cfg.Memory.MaxResults = memDefaults.MaxResults
-			}
-			if cfg.Memory.MinSimilarity == 0 {
-				cfg.Memory.MinSimilarity = memDefaults.MinSimilarity
-			}
-			if cfg.Memory.HalfLifeDays == 0 {
-				cfg.Memory.HalfLifeDays = memDefaults.HalfLifeDays
-			}
-			if cfg.Memory.TaskHalfLifeDays == 0 {
-				cfg.Memory.TaskHalfLifeDays = memDefaults.TaskHalfLifeDays
-			}
-			if cfg.Memory.DedupSimilarity == 0 {
-				cfg.Memory.DedupSimilarity = memDefaults.DedupSimilarity
-			}
-			if cfg.Memory.MaxEntries == 0 {
-				cfg.Memory.MaxEntries = memDefaults.MaxEntries
-			}
-		}
-	}
-
-	// Resolve API key from environment if not set in config
+	// Resolve API key from environment if not set in config.
 	cfg.APIKey = ResolveAPIKey(cfg.Model, cfg.APIKey)
 
 	return cfg, nil
 }
 
-// DefaultConfigPath returns the default configuration file path.
+// LoadTUI loads the unified configuration for the llamington TUI / in-process
+// path. Resolution order:
+//
+//  1. the given path (or the canonical ~/.llamington/config.json when path is
+//     empty), if it exists;
+//  2. the legacy ~/.llamington/settings.json (old TUI file);
+//  3. the legacy ~/.ollama-acp/config.yaml (old server file);
+//  4. built-in defaults.
+//
+// When a legacy file is loaded, the config's save target is set to the new
+// canonical file so the first Save migrates without touching the legacy file.
+// Unlike Load, the top-level API key is NOT resolved from the environment here —
+// per-model keys are resolved in memory by ForModel so a resolved key is never
+// written back to disk.
+func LoadTUI(path string) (*Config, error) {
+	primary := path
+	if primary == "" {
+		primary = TUIConfigPath()
+	}
+
+	// The legacy fallback chain only applies when loading the canonical file
+	// (an empty path or an explicit path pointing at it). A truly custom
+	// -config path is loaded in isolation and saved back to itself.
+	useLegacyChain := path == "" || expandPath(path) == expandPath(TUIConfigPath())
+
+	// Candidate files, in precedence order. The first that exists wins.
+	type candidate struct {
+		path   string
+		legacy bool
+	}
+	candidates := []candidate{{primary, false}}
+	if useLegacyChain {
+		candidates = append(candidates,
+			candidate{legacyTUIConfigPath(), true},
+			candidate{legacyServerConfigPath(), true},
+		)
+	}
+
+	cfg := DefaultConfig()
+	if useLegacyChain {
+		cfg.configPath = expandPath(TUIConfigPath())
+	} else {
+		cfg.configPath = expandPath(primary)
+	}
+
+	for _, c := range candidates {
+		p := expandPath(c.path)
+		data, err := os.ReadFile(p)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, err
+		}
+		if err := unmarshalInto(p, data, cfg); err != nil {
+			return nil, err
+		}
+		if c.legacy {
+			slog.Info("migrating legacy config; the next save writes the new file",
+				"from", p, "to", cfg.configPath)
+		}
+		break
+	}
+
+	finalizeDefaults(cfg)
+	migrateLegacyModel(cfg)
+
+	return cfg, nil
+}
+
+// DefaultConfigPath returns the default server configuration file path (used by
+// the external ollama-acp binary).
 func DefaultConfigPath() string {
 	return "~/.ollama-acp/config.yaml"
 }
 
+// TUIConfigPath returns the canonical unified user config file path.
+func TUIConfigPath() string {
+	return "~/.llamington/config.json"
+}
+
+// legacyTUIConfigPath is the old llamington settings file (still read).
+func legacyTUIConfigPath() string {
+	return "~/.llamington/settings.json"
+}
+
+// legacyServerConfigPath is the old server YAML file (still read).
+func legacyServerConfigPath() string {
+	return DefaultConfigPath()
+}
+
+// ActiveModel returns the currently selected model config. Falls back to the
+// legacy top-level Model/ProviderURL fields when Models is empty.
+func (c *Config) ActiveModel() ModelConfig {
+	if len(c.Models) > 0 {
+		if c.selectedIndex >= 0 && c.selectedIndex < len(c.Models) {
+			return c.Models[c.selectedIndex]
+		}
+		return c.Models[0]
+	}
+	name := c.Model
+	if idx := strings.LastIndexByte(name, ':'); idx > 0 {
+		name = name[idx+1:]
+	}
+	return ModelConfig{
+		Name:        name,
+		Model:       c.Model,
+		ProviderURL: c.ProviderURL,
+	}
+}
+
+// SetActiveModel sets the active model by index.
+func (c *Config) SetActiveModel(index int) {
+	if index >= 0 && index < len(c.Models) {
+		c.selectedIndex = index
+	}
+}
+
+// SelectedIndex returns the currently selected model index.
+func (c *Config) SelectedIndex() int {
+	return c.selectedIndex
+}
+
+// ForModel returns a copy of c with the top-level agent fields (Model,
+// ProviderURL, APIKey, ContextSize) resolved from m, applying the /v1 strip
+// (matching the external spawn path) and env-based API-key resolution. The
+// resolved key stays in memory — in in-process mode it never touches a child
+// process argv or environment. All other sections (RAG, Memory, transcripts,
+// bash prefixes, auto-mode) are inherited from c unchanged.
+func (c *Config) ForModel(m ModelConfig) *Config {
+	cp := *c
+	cp.Model = m.Model
+	if m.ProviderURL != "" {
+		cp.ProviderURL = strings.TrimSuffix(m.ProviderURL, "/v1")
+	}
+	if key := m.ResolveAPIKey(); key != "" {
+		cp.APIKey = key
+	}
+	if m.ContextSize > 0 {
+		cp.ContextSize = m.ContextSize
+	}
+	return &cp
+}
+
+// Save persists the configuration to its canonical JSON file. A config loaded
+// from a legacy file is written to the new file; the legacy file is left intact.
+func (c *Config) Save() error {
+	if c.configPath == "" {
+		c.configPath = expandPath(TUIConfigPath())
+	}
+
+	dir := filepath.Dir(c.configPath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+
+	data, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+
+	return os.WriteFile(c.configPath, data, 0644)
+}
+
+// SetTheme sets the theme and saves the config.
+func (c *Config) SetTheme(theme string) error {
+	c.Theme = theme
+	return c.Save()
+}
+
 // APIKeyEnvVar is a provider-agnostic environment variable for the API key.
-// The llamington TUI uses it to pass the key to the spawned server via the
-// child's environment instead of argv, keeping it out of ps / /proc/*/cmdline.
+// The llamington TUI's external spawn path uses it to pass the key to the
+// spawned server via the child's environment instead of argv, keeping it out of
+// ps / /proc/*/cmdline.
 const APIKeyEnvVar = "OLLAMA_ACP_API_KEY"
 
 // ResolveAPIKey returns the API key for a model.

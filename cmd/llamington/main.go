@@ -68,10 +68,11 @@ func main() {
 			os.Exit(1)
 		}
 	} else {
-		// In-process: build the server config in-memory (the API key stays in
-		// this address space — never on a child argv or environment) and link
-		// the engine directly.
-		serverCfg := llamington.BuildServerConfig(activeModel)
+		// In-process: fold the active model onto the unified config in-memory
+		// (the API key stays in this address space — never on a child argv or
+		// environment) and link the engine directly. All other sections (RAG,
+		// memory, transcripts, bash prefixes, auto-mode) come from the same file.
+		serverCfg := cfg.ForModel(activeModel)
 		client, err = llamington.NewInProcessClient(serverCfg, teaChan)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Failed to start in-process engine: %v\n", err)

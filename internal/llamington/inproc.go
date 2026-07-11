@@ -3,7 +3,6 @@ package llamington
 import (
 	"context"
 	"io"
-	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -11,31 +10,6 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/core"
 	"github.com/undefinedopcode/ollama-acp/internal/transport"
 )
-
-// BuildServerConfig maps a llamington ModelConfig onto the server-side
-// config.Config used to construct an in-process core.Engine. It mirrors the
-// flag→config mapping the external spawn path applied (model, provider URL with
-// a trailing /v1 stripped, resolved API key, context size), while inheriting
-// RAG/memory/transcript defaults from config.DefaultConfig.
-//
-// The resolved API key is placed directly on the config struct in-memory; in
-// in-process mode it never touches a child process argv or environment.
-func BuildServerConfig(model ModelConfig) *config.Config {
-	sc := config.DefaultConfig()
-	sc.Model = model.Model
-	if model.ProviderURL != "" {
-		// Strip /v1 suffix if present (common mistake for Ollama URLs), matching
-		// the external spawn path.
-		sc.ProviderURL = strings.TrimSuffix(model.ProviderURL, "/v1")
-	}
-	if key := model.ResolveAPIKey(); key != "" {
-		sc.APIKey = key
-	}
-	if model.ContextSize > 0 {
-		sc.ContextSize = model.ContextSize
-	}
-	return sc
-}
 
 // NewInProcessClient constructs a Client backed by an in-process core.Engine.
 // It follows the ARCH-1 in-process seam recipe: two io.Pipe pairs connect a

@@ -1,0 +1,441 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/undefinedopcode/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/session"
+)
+
+// handleSlashCommand handles slash commands like /clear, /context. It runs the
+// interpreter, sends the resulting text to the client as command output (which
+// the TUI renders differently from assistant messages), and returns an
+// end-of-turn prompt response.
+func (s *server) handleSlashCommand(ctx context.Context, sess *session.Session, text string) (any, error) {
+	result, send := s.slashResult(ctx, sess, text)
+	if !send {
+		return &acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+	}
+
+	// Send result as command output (renders differently than assistant messages)
+	s.bridge.SendCommandOutput(ctx, sess.ID, result)
+
+	return &acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+}
+
+// slashResult interprets a slash command line and returns the response text to
+// display. It is a pure(ish) unit: it never returns an error and never writes
+// to the transport — side effects on the session/agent/bridge state (clearing
+// history, switching model, toggling auto mode, compacting) are intentional and
+// mirror the interactive behaviour. The bool result is false only for an empty
+// command line, in which case there is nothing to send.
+//
+// Isolating the string-producing logic here makes the interpreter testable
+// without a live transport (see slash_test.go).
+func (s *server) slashResult(ctx context.Context, sess *session.Session, text string) (string, bool) {
+	// Parse command and args
+	parts := strings.Fields(text)
+	if len(parts) == 0 {
+		return "", false
+	}
+
+	cmd := strings.TrimPrefix(parts[0], "/")
+	args := parts[1:] // command arguments
+
+	var result string
+
+	switch cmd {
+	case "help":
+		// List available commands
+		result = "Available commands:\n"
+		result += "  /help           - List available commands\n"
+		result += "  /time           - Display current time\n"
+		result += "  /clear          - Clear conversation history\n"
+		result += "  /compact        - Compress context by summarizing old messages\n"
+		result += "  /context        - Show token usage and context info\n"
+		result += "  /cache          - Show prompt caching statistics (Anthropic only)\n"
+		result += "  /model [name]   - Show or switch model (preserves context)\n"
+		result += "  /models         - List available models from provider\n"
+		result += "  /rag            - Show RAG status\n"
+		result += "  /rag reload     - Reload knowledge from LLAMINGTON.md\n"
+		result += "  /rag search <q> - Debug: search for matching fragments"
+		result += "  /memory         - Show memory status\n"
+		result += "  /memory list    - List stored memories\n"
+		result += "  /memory search <q> - Search memories\n"
+		result += "  /memory decay   - Remove stale memories\n"
+		result += "  /memory autorecall [on|off] - Show or toggle auto memory injection"
+		result += "  /auto [on|off]  - Show or toggle LLM auto-approval mode for bash"
+
+	case "clear":
+		// Clear the agent's message history
+		if a := sess.Agent(); a != nil {
+			a.ClearMessages()
+			result = "Conversation history cleared."
+		} else {
+			result = "No active session to clear."
+		}
+
+	case "compact":
+		// Compress context using LLM-powered summarization
+		if a := sess.Agent(); a != nil {
+			before := a.ContextInfo()
+			summary, err := a.CompactHistoryWithContext(ctx)
+			after := a.ContextInfo()
+			if err != nil {
+				result = fmt.Sprintf("Compaction failed: %v", err)
+			} else if summary != "" {
+				result = fmt.Sprintf("Context compacted (LLM-powered).\nBefore: %d messages, ~%d tokens\nAfter: %d messages, ~%d tokens",
+					before.MessageCount, before.EstimatedTokens,
+					after.MessageCount, after.EstimatedTokens)
+				// Send updated context info
+				s.bridge.SendContextInfo(ctx, sess.ID, after.EstimatedTokens, after.MaxTokens)
+			} else {
+				result = "Nothing to compact (conversation too short)."
+			}
+		} else {
+			result = "No active session."
+		}
+
+	case "context":
+		// Show context/token usage info
+		if a := sess.Agent(); a != nil {
+			messages := a.Messages()
+			info := a.ContextInfo()
+			result = fmt.Sprintf("Messages: %d\nEstimated tokens: %d\nMax context: %d\nUsage: %.1f%%",
+				len(messages),
+				info.EstimatedTokens,
+				info.MaxTokens,
+				float64(info.EstimatedTokens)/float64(info.MaxTokens)*100,
+			)
+		} else {
+			result = "No active session."
+		}
+
+	case "cache":
+		// Show cache performance statistics (Anthropic only)
+		if a := sess.Agent(); a != nil {
+			stats := a.CacheStats()
+			if !stats.ProviderSupported {
+				result = fmt.Sprintf("Unavailable for '%s' (Anthropic only)", a.Model())
+			} else if stats.TotalRequests == 0 {
+				result = "No cache statistics yet (no requests made)"
+			} else {
+				// Calculate metrics
+				totalCacheTokens := stats.CacheWriteTokens + stats.CacheReadTokens
+				var hitRate float64
+				if totalCacheTokens > 0 {
+					hitRate = float64(stats.CacheReadTokens) / float64(totalCacheTokens) * 100
+				}
+
+				result = fmt.Sprintf("Prompt Cache Statistics:\n"+
+					"Total requests: %d\n"+
+					"Cache write tokens: %d (cache misses)\n"+
+					"Cache read tokens: %d (cache hits)\n"+
+					"Cache hit rate: %.1f%%\n\n"+
+					"Last request:\n"+
+					"  Write: %d tokens\n"+
+					"  Read: %d tokens",
+					stats.TotalRequests,
+					stats.CacheWriteTokens,
+					stats.CacheReadTokens,
+					hitRate,
+					stats.LastCacheWriteTokens,
+					stats.LastCacheReadTokens,
+				)
+			}
+		} else {
+			result = "No active session."
+		}
+
+	case "model":
+		// Show or switch model
+		if a := sess.Agent(); a != nil {
+			if len(args) == 0 {
+				// Show current model
+				result = fmt.Sprintf("Current model: %s", a.Model())
+			} else {
+				// Switch model
+				newModel := args[0]
+				oldModel := a.Model()
+
+				// Unload old model to free VRAM
+				if err := unloadOllamaModel(oldModel); err != nil {
+					slog.Warn("failed to unload old model", "model", oldModel, "error", err)
+				}
+
+				a.SetModel(newModel)
+				result = fmt.Sprintf("Switched from %s to %s (context preserved, old model unloaded)", oldModel, newModel)
+			}
+		} else {
+			result = "No active session."
+		}
+
+	case "models":
+		// List available models from current provider
+		models, err := s.bridge.ListModels()
+		if err != nil {
+			result = fmt.Sprintf("Error listing models: %v", err)
+		} else if len(models) == 0 {
+			result = "No models found."
+		} else {
+			result = "Available models:\n"
+			for _, m := range models {
+				result += fmt.Sprintf("  %s\n", m)
+			}
+			result = strings.TrimSuffix(result, "\n")
+		}
+
+	case "time":
+		// Show current time
+		result = fmt.Sprintf("Current time: %s", time.Now().Format(time.RFC3339))
+
+	case "rag":
+		// RAG management commands
+		ragMgr := s.bridge.RAGManager(sess.ID)
+
+		if len(args) == 0 {
+			// Show status
+			if ragMgr == nil {
+				result = "RAG: not configured for this session"
+			} else {
+				result = ragMgr.Status().FormatStatus()
+			}
+		} else {
+			switch args[0] {
+			case "reload":
+				if ragMgr == nil {
+					result = "RAG: not configured for this session"
+				} else {
+					if err := ragMgr.Reload(ctx, sess.CWD); err != nil {
+						result = fmt.Sprintf("RAG reload failed: %v", err)
+					} else {
+						status := ragMgr.Status()
+						result = fmt.Sprintf("RAG reloaded: %d fragments", status.FragmentCount)
+					}
+				}
+			case "search":
+				if ragMgr == nil {
+					result = "RAG: not configured for this session"
+				} else if len(args) < 2 {
+					result = "Usage: /rag search <query>"
+				} else {
+					query := strings.Join(args[1:], " ")
+					results := ragMgr.Search(ctx, query, 5)
+					if len(results) == 0 {
+						result = "No matching fragments found."
+					} else {
+						var sb strings.Builder
+						sb.WriteString(fmt.Sprintf("Top %d results for \"%s\":\n\n", len(results), query))
+						for i, r := range results {
+							// Show boosted score with indicator if boosted
+							scoreStr := fmt.Sprintf("%.2f", r.BoostedScore)
+							if r.Boosted {
+								scoreStr += "*" // asterisk indicates project boost applied
+							}
+							sb.WriteString(fmt.Sprintf("%d. [%s] %s\n", i+1, scoreStr, r.Section))
+							sb.WriteString(fmt.Sprintf("   Source: %s\n", r.Source))
+							// Truncate content for display
+							content := r.Content
+							if len(content) > 100 {
+								content = content[:100] + "..."
+							}
+							sb.WriteString(fmt.Sprintf("   %s\n\n", content))
+						}
+						result = sb.String()
+					}
+				}
+			default:
+				result = "Unknown rag subcommand. Use: /rag, /rag reload, /rag search <query>"
+			}
+		}
+
+	case "memory":
+		// Memory management commands.
+		memMgr := s.bridge.MemoryManager(sess.ID)
+
+		if len(args) == 0 {
+			if memMgr == nil {
+				result = "Memory: not configured for this session"
+			} else {
+				result = memMgr.Status().FormatStatus()
+			}
+		} else {
+			switch args[0] {
+			case "list":
+				if memMgr == nil {
+					result = "Memory: not configured for this session"
+				} else {
+					entries := memMgr.List()
+					if len(entries) == 0 {
+						result = "No memories stored."
+					} else {
+						var sb strings.Builder
+						sb.WriteString(fmt.Sprintf("%d memories:\n\n", len(entries)))
+						for i, e := range entries {
+							if i >= 50 {
+								sb.WriteString(fmt.Sprintf("... and %d more (use /memory search <query> to filter)\n", len(entries)-50))
+								break
+							}
+							content := e.Content
+							if len(content) > 80 {
+								content = content[:80] + "..."
+							}
+							tags := ""
+							if len(e.Tags) > 0 {
+								tags = " [" + strings.Join(e.Tags, ", ") + "]"
+							}
+							sb.WriteString(fmt.Sprintf("- %s [%s] imp=%.2f%s: %s\n", e.ID, e.Kind, e.Importance, tags, content))
+						}
+						result = strings.TrimRight(sb.String(), "\n")
+					}
+				}
+			case "search":
+				if memMgr == nil {
+					result = "Memory: not configured for this session"
+				} else if len(args) < 2 {
+					result = "Usage: /memory search <query>"
+				} else {
+					query := strings.Join(args[1:], " ")
+					entries := memMgr.Recall(ctx, query, 5)
+					if len(entries) == 0 {
+						result = "No matching memories found."
+					} else {
+						var sb strings.Builder
+						sb.WriteString(fmt.Sprintf("Top %d memories for %q:\n\n", len(entries), query))
+						for i, e := range entries {
+							content := e.Content
+							if len(content) > 120 {
+								content = content[:120] + "..."
+							}
+							sb.WriteString(fmt.Sprintf("%d. %s [%s] %.2f\n   %s\n\n", i+1, e.ID, e.Kind, e.Similarity, content))
+						}
+						result = strings.TrimRight(sb.String(), "\n")
+					}
+				}
+			case "decay":
+				if memMgr == nil {
+					result = "Memory: not configured for this session"
+				} else {
+					removed, err := memMgr.Decay(ctx)
+					if err != nil {
+						result = fmt.Sprintf("Decay failed: %v", err)
+					} else {
+						result = fmt.Sprintf("Decay complete: removed %d stale memories.", removed)
+					}
+				}
+			case "autorecall":
+				// Toggle auto memory recall at runtime (mirrors /auto for bash
+				// auto-approval). Requires memory to be configured; the agent
+				// must exist (it always does by the time a prompt runs).
+				//   /memory autorecall        - show current status
+				//   /memory autorecall on     - inject top memories before each chat call
+				//   /memory autorecall off    - suspend auto-injection (explicit recall tool still works)
+				a := sess.Agent()
+				if memMgr == nil || !memMgr.Enabled() {
+					result = "Auto-recall: unavailable (memory not configured for this session)"
+				} else if len(args) < 2 {
+					if a != nil && a.AutoRecallEnabled() {
+						result = "Auto-recall: ON (top memories injected before each chat call)"
+					} else {
+						result = "Auto-recall: OFF (use /memory autorecall on to enable)"
+					}
+				} else {
+					switch args[1] {
+					case "on":
+						if err := s.bridge.SetAutoRecall(sess.ID, a, true); err != nil {
+							result = fmt.Sprintf("Could not enable auto-recall: %v", err)
+						} else {
+							result = "Auto-recall enabled. Top memories will be injected before each chat call."
+						}
+					case "off":
+						if err := s.bridge.SetAutoRecall(sess.ID, a, false); err != nil {
+							result = fmt.Sprintf("Could not disable auto-recall: %v", err)
+						} else {
+							result = "Auto-recall disabled. Use the memory.recall tool for explicit lookups."
+						}
+					default:
+						result = "Usage: /memory autorecall [on|off]"
+					}
+				}
+			default:
+				result = "Unknown memory subcommand. Use: /memory, /memory list, /memory search <query>, /memory decay, /memory autorecall [on|off]"
+			}
+		}
+
+	case "auto":
+		// Toggle LLM risk-assessment auto mode at runtime.
+		//   /auto        - show current status
+		//   /auto on     - enable (requires autoMode.assessorModel in config)
+		//   /auto off    - disable (fall back to interactive permission dialog)
+		cfg := sess.AutoMode
+		if len(args) == 0 {
+			if s.bridge.RiskAssessor(sess.ID) != nil {
+				result = fmt.Sprintf("Auto mode: ON (assessor %s)", autoModeModel(cfg))
+			} else if cfg != nil && cfg.AssessorModel != "" {
+				result = fmt.Sprintf("Auto mode: OFF (assessor %s configured — /auto on)", cfg.AssessorModel)
+			} else {
+				result = "Auto mode: OFF (no assessorModel configured — set autoMode.assessorModel in config)"
+			}
+		} else {
+			switch args[0] {
+			case "on":
+				if err := s.bridge.SetAutoMode(sess.ID, cfg, true); err != nil {
+					result = fmt.Sprintf("Could not enable auto mode: %v", err)
+				} else {
+					result = fmt.Sprintf("Auto mode enabled (assessor %s). Safe bash commands run without a prompt.", autoModeModel(cfg))
+				}
+			case "off":
+				if err := s.bridge.SetAutoMode(sess.ID, cfg, false); err != nil {
+					result = fmt.Sprintf("Could not disable auto mode: %v", err)
+				} else {
+					result = "Auto mode disabled. Bash commands will prompt for approval."
+				}
+			default:
+				result = "Usage: /auto [on|off]"
+			}
+		}
+
+	default:
+		result = fmt.Sprintf("Unknown command: /%s\nType /help for available commands.", cmd)
+	}
+
+	return result, true
+}
+
+// autoModeModel returns the assessor model name from a session auto-mode
+// config, or a placeholder if the config or model is unset.
+func autoModeModel(cfg *acp.SessionAutoModeConfig) string {
+	if cfg == nil || cfg.AssessorModel == "" {
+		return "(unconfigured)"
+	}
+	return cfg.AssessorModel
+}
+
+// unloadOllamaModel unloads a model from memory to free VRAM.
+func unloadOllamaModel(model string) error {
+	// Strip "ollama:" prefix if present
+	model = strings.TrimPrefix(model, "ollama:")
+
+	reqBody := map[string]any{
+		"model":      model,
+		"keep_alive": 0, // Unload immediately
+	}
+	body, _ := json.Marshal(reqBody)
+
+	resp, err := http.Post("http://localhost:11434/api/generate", "application/json", strings.NewReader(string(body)))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	// Drain response body (Ollama streams even empty responses)
+	io.Copy(io.Discard, resp.Body)
+	return nil
+}

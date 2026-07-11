@@ -82,20 +82,46 @@ func LoadMarkdownFile(path string) ([]Fragment, error) {
 	return fragments, nil
 }
 
-// SplitOversizedFragments splits any fragment whose content exceeds maxChars
-// into smaller sub-fragments. It splits on paragraph boundaries first, then
-// on line boundaries if a single paragraph is too large.
+// chunkOverlap is the approximate number of characters carried forward from the
+// end of each chunk into the start of the next, so split chunks retain some
+// surrounding context. Kept modest to preserve the chunk-size budget.
+const chunkOverlap = 200
+
+// SplitOversizedFragments splits any fragment whose content exceeds the
+// available budget into smaller sub-fragments. maxChars is the total budget for
+// the embedded text; because indexing prepends the section heading (see RAG-2),
+// the per-chunk content budget is maxChars minus the heading overhead, so that
+// heading + overlap + content stays within maxChars. Adjacent chunks share a
+// modest overlap to preserve context across boundaries.
 func SplitOversizedFragments(fragments []Fragment, maxChars int) []Fragment {
 	if maxChars <= 0 {
 		return fragments
 	}
 	var result []Fragment
 	for _, f := range fragments {
-		if len(f.Content) <= maxChars {
+		// Reserve room for the section heading that indexing will prepend.
+		budget := maxChars - headingOverhead(f.Section)
+		if budget < 1 {
+			budget = maxChars // heading alone exceeds budget; degrade gracefully
+		}
+		if len(f.Content) <= budget {
 			result = append(result, f)
 			continue
 		}
-		chunks := splitContent(f.Content, maxChars)
+
+		// Leave room for the overlap prefix so overlap + content stays <= budget.
+		overlap := chunkOverlap
+		if overlap > budget/2 {
+			overlap = budget / 2
+		}
+		coreBudget := budget - overlap
+		if coreBudget < 1 {
+			coreBudget = budget
+			overlap = 0
+		}
+
+		chunks := splitContent(f.Content, coreBudget)
+		chunks = addOverlap(chunks, overlap, budget)
 		for i, chunk := range chunks {
 			result = append(result, Fragment{
 				ID:      fmt.Sprintf("%s-chunk%d", f.ID, i),
@@ -106,6 +132,40 @@ func SplitOversizedFragments(fragments []Fragment, maxChars int) []Fragment {
 		}
 	}
 	return result
+}
+
+// addOverlap prepends a trailing slice of each chunk onto the following chunk so
+// adjacent chunks share context. The carried-forward text is capped so that the
+// resulting chunk never exceeds budget characters.
+func addOverlap(chunks []string, overlap, budget int) []string {
+	if overlap <= 0 || len(chunks) <= 1 {
+		return chunks
+	}
+	out := make([]string, len(chunks))
+	out[0] = chunks[0]
+	for i := 1; i < len(chunks); i++ {
+		core := chunks[i]
+		// Room left for overlap after the core and the "\n" separator.
+		room := budget - len(core) - 1
+		if room <= 0 {
+			out[i] = core
+			continue
+		}
+		take := overlap
+		if take > room {
+			take = room
+		}
+		tail := chunks[i-1]
+		if len(tail) > take {
+			tail = tail[len(tail)-take:]
+			// Prefer starting the overlap at a word/line boundary.
+			if idx := strings.IndexAny(tail, " \n"); idx >= 0 && idx+1 < len(tail) {
+				tail = tail[idx+1:]
+			}
+		}
+		out[i] = tail + "\n" + core
+	}
+	return out
 }
 
 // splitContent breaks text into chunks of at most maxChars.

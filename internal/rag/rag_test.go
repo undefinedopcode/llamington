@@ -1,9 +1,15 @@
 package rag
 
 import (
+	"context"
+	"math"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
+
+	"github.com/philippgille/chromem-go"
 )
 
 func TestParseMarkdownString(t *testing.T) {
@@ -342,6 +348,278 @@ func TestStatusFormattingNotFunctional(t *testing.T) {
 	}
 	if !contains(formatted, "embedding model not found") {
 		t.Error("expected error message in status")
+	}
+}
+
+// --- RAG-1: model task-prefix selection ---
+
+func TestPrefixesForModel(t *testing.T) {
+	cases := []struct {
+		model string
+		doc   string
+		query string
+	}{
+		{"nomic-embed-text", "search_document: ", "search_query: "},
+		{"nomic-embed-text:latest", "search_document: ", "search_query: "},
+		{"NOMIC-EMBED-TEXT", "search_document: ", "search_query: "}, // case-insensitive
+		{"mxbai-embed-large", "", "Represent this sentence for searching relevant passages: "},
+		{"granite-embedding", "", ""},
+		{"some-unknown-model", "", ""},
+	}
+	for _, c := range cases {
+		got := prefixesForModel(c.model)
+		if got.document != c.doc {
+			t.Errorf("%s: document prefix = %q, want %q", c.model, got.document, c.doc)
+		}
+		if got.query != c.query {
+			t.Errorf("%s: query prefix = %q, want %q", c.model, got.query, c.query)
+		}
+	}
+}
+
+func TestWithPrefix(t *testing.T) {
+	var seen string
+	base := func(_ context.Context, text string) ([]float32, error) {
+		seen = text
+		return []float32{1, 0}, nil
+	}
+	// Empty prefix returns base unchanged.
+	if got := withPrefix(base, ""); &got == nil { // just ensure non-nil
+		t.Fatal("withPrefix returned nil for empty prefix")
+	}
+	wrapped := withPrefix(base, "search_query: ")
+	_, _ = wrapped(context.Background(), "how do I build")
+	if seen != "search_query: how do I build" {
+		t.Errorf("prefix not applied: got %q", seen)
+	}
+}
+
+// --- RAG-2: embed-text composition (heading included, no display doubling) ---
+
+func TestEmbedTextComposition(t *testing.T) {
+	if got := embedText("Build Command", "run make"); got != "## Build Command\nrun make" {
+		t.Errorf("embedText = %q", got)
+	}
+	if got := embedText("", "no section"); got != "no section" {
+		t.Errorf("embedText without section = %q", got)
+	}
+}
+
+func TestStripHeadingRoundTrip(t *testing.T) {
+	section := "Build Command"
+	content := "run make to build"
+	embedded := embedText(section, content)
+	// The embedded text must include the heading exactly once.
+	if strings.Count(embedded, "## "+section) != 1 {
+		t.Errorf("heading not embedded exactly once: %q", embedded)
+	}
+	// Stripping recovers the original content (no doubling on display).
+	if got := stripHeading(section, embedded); got != content {
+		t.Errorf("stripHeading = %q, want %q", got, content)
+	}
+	// No-section case is a passthrough.
+	if got := stripHeading("", content); got != content {
+		t.Errorf("stripHeading no-section = %q", got)
+	}
+}
+
+// --- RAG-2: chunk size respected after heading + overlap ---
+
+func TestSplitOversizedFragments_HeadingBudgetRespected(t *testing.T) {
+	// Content large enough to force multiple chunks.
+	content := strings.TrimSpace(strings.Repeat("para one has words here.\n\npara two has words here.\n\n", 6))
+	section := "A Fairly Long Section Heading"
+	fragments := []Fragment{{ID: "f1", Content: content, Section: section, Source: "t.md"}}
+
+	maxChars := 120
+	result := SplitOversizedFragments(fragments, maxChars)
+	if len(result) < 2 {
+		t.Fatalf("expected multiple chunks, got %d", len(result))
+	}
+	for _, f := range result {
+		// The embedded text is heading + chunk; it must stay within maxChars.
+		full := embedText(f.Section, f.Content)
+		if len(full) > maxChars {
+			t.Errorf("embedded chunk exceeds budget: %d > %d (%q)", len(full), maxChars, full)
+		}
+		if f.Section != section {
+			t.Errorf("chunk lost section: %q", f.Section)
+		}
+	}
+}
+
+// --- RAG-2: chunk overlap carries context across boundaries ---
+
+func TestSplitOversizedFragments_Overlap(t *testing.T) {
+	// Distinct paragraphs so we can detect carried-over context.
+	content := "alpha alpha alpha alpha\n\nbravo bravo bravo bravo\n\ncharlie charlie charlie charlie\n\ndelta delta delta delta"
+	fragments := []Fragment{{ID: "f1", Content: content, Section: "", Source: "t.md"}}
+
+	maxChars := 60
+	result := SplitOversizedFragments(fragments, maxChars)
+	if len(result) < 2 {
+		t.Fatalf("expected multiple chunks, got %d", len(result))
+	}
+	// Respect the size budget (no section, so budget == maxChars).
+	for _, f := range result {
+		if len(f.Content) > maxChars {
+			t.Errorf("chunk exceeds max size: %d > %d", len(f.Content), maxChars)
+		}
+	}
+	// At least one later chunk should begin with text from the previous chunk.
+	foundOverlap := false
+	for i := 1; i < len(result); i++ {
+		prev := result[i-1].Content
+		cur := result[i].Content
+		// The overlap prefix is the head of cur; check it appears in prev.
+		head := cur
+		if nl := strings.IndexByte(cur, '\n'); nl >= 0 {
+			head = cur[:nl]
+		}
+		if head != "" && strings.Contains(prev, head) {
+			foundOverlap = true
+			break
+		}
+	}
+	if !foundOverlap {
+		t.Errorf("expected overlap between adjacent chunks; chunks=%v", chunkContents(result))
+	}
+}
+
+func chunkContents(frags []Fragment) []string {
+	out := make([]string, len(frags))
+	for i, f := range frags {
+		out[i] = f.Content
+	}
+	return out
+}
+
+// --- RAG-1 + RAG-2 end-to-end via a fake embedding func (no Ollama) ---
+
+// recordingEmbed captures every text passed for embedding and returns a
+// deterministic bag-of-words vector (no live server). Texts sharing words score
+// higher, so retrieval is reproducible without ties.
+type recordingEmbed struct {
+	mu    sync.Mutex
+	texts []string
+}
+
+func (r *recordingEmbed) newFunc(_, _ string) chromem.EmbeddingFunc {
+	return func(_ context.Context, text string) ([]float32, error) {
+		r.mu.Lock()
+		r.texts = append(r.texts, text)
+		r.mu.Unlock()
+		return bagOfWordsVector(text), nil
+	}
+}
+
+// bagOfWordsVector hashes each word into a fixed-dimension term-frequency vector
+// and normalizes it, giving a deterministic cosine similarity between texts.
+func bagOfWordsVector(text string) []float32 {
+	const dim = 64
+	vec := make([]float32, dim)
+	for _, w := range strings.Fields(strings.ToLower(text)) {
+		w = strings.Trim(w, ".,:;#`()\"'")
+		if w == "" {
+			continue
+		}
+		h := fnv32a(w) % dim
+		vec[h]++
+	}
+	var norm float32
+	for _, v := range vec {
+		norm += v * v
+	}
+	if norm == 0 {
+		vec[0] = 1
+		return vec
+	}
+	inv := float32(1.0) / float32(math.Sqrt(float64(norm)))
+	for i := range vec {
+		vec[i] *= inv
+	}
+	return vec
+}
+
+func fnv32a(s string) uint32 {
+	const (
+		offset = 2166136261
+		prime  = 16777619
+	)
+	h := uint32(offset)
+	for i := 0; i < len(s); i++ {
+		h ^= uint32(s[i])
+		h *= prime
+	}
+	return h
+}
+
+func (r *recordingEmbed) all() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]string, len(r.texts))
+	copy(out, r.texts)
+	return out
+}
+
+func TestLoadAndQuery_PrefixesAndHeading(t *testing.T) {
+	dir := t.TempDir()
+	// Distinctive vocabulary (not present in built-in defaults) so this fragment
+	// is the unambiguous nearest neighbor for the query below.
+	llam := "# Project\n\n## Widget Assembly\nFrobnicate the gizmo before shipping.\n"
+	if err := os.WriteFile(filepath.Join(dir, "LLAMINGTON.md"), []byte(llam), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := &recordingEmbed{}
+	mgr := NewManager(Config{
+		Enabled:        true,
+		EmbeddingModel: "nomic-embed-text",
+		MaxFragments:   3,
+		MinSimilarity:  0.0,
+		ChunkSize:      DefaultChunkSize,
+	})
+	mgr.newEmbeddingFunc = rec.newFunc
+
+	if err := mgr.Load(context.Background(), dir); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !mgr.Enabled() {
+		t.Fatal("expected manager enabled after Load")
+	}
+
+	query := "how do I frobnicate the gizmo widget"
+	out := mgr.Query(context.Background(), query, 3)
+	if out == "" {
+		t.Fatal("expected non-empty query result")
+	}
+
+	// The project section heading appears in the returned context, exactly once
+	// (embedded heading, not doubled by display formatting).
+	if !strings.Contains(out, "## Widget Assembly") {
+		t.Errorf("returned context missing section heading:\n%s", out)
+	}
+	if n := strings.Count(out, "## Widget Assembly"); n != 1 {
+		t.Errorf("section heading appears %d times, want 1:\n%s", n, out)
+	}
+
+	texts := rec.all()
+	// Documents were embedded with the nomic document prefix AND the heading.
+	docSeen := false
+	querySeen := false
+	for _, txt := range texts {
+		if strings.HasPrefix(txt, "search_document: ## Widget Assembly\n") {
+			docSeen = true
+		}
+		if txt == "search_query: "+query {
+			querySeen = true
+		}
+	}
+	if !docSeen {
+		t.Errorf("no document embedded with 'search_document: ## <heading>' prefix; got %v", texts)
+	}
+	if !querySeen {
+		t.Errorf("query not embedded with 'search_query: ' prefix; got %v", texts)
 	}
 }
 

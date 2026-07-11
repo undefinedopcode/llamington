@@ -49,6 +49,88 @@ type Manager struct {
 	mu         sync.RWMutex
 	enabled    bool
 	loadErr    error
+
+	// queryEmbed embeds query text with the model's query task prefix. It is
+	// separate from the collection's document-prefixing embed func so that
+	// documents and queries receive different task prefixes (see RAG-1).
+	queryEmbed chromem.EmbeddingFunc
+
+	// newEmbeddingFunc builds the base (un-prefixed) embedding func for a model
+	// and URL. Defaults to Ollama; overridable in tests to avoid a live server.
+	newEmbeddingFunc func(model, url string) chromem.EmbeddingFunc
+}
+
+// prefixPair holds the task prefixes a model expects for indexed documents and
+// for queries. Either may be empty (no prefix).
+type prefixPair struct {
+	document string
+	query    string
+}
+
+// modelPrefixes maps an embedding-model name prefix to its task prefixes.
+// Matched by prefix so "nomic-embed-text:latest" still matches "nomic-embed".
+// Extend this table as new embedding models are supported.
+var modelPrefixes = []struct {
+	match  string
+	prefix prefixPair
+}{
+	// nomic-embed-* is trained with distinct document/query task prefixes.
+	{"nomic-embed", prefixPair{document: "search_document: ", query: "search_query: "}},
+	// mxbai-embed-large uses a retrieval instruction on queries only.
+	{"mxbai-embed", prefixPair{document: "", query: "Represent this sentence for searching relevant passages: "}},
+	// granite embedding models use no task prefixes.
+	{"granite", prefixPair{}},
+}
+
+// prefixesForModel returns the document/query task prefixes for the given
+// embedding model name. Unknown models get no prefixes.
+func prefixesForModel(model string) prefixPair {
+	m := strings.ToLower(strings.TrimSpace(model))
+	for _, entry := range modelPrefixes {
+		if strings.HasPrefix(m, entry.match) {
+			return entry.prefix
+		}
+	}
+	return prefixPair{}
+}
+
+// withPrefix wraps base so that prefix is prepended to every text before
+// embedding. If prefix is empty, base is returned unchanged.
+func withPrefix(base chromem.EmbeddingFunc, prefix string) chromem.EmbeddingFunc {
+	if prefix == "" {
+		return base
+	}
+	return func(ctx context.Context, text string) ([]float32, error) {
+		return base(ctx, prefix+text)
+	}
+}
+
+// embedText returns the text that should be embedded for a fragment: the
+// section heading (when present) followed by the content, so that embeddings
+// carry section context (see RAG-2).
+func embedText(section, content string) string {
+	if section == "" {
+		return content
+	}
+	return "## " + section + "\n" + content
+}
+
+// headingOverhead returns the number of characters embedText prepends for the
+// given section (0 when there is no section).
+func headingOverhead(section string) int {
+	if section == "" {
+		return 0
+	}
+	return len("## ") + len(section) + len("\n")
+}
+
+// stripHeading removes the leading "## <section>\n" that embedText adds,
+// recovering the original fragment content for display.
+func stripHeading(section, content string) string {
+	if section == "" {
+		return content
+	}
+	return strings.TrimPrefix(content, "## "+section+"\n")
 }
 
 // Fragment represents a knowledge chunk.
@@ -67,8 +149,9 @@ func NewManager(config Config) *Manager {
 		config.EmbeddingURL = "http://localhost:11434/api"
 	}
 	return &Manager{
-		config:  config,
-		enabled: config.Enabled,
+		config:           config,
+		enabled:          config.Enabled,
+		newEmbeddingFunc: chromem.NewEmbeddingFuncOllama,
 	}
 }
 
@@ -86,11 +169,21 @@ func (m *Manager) Load(ctx context.Context, projectDir string) error {
 	db := chromem.NewDB()
 	m.db = db
 
-	// Create embedding function using Ollama (always uses local by default)
-	embeddingFunc := chromem.NewEmbeddingFuncOllama(m.config.EmbeddingModel, m.config.EmbeddingURL)
+	// Build task-prefixed embedding functions. Documents and queries get
+	// different prefixes (RAG-1): the collection is created with the
+	// document-prefixing func (used by AddDocuments), while queries are embedded
+	// separately with the query-prefixing func and retrieved via QueryEmbedding.
+	newBase := m.newEmbeddingFunc
+	if newBase == nil {
+		newBase = chromem.NewEmbeddingFuncOllama
+	}
+	base := newBase(m.config.EmbeddingModel, m.config.EmbeddingURL)
+	prefixes := prefixesForModel(m.config.EmbeddingModel)
+	docEmbed := withPrefix(base, prefixes.document)
+	m.queryEmbed = withPrefix(base, prefixes.query)
 
 	// Create collection
-	collection, err := db.CreateCollection("knowledge", nil, embeddingFunc)
+	collection, err := db.CreateCollection("knowledge", nil, docEmbed)
 	if err != nil {
 		m.loadErr = fmt.Errorf("create collection: %w", err)
 		m.enabled = false
@@ -149,7 +242,7 @@ func (m *Manager) Load(ctx context.Context, projectDir string) error {
 	for _, f := range allFragments {
 		docs = append(docs, chromem.Document{
 			ID:      f.ID,
-			Content: f.Content,
+			Content: embedText(f.Section, f.Content),
 			Metadata: map[string]string{
 				"source":  f.Source,
 				"section": f.Section,
@@ -179,6 +272,26 @@ func runtime() int {
 // This gives precedence to LLAMINGTON.md content over built-in defaults.
 const projectBoost = 1.20
 
+// retrieve embeds the query text with the model's query task prefix and runs a
+// nearest-neighbor search. Callers must hold at least a read lock.
+func (m *Manager) retrieve(ctx context.Context, text string, k int) ([]chromem.Result, error) {
+	// QueryEmbedding requires 0 < nResults <= number of documents.
+	if k > len(m.fragments) {
+		k = len(m.fragments)
+	}
+	if k < 1 {
+		k = 1
+	}
+	if m.queryEmbed == nil {
+		return m.collection.Query(ctx, text, k, nil, nil)
+	}
+	vec, err := m.queryEmbed(ctx, text)
+	if err != nil {
+		return nil, err
+	}
+	return m.collection.QueryEmbedding(ctx, vec, k, nil, nil)
+}
+
 // Query retrieves the most relevant fragments for a given prompt.
 // Returns formatted context string to prepend to the system prompt.
 func (m *Manager) Query(ctx context.Context, prompt string, topK int) string {
@@ -199,7 +312,7 @@ func (m *Manager) Query(ctx context.Context, prompt string, topK int) string {
 		queryK = 6
 	}
 
-	results, err := m.collection.Query(ctx, prompt, queryK, nil, nil)
+	results, err := m.retrieve(ctx, prompt, queryK)
 	if err != nil {
 		slog.Debug("RAG query failed", "error", err)
 		return ""
@@ -237,12 +350,9 @@ func (m *Manager) Query(ctx context.Context, prompt string, topK int) string {
 		}
 		r := rr.result
 		if r.Similarity >= m.config.MinSimilarity {
-			section := r.Metadata["section"]
-			if section != "" {
-				relevant = append(relevant, fmt.Sprintf("## %s\n%s", section, r.Content))
-			} else {
-				relevant = append(relevant, r.Content)
-			}
+			// r.Content already begins with the "## <Section>" heading because
+			// embedText embeds heading+content, so return it as-is (no doubling).
+			relevant = append(relevant, r.Content)
 		}
 	}
 
@@ -273,7 +383,7 @@ func (m *Manager) Search(ctx context.Context, query string, topK int) []SearchRe
 		queryK = 6
 	}
 
-	results, err := m.collection.Query(ctx, query, queryK, nil, nil)
+	results, err := m.retrieve(ctx, query, queryK)
 	if err != nil {
 		slog.Debug("RAG search failed", "error", err)
 		return nil
@@ -288,10 +398,13 @@ func (m *Manager) Search(ctx context.Context, query string, topK int) []SearchRe
 			score *= projectBoost
 			boosted = true
 		}
+		section := r.Metadata["section"]
 		searchResults = append(searchResults, SearchResult{
-			Section:      r.Metadata["section"],
-			Source:       r.Metadata["source"],
-			Content:      r.Content,
+			Section: section,
+			Source:  r.Metadata["source"],
+			// Content is embedded as heading+content; Section is reported
+			// separately, so strip the heading to avoid duplicating it.
+			Content:      stripHeading(section, r.Content),
 			Similarity:   r.Similarity,
 			BoostedScore: score,
 			Boosted:      boosted,

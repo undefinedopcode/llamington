@@ -17,7 +17,7 @@ require (
 	github.com/didasy/tldr v0.7.0
 	github.com/gdamore/tcell/v2 v2.13.8
 	github.com/google/uuid v1.6.0
-	github.com/mark3labs/mcp-go v0.44.0-beta.2
+	github.com/mark3labs/mcp-go v0.44.1
 	github.com/muesli/reflow v0.3.0
 	github.com/muesli/termenv v0.16.0
 	github.com/philippgille/chromem-go v0.7.0

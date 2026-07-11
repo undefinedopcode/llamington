@@ -188,7 +188,20 @@ func (h *Handlers) handleTerminalWaitForExit(ctx context.Context, params json.Ra
 	select {
 	case <-t.vt.Done():
 	case <-time.After(timeout):
-		return nil, fmt.Errorf("timeout waiting for terminal")
+		// Don't leave a runaway command (and its process group) lingering,
+		// and return whatever output was captured so the model can act on the
+		// partial result rather than getting a bare error.
+		_ = t.vt.Kill()
+		note := fmt.Sprintf("[timed out after %dms, process killed]", timeout.Milliseconds())
+		output := t.vt.Snapshot()
+		if output != "" {
+			output += "\n"
+		}
+		output += note
+		return &acp.TerminalWaitForExitResponse{
+			Output:   output,
+			ExitCode: -1,
+		}, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -230,10 +243,15 @@ func (h *Handlers) handleTerminalRelease(ctx context.Context, params json.RawMes
 	h.terminalsMu.Lock()
 	t, ok := h.terminals[req.TerminalID]
 	if ok {
-		t.vt.Close()
 		delete(h.terminals, req.TerminalID)
 	}
 	h.terminalsMu.Unlock()
+
+	// Close (which kills the process and waits, up to a timeout) outside the
+	// lock so a slow teardown doesn't freeze all other terminal RPCs.
+	if ok {
+		t.vt.Close()
+	}
 
 	return &acp.TerminalReleaseResponse{}, nil
 }
@@ -390,7 +408,6 @@ func (h *Handlers) ReleaseTask(taskID string) {
 	h.tasksMu.Lock()
 	task, ok := h.tasks[taskID]
 	if ok {
-		task.terminal.vt.Close()
 		delete(h.tasks, taskID)
 	}
 	h.tasksMu.Unlock()
@@ -398,6 +415,11 @@ func (h *Handlers) ReleaseTask(taskID string) {
 	h.terminalsMu.Lock()
 	delete(h.terminals, taskID)
 	h.terminalsMu.Unlock()
+
+	// Close outside both locks so teardown never freezes other RPCs.
+	if ok {
+		task.terminal.vt.Close()
+	}
 }
 
 // TaskLogs returns the output for a task.
@@ -496,7 +518,6 @@ func (h *Handlers) handleTaskRelease(ctx context.Context, params json.RawMessage
 	h.tasksMu.Lock()
 	task, ok := h.tasks[req.TaskID]
 	if ok {
-		task.terminal.vt.Close()
 		delete(h.tasks, req.TaskID)
 	}
 	h.tasksMu.Unlock()
@@ -504,6 +525,11 @@ func (h *Handlers) handleTaskRelease(ctx context.Context, params json.RawMessage
 	h.terminalsMu.Lock()
 	delete(h.terminals, req.TaskID)
 	h.terminalsMu.Unlock()
+
+	// Close outside both locks so teardown never freezes other RPCs.
+	if ok {
+		task.terminal.vt.Close()
+	}
 
 	return &acp.TaskReleaseResponse{}, nil
 }

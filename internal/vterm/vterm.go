@@ -7,10 +7,15 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
-	"syscall"
+	"time"
 
 	"github.com/creack/pty"
 )
+
+// closeTimeout bounds how long Close() waits for the process to reap after the
+// process group is killed, so a wedged (e.g. uninterruptible-sleep) child can
+// never block the caller forever.
+const closeTimeout = 5 * time.Second
 
 // VTerm provides headless PTY + ANSI terminal emulation.
 type VTerm struct {
@@ -241,18 +246,31 @@ func (vt *VTerm) Resize(cols, rows int) error {
 	return nil
 }
 
-// Kill sends SIGKILL to the process.
+// Kill sends SIGKILL to the process group. Signalling the whole group (rather
+// than just the direct child) ensures grandchildren spawned by shells such as
+// `bash -c "npm run dev"` are terminated too.
 func (vt *VTerm) Kill() error {
 	vt.mu.Lock()
 	defer vt.mu.Unlock()
+	return vt.killLocked()
+}
 
-	if vt.cmd != nil && vt.cmd.Process != nil {
-		return vt.cmd.Process.Signal(syscall.SIGKILL)
+// killLocked kills the process group. Callers must hold vt.mu.
+func (vt *VTerm) killLocked() error {
+	if vt.cmd == nil || vt.cmd.Process == nil {
+		return nil
+	}
+	pid := vt.cmd.Process.Pid
+	if err := killGroup(pid); err != nil {
+		// Fall back to killing only the direct child (e.g. the group is
+		// already gone, or process-group semantics are unavailable).
+		return vt.cmd.Process.Kill()
 	}
 	return nil
 }
 
-// Close closes the PTY, kills the process, and waits for cleanup.
+// Close closes the PTY, kills the process group, and waits for cleanup with a
+// bounded timeout so it can never block forever.
 func (vt *VTerm) Close() {
 	vt.mu.Lock()
 
@@ -261,14 +279,20 @@ func (vt *VTerm) Close() {
 		vt.ptmx = nil
 	}
 
-	if vt.cmd != nil && vt.cmd.Process != nil {
-		vt.cmd.Process.Kill()
-	}
+	vt.killLocked()
 	vt.running = false
 	vt.mu.Unlock()
 
-	// Wait for process exit (with timeout via done channel)
-	<-vt.done
+	// Wait for the process to be reaped, but never block indefinitely: the
+	// reaper goroutine (cmd.Wait) closes vt.done. If it hasn't within
+	// closeTimeout, force-kill the group again and give up waiting.
+	select {
+	case <-vt.done:
+	case <-time.After(closeTimeout):
+		vt.mu.Lock()
+		vt.killLocked()
+		vt.mu.Unlock()
+	}
 }
 
 // IsRunning returns whether the process is still running.

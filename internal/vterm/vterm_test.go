@@ -387,6 +387,31 @@ func TestVTerm_WithCWD(t *testing.T) {
 	}
 }
 
+// TestClose_TimeoutDoesNotBlockForever exercises the Close() timeout safety
+// net: if the reaper never closes vt.done (a process that never reaps), Close()
+// must still return within closeTimeout rather than blocking forever.
+func TestClose_TimeoutDoesNotBlockForever(t *testing.T) {
+	// done is deliberately never closed; cmd is nil so killLocked is a no-op.
+	vt := &VTerm{done: make(chan struct{})}
+
+	start := time.Now()
+	returned := make(chan struct{})
+	go func() {
+		vt.Close()
+		close(returned)
+	}()
+
+	select {
+	case <-returned:
+	case <-time.After(closeTimeout + 3*time.Second):
+		t.Fatal("Close() blocked well past the timeout")
+	}
+
+	if elapsed := time.Since(start); elapsed < closeTimeout {
+		t.Fatalf("Close() returned in %v, before the %v timeout — timeout path not exercised", elapsed, closeTimeout)
+	}
+}
+
 func TestVTerm_CloseCleanup(t *testing.T) {
 	vt, err := New("sleep", []string{"60"})
 	if err != nil {

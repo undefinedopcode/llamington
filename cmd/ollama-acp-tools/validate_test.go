@@ -136,6 +136,58 @@ line 7
 	}
 }
 
+// TestGetErrorContextFiltersOtherFile is the TOOL-5 fix: go vet runs
+// package-wide, so an error from ANOTHER file must not be contextualized using
+// the edited file's lines.
+func TestGetErrorContextFiltersOtherFile(t *testing.T) {
+	tmpDir := t.TempDir()
+	edited := filepath.Join(tmpDir, "edited.go")
+	if err := os.WriteFile(edited, []byte("l1\nl2\nl3\nl4\nl5\nl6\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Vet-style error attributed to a DIFFERENT file.
+	errMsg := "./other.go:3:2: undefined: foo"
+	if ctx := getErrorContext(edited, errMsg); ctx != "" {
+		t.Errorf("expected no context for error in another file, got:\n%s", ctx)
+	}
+}
+
+// TestGetErrorContextMatchesEditedFile verifies context IS shown when the vet
+// error belongs to the edited file.
+func TestGetErrorContextMatchesEditedFile(t *testing.T) {
+	tmpDir := t.TempDir()
+	edited := filepath.Join(tmpDir, "edited.go")
+	if err := os.WriteFile(edited, []byte("l1\nl2\nl3\nl4\nl5\nl6\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	errMsg := "./edited.go:3:2: undefined: foo"
+	ctx := getErrorContext(edited, errMsg)
+	if ctx == "" {
+		t.Fatal("expected context for error in the edited file")
+	}
+	if !strings.Contains(ctx, "l3") {
+		t.Errorf("context should include line 3, got:\n%s", ctx)
+	}
+}
+
+// TestGetErrorContextFileRefWrongFileNoFallback verifies that when output IS
+// file-attributed but no line references the edited file, we do NOT fall back
+// to a bare "line N" match from the same message.
+func TestGetErrorContextFileRefWrongFileNoFallback(t *testing.T) {
+	tmpDir := t.TempDir()
+	edited := filepath.Join(tmpDir, "edited.go")
+	if err := os.WriteFile(edited, []byte("l1\nl2\nl3\nl4\nl5\nl6\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// File-attributed to other.go, but also contains a stray "line 2".
+	errMsg := "./other.go:5:2: something about line 2"
+	if ctx := getErrorContext(edited, errMsg); ctx != "" {
+		t.Errorf("expected no context, got:\n%s", ctx)
+	}
+}
+
 func TestValidateFileNoValidator(t *testing.T) {
 	// Files without validators should return empty
 	errMsg, err := validateFile("/some/file.txt")

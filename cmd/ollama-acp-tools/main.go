@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bmatcuk/doublestar/v4"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -105,7 +107,10 @@ type fileWithTime struct {
 func handleGlob(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	args, ok := req.Params.Arguments.(map[string]any)
 	if !ok {
-		return errorResult("invalid arguments"), nil
+		return paramError("pattern", nil,
+			[]string{"pattern"},
+			[]string{"path", "show_hidden", "respect_gitignore"},
+			`{"pattern": "**/*.go"}`), nil
 	}
 
 	pattern, _ := args["pattern"].(string)
@@ -285,7 +290,10 @@ type grepMatch struct {
 func handleGrep(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	args, ok := req.Params.Arguments.(map[string]any)
 	if !ok {
-		return errorResult("invalid arguments"), nil
+		return paramError("pattern", nil,
+			[]string{"pattern"},
+			[]string{"path", "glob", "output_mode", "context", "before", "after", "multiline"},
+			`{"pattern": "func main", "glob": "*.go", "context": 3}`), nil
 	}
 
 	pattern, _ := args["pattern"].(string)
@@ -394,6 +402,12 @@ func handleGrep(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 					return nil
 				}
 			}
+		}
+
+		// Skip binary files (like `grep -I`): matching against them produces
+		// noise, and their long/NUL-laden lines can trip the scanner.
+		if binary, berr := isBinaryFile(path); berr == nil && binary {
+			return nil
 		}
 
 		// Search file contents. When context is requested the searcher returns
@@ -546,14 +560,48 @@ func isMatchLine(matches []grepMatch, line int) bool {
 }
 
 // parseNonNegInt extracts a non-negative integer from an any (float64 or int).
+// Negative values are rejected (returns ok=false) so callers like grep's
+// before/after context can't be fed a negative count (e.g. before=-2).
 func parseNonNegInt(v any) (int, bool) {
 	switch n := v.(type) {
 	case float64:
+		if n < 0 {
+			return 0, false
+		}
 		return int(n), true
 	case int:
+		if n < 0 {
+			return 0, false
+		}
 		return n, true
 	}
 	return 0, false
+}
+
+// truncateBytes returns the longest prefix of s that is at most maxBytes bytes
+// long without splitting a UTF-8 rune. This keeps line-truncation markers from
+// emitting a mangled partial rune (which would render as a replacement char).
+func truncateBytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	end := maxBytes
+	// Back up to the start of the rune that straddles the cut point.
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
+}
+
+// scannerLineErr turns a bufio.Scanner error into an actionable message. The
+// common failure is bufio.ErrTooLong — a single line exceeding the scan buffer,
+// which almost always means the file is minified or binary rather than
+// line-oriented text.
+func scannerLineErr(err error) string {
+	if errors.Is(err, bufio.ErrTooLong) {
+		return "file contains a line too long to read (over 1MB) — this usually means it is minified or binary. Run `stat` to check its size and encoding, or use a tool suited to binary data."
+	}
+	return fmt.Sprintf("error reading file: %v", err)
 }
 
 // searchFile searches a file for matches of the given regex.
@@ -588,7 +636,7 @@ func searchFile(path string, re *regexp.Regexp, multiline, wantContext bool) (ma
 					matched = matched[:idx]
 				}
 				if len(matched) > maxLineLength {
-					matched = matched[:maxLineLength] + " [line truncated]"
+					matched = truncateBytes(matched, maxLineLength) + " [line truncated]"
 				}
 				matches = append(matches, grepMatch{
 					lineNum: lineNum,
@@ -600,7 +648,7 @@ func searchFile(path string, re *regexp.Regexp, multiline, wantContext bool) (ma
 				if re.MatchString(line) {
 					shown := line
 					if len(shown) > maxLineLength {
-						shown = shown[:maxLineLength] + " [line truncated]"
+						shown = truncateBytes(shown, maxLineLength) + " [line truncated]"
 					}
 					matches = append(matches, grepMatch{
 						lineNum: i + 1,
@@ -630,7 +678,7 @@ func searchFile(path string, re *regexp.Regexp, multiline, wantContext bool) (ma
 		if re.MatchString(line) {
 			shown := line
 			if len(shown) > maxLineLength {
-				shown = shown[:maxLineLength] + " [line truncated]"
+				shown = truncateBytes(shown, maxLineLength) + " [line truncated]"
 			}
 			matches = append(matches, grepMatch{
 				lineNum: lineNum,
@@ -784,6 +832,12 @@ func handleRead(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		return errorResult(fmt.Sprintf("path is a directory: %s", filePath)), nil
 	}
 
+	// Short-circuit binary files: reading them as text produces garbage and
+	// floods the model's context. Point at stat for metadata instead.
+	if binary, berr := isBinaryFile(filePath); berr == nil && binary {
+		return errorResult(fmt.Sprintf("file appears to be binary: %s — reading it as text would produce garbage. Use `stat` for its size/type, or a tool suited to binary data.", filePath)), nil
+	}
+
 	result, err := readFileSection(filePath, offset, limit, showLineNumbers)
 	if err != nil {
 		return errorResult(err.Error()), nil
@@ -826,7 +880,7 @@ func readFileSection(filePath string, offset, limit int, showLineNumbers bool) (
 
 		// Truncate long lines
 		if len(line) > maxLineLength {
-			line = line[:maxLineLength] + "..."
+			line = truncateBytes(line, maxLineLength) + "..."
 		}
 
 		// Format output (optionally with line numbers)
@@ -852,7 +906,7 @@ func readFileSection(filePath string, offset, limit int, showLineNumbers bool) (
 	}
 
 	if err := scanner.Err(); err != nil {
-		return "", fmt.Errorf("error reading file: %v", err)
+		return "", errors.New(scannerLineErr(err))
 	}
 
 	if linesRead == 0 {
@@ -1676,47 +1730,121 @@ func copyDir(src, dst string) error {
 // other uncommitted changes the way `undo` (git checkout HEAD -- <file>) does.
 //
 // Only one snapshot per file is kept at a time; the snapshot is cleared once
-// restored. New files (no prior content) get an empty-content sentinel so a
-// restore deletes the file again.
+// restored (and also when `undo` git-reverts the file, so a later restore can't
+// resurrect stale pre-edit content over the git-restored version). A file that
+// did not exist before the edit is recorded with existed=false so a restore
+// deletes the freshly-created file. A file that existed but couldn't be read
+// (permissions, or larger than journalMaxEntryBytes) is recorded with
+// unreadable=true — crucially NOT as "did not exist" — so a restore falls back
+// to git-based undo instead of DELETING a real file.
 //
 // The journal is process-local (in-memory) and lives for the lifetime of the
 // ollama-acp-tools process. It is best-effort: if the process restarts the
 // journal is lost and the agent falls back to git-based undo.
+//
+// Size is bounded to keep the journal from holding full prior contents for
+// every file touched, forever: at most journalMaxEntries files are tracked
+// (LRU eviction of the least-recently-snapshotted), and any single file larger
+// than journalMaxEntryBytes is recorded as unreadable rather than copied into
+// memory.
+
+const (
+	journalMaxEntries    = 128
+	journalMaxEntryBytes = 5 << 20 // 5 MiB
+)
+
+// journalEntry captures the pre-edit state of a file.
+type journalEntry struct {
+	content    string // prior file content (valid only when existed && !unreadable)
+	existed    bool   // whether the file existed before the edit
+	unreadable bool   // prior content couldn't be captured; restore must use git
+}
 
 var editJournal = struct {
 	sync.Mutex
-	m map[string]string // absPath -> prior content ("" means file did not exist)
-}{m: make(map[string]string)}
+	m     map[string]*journalEntry
+	order []string // absPaths, least-recently-snapshotted first (LRU)
+}{m: make(map[string]*journalEntry)}
 
-// snapshotBeforeEdit records the current content of filePath (or "" if it
-// doesn't exist yet) in the journal, but only when there isn't already a
-// snapshot for that path. This means the journal always reflects the state
-// before the FIRST edit in a chain, so repeated edits to the same file are all
-// revertable to the pre-edit baseline in one restore.
+// journalSetLocked inserts an entry and evicts the oldest entries beyond the
+// cap. Caller must hold editJournal.Mutex.
+func journalSetLocked(path string, e *journalEntry) {
+	if _, exists := editJournal.m[path]; !exists {
+		editJournal.order = append(editJournal.order, path)
+	}
+	editJournal.m[path] = e
+	for len(editJournal.order) > journalMaxEntries {
+		oldest := editJournal.order[0]
+		editJournal.order = editJournal.order[1:]
+		delete(editJournal.m, oldest)
+	}
+}
+
+// journalDeleteLocked removes an entry from the map and the LRU order slice.
+// Caller must hold editJournal.Mutex.
+func journalDeleteLocked(path string) {
+	if _, ok := editJournal.m[path]; !ok {
+		return
+	}
+	delete(editJournal.m, path)
+	for i, p := range editJournal.order {
+		if p == path {
+			editJournal.order = append(editJournal.order[:i], editJournal.order[i+1:]...)
+			break
+		}
+	}
+}
+
+// snapshotBeforeEdit records the current state of filePath in the journal, but
+// only when there isn't already a snapshot for that path. This means the
+// journal always reflects the state before the FIRST edit in a chain, so
+// repeated edits to the same file are all revertable to the pre-edit baseline
+// in one restore.
 func snapshotBeforeEdit(filePath string) {
 	editJournal.Lock()
 	defer editJournal.Unlock()
 	if _, has := editJournal.m[filePath]; has {
 		return // keep the earliest snapshot
 	}
-	if data, err := os.ReadFile(filePath); err == nil {
-		editJournal.m[filePath] = string(data)
-	} else {
-		// File doesn't exist or is unreadable — record empty sentinel so a
-		// restore can delete a freshly-created file.
-		editJournal.m[filePath] = ""
+
+	data, err := os.ReadFile(filePath)
+	switch {
+	case err == nil:
+		if len(data) > journalMaxEntryBytes {
+			// Too large to hold in memory — record existence but no content so
+			// a restore falls back to git rather than truncating.
+			journalSetLocked(filePath, &journalEntry{existed: true, unreadable: true})
+			return
+		}
+		journalSetLocked(filePath, &journalEntry{content: string(data), existed: true})
+	case os.IsNotExist(err):
+		// Genuinely new file — a restore should delete it again.
+		journalSetLocked(filePath, &journalEntry{existed: false})
+	default:
+		// Existing-but-unreadable (e.g. permission denied). Must NOT be recorded
+		// as "did not exist" or a later restore would DELETE a real file.
+		journalSetLocked(filePath, &journalEntry{existed: true, unreadable: true})
 	}
 }
 
 // popSnapshot removes and returns the journal snapshot for filePath, if any.
-func popSnapshot(filePath string) (string, bool) {
+func popSnapshot(filePath string) (*journalEntry, bool) {
 	editJournal.Lock()
 	defer editJournal.Unlock()
-	content, ok := editJournal.m[filePath]
+	e, ok := editJournal.m[filePath]
 	if ok {
-		delete(editJournal.m, filePath)
+		journalDeleteLocked(filePath)
 	}
-	return content, ok
+	return e, ok
+}
+
+// clearSnapshot drops any journal snapshot for filePath. Used after a git-based
+// undo so a subsequent restore_last_edit can't resurrect stale pre-edit content
+// over the version git just restored.
+func clearSnapshot(filePath string) {
+	editJournal.Lock()
+	defer editJournal.Unlock()
+	journalDeleteLocked(filePath)
 }
 
 func restoreLastEditTool() mcp.Tool {
@@ -1749,20 +1877,25 @@ func handleRestoreLastEdit(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 
 	absPath := resolvePath(filePath)
 
-	content, has := popSnapshot(absPath)
+	entry, has := popSnapshot(absPath)
 	if !has {
 		// No journal entry — fall back to git-based undo so the tool remains
 		// useful across process restarts / edits made before this session.
 		return handleUndo(ctx, req)
 	}
 
-	// If the snapshot is empty (""), the file did not exist before the edit —
-	// delete the freshly-created file.
-	if content == "" {
+	// The file did not exist before the edit — delete the freshly-created file.
+	if !entry.existed {
 		if err := os.Remove(absPath); err != nil && !os.IsNotExist(err) {
 			return errorResult(fmt.Sprintf("failed to remove freshly-created file: %v", err)), nil
 		}
 		return textResult(fmt.Sprintf("Restored %s (removed — file was created this session)", absPath)), nil
+	}
+
+	// The prior content couldn't be captured (unreadable or too large). Deleting
+	// or writing "" here would be data loss, so fall back to git-based undo.
+	if entry.unreadable {
+		return handleUndo(ctx, req)
 	}
 
 	// Preserve current file mode if the file exists; otherwise default to 0644.
@@ -1770,10 +1903,10 @@ func handleRestoreLastEdit(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 	if info, err := os.Stat(absPath); err == nil {
 		mode = info.Mode()
 	}
-	if err := os.WriteFile(absPath, []byte(content), mode); err != nil {
+	if err := os.WriteFile(absPath, []byte(entry.content), mode); err != nil {
 		// Re-insert the snapshot so a retry can work.
 		editJournal.Lock()
-		editJournal.m[absPath] = content
+		journalSetLocked(absPath, entry)
 		editJournal.Unlock()
 		return errorResult(fmt.Sprintf("failed to write restored content: %v", err)), nil
 	}
@@ -2242,11 +2375,15 @@ func handleStat(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		return errorResult(fmt.Sprintf("failed to resolve path: %v", err)), nil
 	}
 
-	// Get file info
-	info, err := os.Stat(absPath)
+	// Get file info. Use Lstat (not Stat) so a symlink reports as a symlink
+	// instead of being transparently resolved to its target — otherwise the
+	// symlink branch below is dead and `stat` lies about the path's real type.
+	info, err := os.Lstat(absPath)
 	if err != nil {
 		return errorResult(fmt.Sprintf("path does not exist: %s", filePath)), nil
 	}
+
+	isSymlink := info.Mode()&os.ModeSymlink != 0
 
 	// Build result
 	var result strings.Builder
@@ -2255,8 +2392,19 @@ func handleStat(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 	result.WriteString(fmt.Sprintf("Size: %s (%d bytes)\n", humanReadableSize(info.Size()), info.Size()))
 	result.WriteString(fmt.Sprintf("Modified: %s\n", info.ModTime().Format(time.RFC3339)))
 
-	// If it's a file, count lines
-	if !info.IsDir() {
+	// For a symlink, print the target and whether it resolves.
+	if isSymlink {
+		if target, lerr := os.Readlink(absPath); lerr == nil {
+			result.WriteString(fmt.Sprintf("Target: %s", target))
+			if _, serr := os.Stat(absPath); serr != nil {
+				result.WriteString(" (broken)")
+			}
+			result.WriteString("\n")
+		}
+	}
+
+	// If it's a regular file (not a symlink or dir), count lines.
+	if !info.IsDir() && !isSymlink {
 		lineCount, err := countLines(absPath)
 		if err == nil {
 			result.WriteString(fmt.Sprintf("Lines: %d\n", lineCount))
@@ -2478,6 +2626,10 @@ func handleUndo(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 	if err != nil {
 		return errorResult(fmt.Sprintf("git checkout failed: %v\n%s", err, output)), nil
 	}
+
+	// Drop any journal snapshot for this path: the file now matches HEAD, so a
+	// later restore_last_edit must not resurrect stale pre-edit content on top.
+	clearSnapshot(filePath)
 
 	return textResult(fmt.Sprintf("Reverted %s to last committed version", filePath)), nil
 }
@@ -2849,10 +3001,6 @@ func webFetchTool() mcp.Tool {
 					"type":        "string",
 					"description": "URL of the page to fetch",
 				},
-				"question": map[string]any{
-					"type":        "string",
-					"description": "Optional guidance to the model for its focus on extraction, otherwise requests a concise summary of key points",
-				},
 				"offset": map[string]any{
 					"type":        "integer",
 					"description": "Line offset to start from (1-based, default: 1)",
@@ -2878,8 +3026,8 @@ func handleWebFetch(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTool
 	if url == "" {
 		return paramError("url", args,
 			[]string{"url"},
-			[]string{"question"},
-			`{"url": "https://example.com", "question": "What is the main topic?"}`), nil
+			[]string{"offset", "limit"},
+			`{"url": "https://example.com"}`), nil
 	}
 
 	// Extract optional offset/limit parameters

@@ -144,10 +144,40 @@ func validateJS(filePath string) (string, error) {
 	return "", nil
 }
 
+// hasTsconfigUpward reports whether a tsconfig.json exists in filePath's
+// directory or any ancestor.
+func hasTsconfigUpward(filePath string) bool {
+	dir := filepath.Dir(filePath)
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "tsconfig.json")); err == nil {
+			return true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
+}
+
 // validateTS checks TypeScript syntax.
 // Tries tsc --noEmit first, falls back to basic node --check (won't catch TS-specific errors).
 func validateTS(filePath string) (string, error) {
-	// Try tsc first for proper TypeScript checking
+	// When the file is part of a TypeScript project (a tsconfig.json exists
+	// upward), single-file `tsc --noEmit <file>` ignores that tsconfig and
+	// false-positives on path aliases, ambient types, and project references.
+	// Running a whole-project `tsc --project` instead would be slow and would
+	// surface errors from unrelated files (the same mis-attribution problem go
+	// vet has). The cheap, honest choice is to fall back to node's basic syntax
+	// check, which is alias-agnostic and fast.
+	if hasTsconfigUpward(filePath) {
+		return validateJS(filePath)
+	}
+
+	// Standalone .ts file with no project config: single-file tsc is accurate.
 	if _, err := exec.LookPath("tsc"); err == nil {
 		cmd := exec.Command("tsc", "--noEmit", "--allowJs", "--checkJs", filePath)
 		var stderr bytes.Buffer
@@ -216,10 +246,46 @@ func validateYAML(filePath string) (string, error) {
 	return "", nil
 }
 
+// fileLineRe matches a leading "file.ext:line[:col]:" error location, capturing
+// the file path and line number. Matches both "./rel.go:10:2:" and
+// "/abs/path.go:10:" forms, one per line.
+var fileLineRe = regexp.MustCompile(`(?m)^(?:vet: )?(\S+?\.\w+):(\d+):`)
+
+// lineNumberForFile scans file-attributed error lines and returns the line
+// number of the first error belonging to filePath. sawFileRef reports whether
+// the output attributed ANY error to a specific file — used to decide whether a
+// missing match means "error is in another file" (suppress context) versus
+// "output isn't file-attributed" (fall back to the generic extractor).
+func lineNumberForFile(errMsg, filePath string) (line int, sawFileRef bool) {
+	base := filepath.Base(filePath)
+	for _, m := range fileLineRe.FindAllStringSubmatch(errMsg, -1) {
+		sawFileRef = true
+		if filepath.Base(m[1]) == base {
+			if n, err := strconv.Atoi(m[2]); err == nil && n > 0 {
+				return n, true
+			}
+		}
+	}
+	return 0, sawFileRef
+}
+
+// contextLineNumber picks the line number to contextualize. When the validator
+// output attributes errors to specific files (go vet runs package-wide, so it
+// can report errors from files OTHER than the one just edited), only a line
+// belonging to filePath is trusted — otherwise the surrounding lines would be
+// read from the wrong file and actively mislead. When the output has no file
+// attribution (e.g. YAML "line 3"), the generic extractor is used.
+func contextLineNumber(filePath, errMsg string) int {
+	if n, sawFileRef := lineNumberForFile(errMsg, filePath); sawFileRef {
+		return n // 0 when a file ref exists but none is the edited file
+	}
+	return extractLineNumber(errMsg)
+}
+
 // getErrorContext extracts lines around the error location for context.
 // Returns empty string if line number cannot be determined.
 func getErrorContext(filePath string, errMsg string) string {
-	lineNum := extractLineNumber(errMsg)
+	lineNum := contextLineNumber(filePath, errMsg)
 	if lineNum == 0 {
 		return ""
 	}

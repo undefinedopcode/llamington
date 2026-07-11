@@ -2,13 +2,18 @@
 package web
 
 import (
+	"context"
 	"fmt"
 	"io"
+	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/JohannesKaufmann/html-to-markdown/v2/converter"
@@ -83,12 +88,116 @@ func (c *URLCache) Clear() {
 	c.items = make(map[string]CacheEntry)
 }
 
-// globalCache is the default 15-minute cache
-var globalCache = NewURLCache(DefaultCacheTTL)
+// globalCachePtr holds the process-wide cache behind an atomic pointer so that
+// SetCacheTTL can swap it out without racing concurrent Get/Set callers.
+var globalCachePtr atomic.Pointer[URLCache]
 
-// SetCacheTTL sets the TTL for the global cache
+func init() {
+	globalCachePtr.Store(NewURLCache(DefaultCacheTTL))
+}
+
+// globalCache returns the current process-wide cache.
+func globalCache() *URLCache {
+	return globalCachePtr.Load()
+}
+
+// SetCacheTTL replaces the global cache with a fresh one using the given TTL.
+// The swap is atomic, so it is safe to call while other goroutines are reading
+// from or writing to the cache.
 func SetCacheTTL(ttl time.Duration) {
-	globalCache = NewURLCache(ttl)
+	globalCachePtr.Store(NewURLCache(ttl))
+}
+
+// Fetch limits.
+const (
+	// FetchTimeout bounds a single web_fetch, including redirects and body read.
+	FetchTimeout = 30 * time.Second
+	// MaxFetchBytes caps how much of a response body is read into memory (3 MiB).
+	MaxFetchBytes = 3 << 20
+)
+
+// fetchUserAgent is sent with fetch requests so origins that reject empty
+// user agents still serve content.
+const fetchUserAgent = "Mozilla/5.0 (compatible; ollama-acp/0.1; +https://github.com/undefinedopcode/ollama-acp)"
+
+// dialControl is the SSRF guard invoked by the fetch transport for every
+// connection attempt, including each redirect hop. It receives the concrete
+// resolved address (post-DNS) the dialer is about to connect to, so a public
+// URL that 3xx-redirects to an internal address is still blocked. Tests may
+// override it to permit loopback (httptest) or to narrow what is blocked.
+var dialControl = defaultDialControl
+
+// defaultDialControl rejects dials to loopback, private, link-local, and
+// unspecified addresses.
+func defaultDialControl(network, address string) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		host = address
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		// The Dialer's Control hook always receives a resolved IP literal; if
+		// somehow not, fail open rather than block legitimate traffic.
+		return nil
+	}
+	if reason := blockedIPReason(ip); reason != "" {
+		return fmt.Errorf("SSRF guard: refusing to connect to %s (%s)", ip, reason)
+	}
+	return nil
+}
+
+// blockedIPReason returns a non-empty reason if the IP is not a public,
+// routable destination and should not be dialed by web_fetch.
+func blockedIPReason(ip net.IP) string {
+	switch {
+	case ip.IsLoopback():
+		return "loopback address"
+	case ip.IsUnspecified():
+		return "unspecified address"
+	case ip.IsLinkLocalUnicast(), ip.IsLinkLocalMulticast():
+		return "link-local address"
+	case ip.IsPrivate():
+		return "private address"
+	}
+	return ""
+}
+
+// fetchClient is the shared HTTP client used for web_fetch. It enforces the
+// overall timeout and routes every dial through the SSRF guard.
+var fetchClient = &http.Client{
+	Timeout: FetchTimeout,
+	Transport: &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 30 * time.Second,
+			Control: func(network, address string, _ syscall.RawConn) error {
+				return dialControl(network, address)
+			},
+		}).DialContext,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: FetchTimeout,
+		ForceAttemptHTTP2:     true,
+	},
+}
+
+// allowedFetchContentType reports whether a response Content-Type header names
+// a text-like format web_fetch knows how to convert. It accepts text/*,
+// application/json, application/xml, and any subtype with a +json or +xml
+// suffix (e.g. application/xhtml+xml, application/atom+xml).
+func allowedFetchContentType(contentType string) bool {
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		mediaType = strings.ToLower(strings.TrimSpace(strings.SplitN(contentType, ";", 2)[0]))
+	}
+	if strings.HasPrefix(mediaType, "text/") {
+		return true
+	}
+	switch mediaType {
+	case "application/json", "application/xml":
+		return true
+	}
+	return strings.HasSuffix(mediaType, "+json") || strings.HasSuffix(mediaType, "+xml")
 }
 
 // FetchOptions contains options for fetching a URL
@@ -128,7 +237,21 @@ type FetchResult struct {
 //
 // It uses a 15-minute cache by default. Use options to control caching
 // and to specify offset/limit for pagination.
+//
+// FetchURL uses a background context; prefer FetchURLContext to plumb the
+// caller's context (for cancellation/deadlines) through the request.
 func FetchURL(rawURL string, opts ...FetchOptions) (*FetchResult, error) {
+	return FetchURLContext(context.Background(), rawURL, opts...)
+}
+
+// FetchURLContext fetches a URL and converts its HTML content to Markdown,
+// using the supplied context for cancellation and deadlines.
+//
+// It enforces a request timeout, an SSRF guard on the resolved (post-redirect)
+// address, a response-body size cap (MaxFetchBytes), and a content-type
+// allowlist. Unsupported content types return an error rather than being fed
+// to the HTML-to-Markdown converter.
+func FetchURLContext(ctx context.Context, rawURL string, opts ...FetchOptions) (*FetchResult, error) {
 	options := DefaultFetchOptions()
 	if len(opts) > 0 {
 		options = opts[0]
@@ -136,15 +259,22 @@ func FetchURL(rawURL string, opts ...FetchOptions) (*FetchResult, error) {
 
 	// Check cache first
 	if options.UseCache {
-		if cached, ok := globalCache.Get(rawURL); ok {
+		if cached, ok := globalCache().Get(rawURL); ok {
 			result := applyOffsetLimit(cached, options.Offset, options.Limit)
 			result.Cached = true
 			return result, nil
 		}
 	}
 
-	// Fetch the URL
-	resp, err := http.Get(rawURL)
+	// Build the request with the caller's context.
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+	req.Header.Set("User-Agent", fetchUserAgent)
+
+	// Fetch the URL through the guarded, timeout-bounded client.
+	resp, err := fetchClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch URL: %w", err)
 	}
@@ -154,8 +284,14 @@ func FetchURL(rawURL string, opts ...FetchOptions) (*FetchResult, error) {
 		return nil, fmt.Errorf("HTTP error: %s", resp.Status)
 	}
 
-	// Read the body
-	html, err := io.ReadAll(resp.Body)
+	// Reject content types we cannot meaningfully convert (images, archives,
+	// binaries). A missing header is allowed and treated as text.
+	if ct := resp.Header.Get("Content-Type"); ct != "" && !allowedFetchContentType(ct) {
+		return nil, fmt.Errorf("unsupported content type: %q (web_fetch supports HTML, plain text, JSON, and XML)", ct)
+	}
+
+	// Read the body, capped to MaxFetchBytes.
+	html, err := io.ReadAll(io.LimitReader(resp.Body, MaxFetchBytes))
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response body: %w", err)
 	}
@@ -168,7 +304,7 @@ func FetchURL(rawURL string, opts ...FetchOptions) (*FetchResult, error) {
 
 	// Cache the result
 	if options.UseCache {
-		globalCache.Set(rawURL, markdown)
+		globalCache().Set(rawURL, markdown)
 	}
 
 	// Apply offset/limit
@@ -243,6 +379,34 @@ type SearchResults struct {
 	SearchQuery string
 }
 
+// decodeDDGResultURL extracts the real target URL from a DuckDuckGo HTML
+// redirect href of the form //duckduckgo.com/l/?uddg=<encoded>&rut=<hash>.
+//
+// It strips the trailing &rut=... tracking parameter from the ENCODED value
+// before percent-decoding. Decoding first would turn an encoded %26 inside the
+// target's own query string into a literal & and then split the URL there,
+// silently dropping everything after the first query parameter.
+func decodeDDGResultURL(href string) string {
+	if strings.Contains(href, "uddg=") {
+		parts := strings.SplitN(href, "uddg=", 2)
+		encoded := parts[1]
+		// Cut DuckDuckGo's own trailing parameters (e.g. &rut=...) off the
+		// still-encoded value; the target URL's own separators are percent
+		// encoded, so the first literal '&' can only be DDG's boundary.
+		if idx := strings.IndexByte(encoded, '&'); idx >= 0 {
+			encoded = encoded[:idx]
+		}
+		if decoded, err := url.QueryUnescape(encoded); err == nil {
+			return decoded
+		}
+		return encoded
+	}
+	if strings.HasPrefix(href, "http") {
+		return href
+	}
+	return ""
+}
+
 // Search performs a web search using DuckDuckGo and returns results in markdown format.
 //
 // The query parameter is the search query string.
@@ -253,9 +417,16 @@ func Search(query string, offset int, limit int) (*SearchResults, error) {
 		limit = SearchDefaultLimit
 	}
 
-	// Build the DuckDuckGo search URL
-	// Using the HTML version for easier parsing
-	searchURL := fmt.Sprintf("https://html.duckduckgo.com/html/?q=%s", url.QueryEscape(query))
+	// Build the DuckDuckGo search URL. Using the HTML version for easier
+	// parsing. DuckDuckGo's HTML endpoint paginates via the `s=` parameter
+	// (the number of results to skip), so pass the offset through for real
+	// pagination instead of re-returning the same first page renumbered.
+	params := url.Values{}
+	params.Set("q", query)
+	if offset > 0 {
+		params.Set("s", strconv.Itoa(offset))
+	}
+	searchURL := "https://html.duckduckgo.com/html/?" + params.Encode()
 
 	// Create request with user agent
 	req, err := http.NewRequest("GET", searchURL, nil)
@@ -299,24 +470,7 @@ func Search(query string, offset int, limit int) (*SearchResults, error) {
 
 		// Extract URL from the href attribute
 		if href, ok := titleSel.Attr("href"); ok {
-			// URLs are in format: //duckduckgo.com/l/?uddg=ACTUAL_URL
-			if strings.Contains(href, "uddg=") {
-				// Extract the actual URL
-				parts := strings.Split(href, "uddg=")
-				if len(parts) > 1 {
-					resultURL = parts[1]
-					// URL might be URL-encoded
-					if decoded, err := url.QueryUnescape(resultURL); err == nil {
-						resultURL = decoded
-					}
-					// Remove any trailing &rut= part
-					if idx := strings.Index(resultURL, "&"); idx > 0 {
-						resultURL = resultURL[:idx]
-					}
-				}
-			} else if strings.HasPrefix(href, "http") {
-				resultURL = href
-			}
+			resultURL = decodeDDGResultURL(href)
 		}
 
 		// Find snippet
@@ -346,10 +500,7 @@ func Search(query string, offset int, limit int) (*SearchResults, error) {
 
 			var resultURL string
 			if href, ok := s.Find("a").First().Attr("href"); ok {
-				if strings.Contains(href, "uddg=") {
-					resultURL = strings.Split(href, "uddg=")[1]
-					resultURL, _ = url.QueryUnescape(resultURL)
-				}
+				resultURL = decodeDDGResultURL(href)
 			}
 
 			if title != "" {
@@ -467,7 +618,7 @@ func cleanMarkdown(markdown string) string {
 
 // ClearCache clears the global URL cache
 func ClearCache() {
-	globalCache.Clear()
+	globalCache().Clear()
 }
 
 // ParseOffset parses an offset value from various input types

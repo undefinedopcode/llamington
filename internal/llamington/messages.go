@@ -69,10 +69,15 @@ type PromptSendingMsg struct{}
 // every token.
 type StreamTickMsg struct{}
 
-// ModelSwitchedMsg is sent when model switch completes successfully.
+// ModelSwitchedMsg is sent when model switch completes successfully. The new
+// Client is delivered here (rather than mutated onto the Model from the
+// switchModel goroutine) so the Model's client/config fields are only ever
+// touched from the bubbletea Update goroutine — see ARCH-3's data-race note.
 type ModelSwitchedMsg struct {
-	SessionID string
-	ModelName string
+	Client     *Client
+	SessionID  string
+	ModelName  string
+	ModelIndex int
 }
 
 // ModelSwitchErrorMsg is sent when model switch fails.

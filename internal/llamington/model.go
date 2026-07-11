@@ -929,6 +929,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.viewport.GotoBottom()
 
 	case ModelSwitchedMsg:
+		// Adopt the new client here, on the Update goroutine, so m.client/m.config
+		// are never mutated from the switchModel goroutine (ARCH-3 data race).
+		if msg.Client != nil {
+			m.client = msg.Client
+		}
+		m.config.SetActiveModel(msg.ModelIndex)
 		m.sessionID = msg.SessionID
 		m.connected = true
 		m.commands = m.client.Commands() // Refresh commands for new connection
@@ -2441,73 +2447,91 @@ func (m *Model) saveSystemPrompt(prompt string) tea.Cmd {
 // PromptSavedMsg indicates the prompt was saved successfully.
 type PromptSavedMsg struct{}
 
-// switchModel creates a command to switch to a different model.
-// This closes the current client and creates a new one with the selected model.
+// switchModel creates a command to switch to a different model. It builds a
+// fresh client for the current mode (in-process rebuild of the engine, or a
+// respawned external process) with a fresh session — matching the current UX of
+// a fresh conversation. In in-process mode there is no process to kill/respawn;
+// the engine is simply rebuilt in-memory.
+//
+// The command mutates no Model state: it snapshots everything it needs by value,
+// closes the old client only after the new one is ready, and delivers the new
+// client to the Update goroutine via ModelSwitchedMsg. This avoids the data
+// race where the old code assigned m.client/m.config from inside this goroutine
+// (ARCH-3).
 func (m *Model) switchModel(modelIndex int) tea.Cmd {
+	// Snapshot the values the goroutine needs so it never reads Model fields.
+	oldClient := m.client
+	newModel := m.config.Models[modelIndex]
+	handlers := m.handlers
+	teaChan := m.teaChan
+	acpPath := m.acpPath
+	cwd := m.cwd
+	mcpServers := m.config.MCPServers
+	hiddenTools := m.config.HiddenTools
+	maxTurns := m.config.MaxTurns
+	allowedPrefixes := m.config.AllowedBashPrefixes
+	autoMode := m.config.AutoMode.ToSessionConfig()
+
+	// Forward RAG config from llamington settings to the server.
+	var switchRagCfg *acp.SessionRAGConfig
+	if m.config.RAG != nil {
+		switchRagCfg = &acp.SessionRAGConfig{
+			Enabled:        m.config.RAG.Enabled,
+			EmbeddingModel: m.config.RAG.EmbeddingModel,
+			MaxFragments:   m.config.RAG.MaxFragments,
+			MinSimilarity:  m.config.RAG.MinSimilarity,
+			ChunkSize:      m.config.RAG.ChunkSize,
+		}
+	}
+
 	return func() tea.Msg {
-		// Close the old client
-		if m.client != nil {
-			m.client.Close()
+		// Build the new client for the active mode. acpPath == "" means
+		// in-process: rebuild the engine directly, no process spawn.
+		var newClient *Client
+		var err error
+		if acpPath == "" {
+			serverCfg := BuildServerConfig(newModel)
+			newClient, err = NewInProcessClient(serverCfg, teaChan)
+		} else {
+			opts := ClientOptions{
+				Model:       newModel.Model,
+				ProviderURL: newModel.ProviderURL,
+				APIKey:      newModel.ResolveAPIKey(),
+				ContextSize: newModel.ContextSize,
+			}
+			newClient, err = NewClient(acpPath, opts, teaChan)
 		}
-
-		// Get the new model config
-		newModel := m.config.Models[modelIndex]
-
-		// Create new client with the selected model
-		opts := ClientOptions{
-			Model:       newModel.Model,
-			ProviderURL: newModel.ProviderURL,
-			APIKey:      newModel.ResolveAPIKey(),
-			ContextSize: newModel.ContextSize,
-		}
-
-		newClient, err := NewClient(m.acpPath, opts, m.teaChan)
 		if err != nil {
 			return ModelSwitchErrorMsg{Err: fmt.Errorf("failed to create client: %w", err)}
 		}
 
-		// Store references for handler registration
-		client := newClient
-		handlers := m.handlers
+		// Re-register handlers and start the read loop on the new client.
+		handlers.RegisterHandlers(newClient)
+		go newClient.Run(context.Background())
 
-		// Re-register handlers on the new client
-		handlers.RegisterHandlers(client)
-
-		// Start the read loop in a goroutine
-		go client.Run(context.Background())
-
-		// Initialize connection
 		ctx := context.Background()
-		if err := client.Initialize(ctx); err != nil {
-			client.Close()
+		if err := newClient.Initialize(ctx); err != nil {
+			newClient.Close()
 			return ModelSwitchErrorMsg{Err: fmt.Errorf("failed to initialize: %w", err)}
 		}
 
-		// Forward RAG config from llamington settings to the server
-		var switchRagCfg *acp.SessionRAGConfig
-		if m.config.RAG != nil {
-			switchRagCfg = &acp.SessionRAGConfig{
-				Enabled:        m.config.RAG.Enabled,
-				EmbeddingModel: m.config.RAG.EmbeddingModel,
-				MaxFragments:   m.config.RAG.MaxFragments,
-				MinSimilarity:  m.config.RAG.MinSimilarity,
-				ChunkSize:      m.config.RAG.ChunkSize,
-			}
-		}
-		// Create new session
-		sessionID, err := client.NewSession(ctx, m.cwd, m.config.MCPServers, m.config.HiddenTools, m.config.MaxTurns, switchRagCfg, m.config.AllowedBashPrefixes, m.config.AutoMode.ToSessionConfig())
+		sessionID, err := newClient.NewSession(ctx, cwd, mcpServers, hiddenTools, maxTurns, switchRagCfg, allowedPrefixes, autoMode)
 		if err != nil {
-			client.Close()
+			newClient.Close()
 			return ModelSwitchErrorMsg{Err: fmt.Errorf("failed to create session: %w", err)}
 		}
 
-		// Update model's client reference (will be picked up by the message handler)
-		m.client = client
-		m.config.SetActiveModel(modelIndex)
+		// The new client is ready — tear down the old one. Its Close sets the
+		// closing flag so the read loop's disconnect does not quit the TUI.
+		if oldClient != nil {
+			oldClient.Close()
+		}
 
 		return ModelSwitchedMsg{
-			SessionID: sessionID,
-			ModelName: newModel.Name,
+			Client:     newClient,
+			SessionID:  sessionID,
+			ModelName:  newModel.Name,
+			ModelIndex: modelIndex,
 		}
 	}
 }

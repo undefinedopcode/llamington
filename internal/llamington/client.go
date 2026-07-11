@@ -19,15 +19,26 @@ import (
 	"github.com/undefinedopcode/ollama-acp/pkg/jsonrpc"
 )
 
-// Client manages communication with ollama-acp subprocess.
+// Client manages communication with an ollama-acp engine over line-delimited
+// JSON-RPC. The transport is abstracted behind a reader/writer pair plus a
+// close callback, so the same client logic drives either a spawned ollama-acp
+// subprocess (its stdout/stdin pipes) or an in-process engine (io.Pipe pairs).
+// Nothing above this type needs to know which mode is in use.
 type Client struct {
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	stdout io.ReadCloser
 	reader *bufio.Reader
+	writer io.Writer
+
+	// closeFn releases the underlying transport (subprocess or in-process
+	// engine). It is set by the constructor for each mode.
+	closeFn func() error
 
 	writeMu sync.Mutex
 	nextID  atomic.Int64
+
+	// closing is set by Close so the Run loop can distinguish an intentional
+	// teardown (model switch / shutdown) from an unexpected disconnect and
+	// suppress the DisconnectedMsg that would otherwise quit the TUI.
+	closing atomic.Bool
 
 	// Pending requests waiting for responses
 	pending   map[string]chan *jsonrpc.Response
@@ -59,7 +70,27 @@ type ClientOptions struct {
 	ContextSize int
 }
 
-// NewClient creates a new ACP client by spawning ollama-acp.
+// newClient builds a Client over an arbitrary transport: a reader the client
+// reads JSON-RPC messages from, a writer it writes to, and a closeFn that tears
+// the transport down. This is the single seam that keeps the JSON-RPC logic
+// (Call/Notify/Run and all the session methods) independent of how the
+// transport was created.
+func newClient(r io.Reader, w io.Writer, closeFn func() error, teaChan chan tea.Msg) *Client {
+	return &Client{
+		reader:   bufio.NewReader(r),
+		writer:   w,
+		closeFn:  closeFn,
+		pending:  make(map[string]chan *jsonrpc.Response),
+		handlers: make(map[string]MethodHandler),
+		teaChan:  teaChan,
+	}
+}
+
+// NewClient creates a new ACP client by spawning an external ollama-acp binary
+// and speaking JSON-RPC over its stdio pipes. This is the compatibility path
+// for a separately-built/updated server; the default mode is in-process (see
+// NewInProcessClient), which needs no external binary and never places the API
+// key on a child's argv or environment.
 func NewClient(acpPath string, opts ClientOptions, teaChan chan tea.Msg) (*Client, error) {
 	args := []string{}
 	if opts.Model != "" {
@@ -110,15 +141,11 @@ func NewClient(acpPath string, opts ClientOptions, teaChan chan tea.Msg) (*Clien
 		}
 	}
 
-	c := &Client{
-		cmd:      cmd,
-		stdin:    stdin,
-		stdout:   stdout,
-		reader:   bufio.NewReader(stdout),
-		pending:  make(map[string]chan *jsonrpc.Response),
-		handlers: make(map[string]MethodHandler),
-		teaChan:  teaChan,
+	closeFn := func() error {
+		stdin.Close()
+		return cmd.Wait()
 	}
+	c := newClient(stdout, stdin, closeFn, teaChan)
 
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start ollama-acp: %w", err)
@@ -145,7 +172,11 @@ func (c *Client) Run(ctx context.Context) error {
 
 		msg, err := c.read()
 		if err != nil {
-			c.teaChan <- DisconnectedMsg{Err: err}
+			// Suppress the disconnect signal when we closed the transport
+			// intentionally (model switch or shutdown); otherwise it would quit.
+			if !c.closing.Load() {
+				c.teaChan <- DisconnectedMsg{Err: err}
+			}
 			return err
 		}
 
@@ -231,10 +262,22 @@ func (c *Client) Notify(ctx context.Context, method string, params any) error {
 	return c.write(req)
 }
 
-// Close terminates the subprocess.
+// Close tears down the underlying transport (subprocess or in-process engine)
+// via the mode-specific close callback. Safe to call more than once.
 func (c *Client) Close() error {
-	c.stdin.Close()
-	return c.cmd.Wait()
+	c.closing.Store(true)
+	if c.closeFn == nil {
+		return nil
+	}
+	fn := c.closeFn
+	c.closeFn = nil
+	return fn()
+}
+
+// IsClosing reports whether Close has been called. Callers that run the read
+// loop can use this to avoid reporting an intentional teardown as a disconnect.
+func (c *Client) IsClosing() bool {
+	return c.closing.Load()
 }
 
 // Initialize sends the initialize request.
@@ -440,10 +483,10 @@ func (c *Client) write(msg any) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 
-	if _, err := c.stdin.Write(data); err != nil {
+	if _, err := c.writer.Write(data); err != nil {
 		return err
 	}
-	_, err = c.stdin.Write([]byte("\n"))
+	_, err = c.writer.Write([]byte("\n"))
 	return err
 }
 

@@ -18,7 +18,8 @@ import (
 func main() {
 	configPath := flag.String("config", llamington.DefaultConfigPath(), "config file path")
 	cwd := flag.String("cwd", "", "working directory")
-	acpPath := flag.String("acp", "", "path to ollama-acp binary")
+	acpPath := flag.String("acp", "", "path to an external ollama-acp binary (implies -external)")
+	external := flag.Bool("external", false, "run the ACP server as a separate ollama-acp process instead of in-process")
 	flag.Parse()
 
 	// Load .env file for API keys and other env vars
@@ -37,45 +38,45 @@ func main() {
 		workDir, _ = os.Getwd()
 	}
 
-	// Find ollama-acp binary
-	acpBinary := *acpPath
-	if acpBinary == "" {
-		// Try same directory as llamington
-		exe, err := os.Executable()
-		if err == nil {
-			dir := filepath.Dir(exe)
-			candidate := filepath.Join(dir, "ollama-acp")
-			if _, err := os.Stat(candidate); err == nil {
-				acpBinary = candidate
-			}
-		}
-	}
-	if acpBinary == "" {
-		// Try PATH
-		if p, err := exec.LookPath("ollama-acp"); err == nil {
-			acpBinary = p
-		}
-	}
-	if acpBinary == "" {
-		fmt.Fprintln(os.Stderr, "Could not find ollama-acp binary. Use -acp flag to specify path.")
-		os.Exit(1)
-	}
-
 	// Create message channel
 	teaChan := make(chan tea.Msg, 100)
 
-	// Create ACP client
+	// Mode selection: in-process by default; the external spawn path is used
+	// when -external is set or an explicit -acp binary path is given.
+	externalMode := *external || *acpPath != ""
+
 	activeModel := cfg.ActiveModel()
-	clientOpts := llamington.ClientOptions{
-		Model:       activeModel.Model,
-		ProviderURL: activeModel.ProviderURL,
-		APIKey:      activeModel.ResolveAPIKey(),
-		ContextSize: activeModel.ContextSize,
-	}
-	client, err := llamington.NewClient(acpBinary, clientOpts, teaChan)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to start ollama-acp: %v\n", err)
-		os.Exit(1)
+
+	var client *llamington.Client
+	var acpBinary string // non-empty only in external mode; also flags in-process to switchModel
+
+	if externalMode {
+		acpBinary = findACPBinary(*acpPath)
+		if acpBinary == "" {
+			fmt.Fprintln(os.Stderr, "Could not find ollama-acp binary. Use -acp flag to specify path.")
+			os.Exit(1)
+		}
+		clientOpts := llamington.ClientOptions{
+			Model:       activeModel.Model,
+			ProviderURL: activeModel.ProviderURL,
+			APIKey:      activeModel.ResolveAPIKey(),
+			ContextSize: activeModel.ContextSize,
+		}
+		client, err = llamington.NewClient(acpBinary, clientOpts, teaChan)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Failed to start ollama-acp: %v\n", err)
+			os.Exit(1)
+		}
+	} else {
+		// In-process: build the server config in-memory (the API key stays in
+		// this address space — never on a child argv or environment) and link
+		// the engine directly.
+		serverCfg := llamington.BuildServerConfig(activeModel)
+		client, err = llamington.NewInProcessClient(serverCfg, teaChan)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Failed to start in-process engine: %v\n", err)
+			os.Exit(1)
+		}
 	}
 	defer client.Close()
 
@@ -83,7 +84,8 @@ func main() {
 	handlers := llamington.NewHandlers()
 	handlers.RegisterHandlers(client)
 
-	// Create model
+	// Create model. acpBinary is "" in in-process mode, which switchModel uses
+	// to decide whether to rebuild the in-process engine or respawn a process.
 	model := llamington.NewModel(client, handlers, cfg, teaChan, workDir, acpBinary)
 
 	// Start client read loop
@@ -91,7 +93,7 @@ func main() {
 	defer cancel()
 
 	go func() {
-		if err := client.Run(ctx); err != nil {
+		if err := client.Run(ctx); err != nil && !client.IsClosing() {
 			teaChan <- llamington.DisconnectedMsg{Err: err}
 		}
 	}()
@@ -102,4 +104,25 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// findACPBinary locates the external ollama-acp binary. An explicit path is
+// returned as-is; otherwise it looks next to the llamington executable and then
+// on PATH.
+func findACPBinary(explicit string) string {
+	if explicit != "" {
+		return explicit
+	}
+	// Try same directory as llamington
+	if exe, err := os.Executable(); err == nil {
+		candidate := filepath.Join(filepath.Dir(exe), "ollama-acp")
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
+		}
+	}
+	// Try PATH
+	if p, err := exec.LookPath("ollama-acp"); err == nil {
+		return p
+	}
+	return ""
 }

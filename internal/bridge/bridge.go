@@ -50,6 +50,24 @@ type Bridge struct {
 	// command while a prompt's approval callback concurrently reads it.
 	riskAssessors map[string]authz.Assessor
 	riskMu        sync.RWMutex
+
+	// reminderState tracks per-session plan-reminder cadence so the reminder
+	// is appended sparingly (see maybeAppendPlanReminder) instead of after
+	// every tool result. reminderMu guards the map and its entries.
+	reminderState map[string]*planReminderState
+	reminderMu    sync.Mutex
+}
+
+// planReminderInterval is the cadence for re-appending the plan reminder: the
+// reminder is appended at most once per this many tool results while the plan
+// is unchanged. A plan change (or a result that doesn't yet echo the plan)
+// resets the counter and re-surfaces the reminder immediately.
+const planReminderInterval = 5
+
+// planReminderState is the per-session bookkeeping for plan-reminder cadence.
+type planReminderState struct {
+	sinceLast int    // tool results seen since the last reminder was appended
+	lastBrief string // plan brief text at the last appended reminder
 }
 
 // NewBridge creates a new bridge.
@@ -63,6 +81,7 @@ func NewBridge(handler *transport.Handler, cfg BridgeConfig) *Bridge {
 		contextSize:       cfg.ContextSize,
 		modelContextSizes: cfg.ModelContextSizes,
 		riskAssessors:     make(map[string]authz.Assessor),
+		reminderState:     make(map[string]*planReminderState),
 		planner:           planner.NewPlanner(),
 	}
 }
@@ -449,8 +468,17 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 		}
 	}
 
-	// Wrap non-plan tools to inject plan reminders after each tool result
-	planToolNames := map[string]bool{"plan": true, "plan_update": true, "plan_status": true}
+	// Wrap non-plan tools to inject plan reminders after tool results. The plan
+	// tools already return the plan, so they're excluded from the reminder to
+	// avoid duplicating it (all six, not just the first three).
+	planToolNames := map[string]bool{
+		"plan":             true,
+		"plan_update":      true,
+		"plan_status":      true,
+		"plan_insert_step": true,
+		"plan_remove_step": true,
+		"plan_move_step":   true,
+	}
 	for i, tool := range tools {
 		if planToolNames[tool.Name] {
 			continue
@@ -462,11 +490,7 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 			if err != nil {
 				return result, err
 			}
-			// Append plan reminder if there's an active plan
-			if plan := b.planner.GetPlan(sessionID); plan != nil && !plan.IsComplete() {
-				result += "\n\n---\n[Plan reminder: " + b.planner.FormatBrief(plan) + "]"
-			}
-			return result, nil
+			return b.maybeAppendPlanReminder(sessionID, result), nil
 		}
 	}
 
@@ -561,7 +585,55 @@ func (b *Bridge) CleanupSession(sessionID string) {
 	b.riskMu.Lock()
 	delete(b.riskAssessors, sessionID)
 	b.riskMu.Unlock()
+	b.reminderMu.Lock()
+	delete(b.reminderState, sessionID)
+	b.reminderMu.Unlock()
 	b.planner.RemoveSession(sessionID)
+}
+
+// maybeAppendPlanReminder conditionally appends the active-plan reminder to a
+// tool result. It exists to avoid the plan-reminder spam of appending after
+// every tool result in a multi-call turn. The reminder is appended only when:
+//   - there is an active, incomplete plan; and
+//   - the result doesn't already contain the current plan brief (so plan tools
+//     and prior reminders don't get duplicated); and
+//   - the cadence gate opens — either the plan brief changed since the last
+//     reminder (resume immediately so an updated plan is re-surfaced) or
+//     planReminderInterval tool results have elapsed since the last reminder.
+//
+// A result that already echoes the current brief resets the cadence too, since
+// the model has just seen the plan. The reminder text itself is unchanged.
+func (b *Bridge) maybeAppendPlanReminder(sessionID, result string) string {
+	plan := b.planner.GetPlan(sessionID)
+	if plan == nil || plan.IsComplete() {
+		return result
+	}
+	brief := b.planner.FormatBrief(plan)
+
+	b.reminderMu.Lock()
+	defer b.reminderMu.Unlock()
+
+	st := b.reminderState[sessionID]
+	if st == nil {
+		st = &planReminderState{}
+		b.reminderState[sessionID] = st
+	}
+	st.sinceLast++
+
+	// Result already shows the current plan: count it as delivered, don't dupe.
+	if strings.Contains(result, brief) {
+		st.sinceLast = 0
+		st.lastBrief = brief
+		return result
+	}
+
+	// Cadence gate: plan changed since last reminder, or interval elapsed.
+	if brief != st.lastBrief || st.sinceLast >= planReminderInterval {
+		st.sinceLast = 0
+		st.lastBrief = brief
+		return result + "\n\n---\n[Plan reminder: " + brief + "]"
+	}
+	return result
 }
 
 // RiskAssessor returns the LLM risk assessor for a session, or nil if auto

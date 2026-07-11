@@ -168,8 +168,30 @@ func (a *Agent) RunStreaming(ctx context.Context, prompt string, callbacks *Agen
 		memoryContext = a.memoryRecall(ctx, prompt, a.memoryMaxK)
 	}
 
-	// Add user message
-	a.messages = append(a.messages, Message{Role: RoleUser, Content: prompt})
+	// Build the enriched user message ONCE and store it in history so every
+	// loop iteration (and every future turn) sends an identical, stable
+	// message. RAG context and recalled memories are prepended as distinct
+	// blocks so the model can tell static knowledge apart from accumulated
+	// memories. Enriching once (rather than re-prepending the prefix to the
+	// last message on every loop iteration) fixes two bugs:
+	//   1. The grounding used to vanish from iteration 2 onward, because the
+	//      last message was then a tool result, not the user message — exactly
+	//      when a small model most needs its context.
+	//   2. The user message content used to differ between iterations (prefixed
+	//      on turn 1, bare afterwards), which changed the history the provider
+	//      saw mid-conversation and invalidated Anthropic prompt caching.
+	// The prefix is baked into a.messages, so it survives truncation like any
+	// user message and is never re-applied on subsequent Run calls.
+	prefix := ""
+	if ragContext != "" {
+		prefix += "<context>\n" + ragContext + "\n</context>\n\n"
+	}
+	if memoryContext != "" {
+		prefix += "<memories>\n" + memoryContext + "\n</memories>\n\n"
+	}
+
+	// Add user message (enriched with any RAG/memory prefix).
+	a.messages = append(a.messages, Message{Role: RoleUser, Content: prefix + prompt})
 
 	var finalContent string
 	turns := 0
@@ -190,30 +212,6 @@ func (a *Agent) RunStreaming(ctx context.Context, prompt string, callbacks *Agen
 				if callbacks != nil && callbacks.OnContextTruncated != nil {
 					callbacks.OnContextTruncated(result)
 				}
-			}
-		}
-
-		// Inject RAG context and/or recalled memories as a prefix to the user
-		// message. Both blocks are kept distinct so the model can tell static
-		// knowledge apart from accumulated memories.
-		prefix := ""
-		if ragContext != "" {
-			prefix += "<context>\n" + ragContext + "\n</context>\n\n"
-		}
-		if memoryContext != "" {
-			prefix += "<memories>\n" + memoryContext + "\n</memories>\n\n"
-		}
-		if prefix != "" && len(messagesToSend) > 0 {
-			lastIdx := len(messagesToSend) - 1
-			if messagesToSend[lastIdx].Role == RoleUser {
-				// Create a copy to avoid modifying stored messages
-				enrichedMessages := make([]Message, len(messagesToSend))
-				copy(enrichedMessages, messagesToSend)
-				enrichedMessages[lastIdx] = Message{
-					Role:    RoleUser,
-					Content: prefix + enrichedMessages[lastIdx].Content,
-				}
-				messagesToSend = enrichedMessages
 			}
 		}
 

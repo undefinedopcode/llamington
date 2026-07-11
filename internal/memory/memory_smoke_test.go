@@ -1,15 +1,37 @@
 package memory
 
 import (
+	"bytes"
 	"context"
+	"net/http"
 	"testing"
+	"time"
 )
+
+// probeEmbedding checks that the Ollama embedding endpoint is actually able
+// to serve nomic-embed-text. Opening a collection succeeds without embedding
+// anything, so Enabled() alone cannot detect a down or unhealthy Ollama —
+// the failure would otherwise surface as a Fatalf at the first Remember.
+func probeEmbedding(t *testing.T) {
+	t.Helper()
+	client := &http.Client{Timeout: 3 * time.Second}
+	body := bytes.NewBufferString(`{"model":"nomic-embed-text","input":"probe"}`)
+	resp, err := client.Post("http://localhost:11434/api/embed", "application/json", body)
+	if err != nil {
+		t.Skipf("skipping smoke test: Ollama unreachable: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Skipf("skipping smoke test: Ollama embedding endpoint unhealthy (HTTP %d)", resp.StatusCode)
+	}
+}
 
 // smokeTestManager builds and opens a memory.Manager backed by a real Ollama
 // embedding endpoint (nomic-embed-text). Skips when Ollama isn't reachable.
 // Returns the manager and the on-disk directory backing it.
 func smokeTestManager(t *testing.T) (*Manager, string) {
 	t.Helper()
+	probeEmbedding(t)
 	dir := t.TempDir()
 	cfg := DefaultConfig()
 	cfg.EmbeddingURL = "http://localhost:11434/api"

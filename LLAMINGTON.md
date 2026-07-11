@@ -12,7 +12,7 @@
 - **MCP tools server (`ollama-acp-tools`)**: exposes `glob`, `grep`, `read`, `edit`, `write`, `insert`, `symbols`, `replace_lines`, `tree`, `stat`, `diff`, `undo`, `str_replace_editor`, `web_fetch`, `web_search`, plus optional `todo_*` helpers. Automatic post-edit syntax validation for Go, Python, JS, TS, JSON, YAML.
 - **Multi-provider LLM**: Ollama native, OpenAI-compatible (LM Studio, vLLM, etc.), Anthropic (with prompt caching), Mistral. Model chosen by `provider:model` prefix (e.g. `ollama:granite4:latest`, `openai:gpt-4o`, `anthropic:claude-3-5-sonnet-latest`).
 - **RAG context**: fragments loaded from `LLAMINGTON.md` and `~/.llamington/knowledge/default.md`, embedded via Ollama (`nomic-embed-text` default), retrieved per prompt and injected as `<context>...</context>` prefix to the user message. Project fragments get a 1.20x score boost.
-- **Permission system**: category-based rules (read auto-approve, write/bash ask user); server-side bash prefix allowlist with conservative shell-metacharacter guard (`internal/permcheck`).
+- **Permission system**: category-based rules (read auto-approve, write/bash ask user); server-side bash authorization pipeline — denylist → prefix allowlist → LLM assessor → ask — with a conservative shell-metacharacter guard (`internal/authz`).
 - **Slash commands**: `/help`, `/clear`, `/compact`, `/context`, `/cache`, `/model`, `/models`, `/time`, `/rag [reload|search]`, plus user-defined custom commands from `.llamington/commands/*.md`.
 - **Conversation management**: context truncation, summarization-driven auto-compact, session restore via `session/load_context`.
 - **Transcript logging**: per-session JSONL logs of every message in/out, written under `TranscriptDir`.
@@ -35,10 +35,10 @@ ollama-acp/
 ├── internal/
 │   ├── acp/                # ACP protocol types and method name constants
 │   ├── agent/              # LLM agent loop, providers (Ollama, OpenAI, Anthropic), context mgmt
+│   ├── authz/              # Bash authorization pipeline (denylist + prefix allowlist + LLM assessor)
 │   ├── bridge/             # Glue: client capabilities (fs, terminal, task) ↔ agent + MCP tools
 │   ├── config/             # Server YAML config + .env loader + API key resolution
 │   ├── llamington/         # TUI: model, handlers, styles, themes, commands, client, diff
-│   ├── permcheck/          # Conservative bash-prefix allowlist matcher
 │   ├── planner/            # In-session plan tracking for multi-step tasks
 │   ├── rag/                # Chromem-backed retrieval-augmented generation manager
 │   ├── session/            # Session lifecycle (per-session MCPHost + agent)
@@ -152,8 +152,12 @@ The project uses Go's built-in `testing` package. Test files live alongside the 
 - `defaults.go` — built-in fragments (effective Go, etc.).
 - `rag_test.go` — Go tests.
 
-### `internal/permcheck`
-- `permcheck.go` — `shellMetaChars` and `IsCommandAllowed(cmd, prefixes)`. Conservative matching: token-boundary prefix match, rejects any command containing `; | & > \` $ ( ) { } newline` or other shell metacharacters.
+### `internal/authz`
+- Single package that decides whether a bash command runs. `Pipeline.Check(ctx, command, cwd)` returns a `Decision{Action, Reason, Stage}` and encodes the SEC-4 waterfall: **denylist → prefix allowlist → LLM assessor → ask**.
+- `allowlist.go` — `shellMetaChars` and `IsCommandAllowed(cmd, prefixes)`. Conservative matching: token-boundary prefix match, rejects any command containing `; | & > \` $ ( ) { } newline` or other shell metacharacters.
+- `denylist.go` — `CheckDenylist`/`AssessDenylist` plus the built-in irreversible-command patterns (`rm -rf`, `dd if=`, `mkfs`, `git push --force`, pipe-to-shell, ...) and `Verdict`/`Assessment` types.
+- `assessor.go` — `Assessor` interface, `LLMAssessor` (fail-closed model classifier with confidence threshold, timeout, extra deny patterns) and `NoopAssessor`.
+- `authz.go` — `Pipeline`, `Action` (Allow/Deny/Ask), `Stage`, and the `Check` waterfall. A denylist hit can never be auto-allowed; an assessor is consulted only for commands that neither hit the denylist nor match an allowed prefix.
 
 ### `internal/planner`
 - `planner.go` — `Planner` (per-session multi-step plans). `SetPlan`, `GetPlan`, `UpdateStep`, `RemoveSession`, `FormatBrief`, `FormatPlan`.
@@ -206,7 +210,7 @@ The project uses Go's built-in `testing` package. Test files live alongside the 
 - **Stdio JSON-RPC 2.0**: every ACP interaction is one JSON object per line on stdin/stdout. `pkg/jsonrpc` defines envelopes, `internal/transport/stdio.go` handles I/O, `internal/transport/handler.go` dispatches `MethodHandler`s keyed by method name with a `pending map[string]chan *jsonrpc.Response` for correlation.
 - **Method handler registration**: a `Handler` exposes `Register(method string, h MethodHandler)`. Server handlers are wired in `cmd/ollama-acp/main.go:registerHandlers`; client handlers are wired in `internal/llamington/client.go:Register` and processed by `internal/llamington/handlers.go:RegisterHandlers`. Mirrors in the TUI use Bubble Tea messages instead of channels.
 - **Per-session state**: `internal/session/manager.go` keeps `sessions map[string]*Session`. Each `Session` owns its own agent, MCP host, transcript, allowed bash prefixes. `CleanupSession` is called on close.
-- **Tool wrapping pipeline**: `Bridge.wrapToolsWithPermissions` wraps every tool with `PermissionManager.CheckPermission`. Categories come from `toolKinds` and `GetToolKindFromName`. Auto-allow for `read`; ask user for `write` and `bash`; bash prefix allowlist (config + per-session) checked via `internal/permcheck.IsCommandAllowed`.
+- **Tool wrapping pipeline**: `Bridge.wrapToolsWithPermissions` wraps every tool with `PermissionManager.CheckPermission`. Categories come from `toolKinds` and `GetToolKindFromName`. Auto-allow for `read`; ask user for `write` and `bash`; bash commands are routed through the `internal/authz` pipeline (denylist → prefix allowlist → LLM assessor → ask), with prefixes coming from config + per-session settings.
 - **Agent loop with callbacks**: `Agent.RunStreaming` is a `for { }` loop calling `provider.ChatStream` then iterating `resp.ToolCalls` with three phases per tool — `OnApproval` (sends pending + permission prompt), `OnToolCall` (sends in-progress), then `executeTool` + `OnToolResult` (sends completed/failed). Uses `OnChunk` to forward streaming text and `OnCompacted` after auto-summarisation.
 - **Context injection via RAG**: when a RAG manager is configured, `ragQuery(ctx, prompt, k)` runs before the chat call. If `ragContext != ""` it is prepended as `<context>\n...\n</context>\n\n` to the *last user message* in a copy of `messagesToSend`, leaving the stored history unchanged.
 - **Slash command dispatch**: `/`-prefixed prompts route to `handleSlashCommand` in `cmd/ollama-acp/main.go`. Each case is a top-level `if/else` branch (e.g. `/help`, `/clear`, `/compact`, `/context`, `/cache`, `/model [name]`, `/models`, `/time`, `/rag [reload|search]`). TUI side exposes them as a filterable command palette (`/Commands` / `:`).
@@ -219,7 +223,7 @@ The project uses Go's built-in `testing` package. Test files live alongside the 
 - **ANSI-aware terminal display**: `internal/vterm` keeps a `Cell` grid fed by an `ANSIParserCells` so ACP `terminal/output` notifications can be snapshotted into the TUI as plain text with colour information.
 - **Per-session transcript logging**: `internal/transcript/logger.go:Logger` opens `<TranscriptDir>/<session-id>.jsonl`, writes one JSON-encoded `Message` per inbound and outbound message via `LogIncoming`/`LogOutgoing`.
 - **Multi-provider LLM abstraction**: `Provider` interface in `internal/agent/types.go` with `Chat(ctx, req)` and `ChatStream(ctx, req, cb)`. Concrete: `OllamaProvider` (NDJSON streaming, `GetModelContextSize`), `OpenAIProvider` (SSE, `normalizeToolParameters`), `AnthropicProvider` (SSE, prompt cache, retry/backoff, `mergeConsecutiveMessages`). Selection by `provider:model` prefix; `Bridge.SetupSession` chooses based on prefix.
-- **Strict bash allowlist**: `internal/permcheck.IsCommandAllowed` rejects any command containing a shell metacharacter even if a prefix matches, so `allowedBashPrefixes: ["git status"]` cannot be widened by `git status; rm -rf /`. The riskcheck denylist (`riskcheck.CheckDenylist`) runs **before** the prefix allowlist as defense-in-depth, so a denylisted command (`rm -rf`, `git push -f`, ...) is never auto-approved even when its prefix is allowed. **Warning:** prefixes should be full command stems, not bare binaries — the metacharacter guard cannot stop an allowed binary executing code via its own arguments, so `git`/`find`/`xargs`/`tar`/`npm` entries effectively allow arbitrary code execution (`git -c core.pager=... log`, `find -exec`, `tar --checkpoint-action=exec=...`). Prefer `git status` over `git`.
+- **Strict bash allowlist**: `internal/authz.IsCommandAllowed` rejects any command containing a shell metacharacter even if a prefix matches, so `allowedBashPrefixes: ["git status"]` cannot be widened by `git status; rm -rf /`. The `authz` denylist (`authz.CheckDenylist`) runs **before** the prefix allowlist as defense-in-depth, so a denylisted command (`rm -rf`, `git push -f`, ...) is never auto-approved even when its prefix is allowed. **Warning:** prefixes should be full command stems, not bare binaries — the metacharacter guard cannot stop an allowed binary executing code via its own arguments, so `git`/`find`/`xargs`/`tar`/`npm` entries effectively allow arbitrary code execution (`git -c core.pager=... log`, `find -exec`, `tar --checkpoint-action=exec=...`). Prefer `git status` over `git`.
 - **Anthropic prompt caching**: `AnthropicProvider` adds `CacheControl: {"type": "ephemeral"}` to system + tool definitions, tracks `cache_creation_input_tokens` / `cache_read_input_tokens` in `Agent.cacheStats`, exposed via `/cache`.
 - **Dynamic intent RAG**: optional TUI-side `intentPatterns []*regexp.Regexp` matched against streaming text; on match, an intent buffer is flushed and a RAG lookup runs, then results are surfaced via `DynamicRAGResultMsg`.
 

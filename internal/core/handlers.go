@@ -10,9 +10,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
 	"github.com/undefinedopcode/ollama-acp/internal/agent"
+	"github.com/undefinedopcode/ollama-acp/internal/authz"
 	"github.com/undefinedopcode/ollama-acp/internal/bridge"
-	"github.com/undefinedopcode/ollama-acp/internal/permcheck"
-	"github.com/undefinedopcode/ollama-acp/internal/riskcheck"
 	"github.com/undefinedopcode/ollama-acp/internal/session"
 	"github.com/undefinedopcode/ollama-acp/internal/transport"
 )
@@ -275,80 +274,57 @@ func (s *server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 	// Create callbacks for streaming updates
 	callbacks := session.PromptCallbacks{
 		OnToolApproval: func(toolName, toolArgs string) (bool, string, error) {
-			// Tier 1: server-side auto-approval for allowed bash commands.
-			// Uses conservative matching (no shell metacharacters, token-boundary
-			// prefixes) so an allowlist entry can't be widened by command
-			// chaining — see permcheck.
-			//
-			// Defense-in-depth: the riskcheck denylist runs BEFORE the prefix
-			// allowlist, so an irreversible command (rm -rf, dd, mkfs, git push
-			// --force, ...) can never be auto-approved just because a prefix
-			// matches (e.g. AllowedBashPrefixes: ["rm"] must not auto-approve
-			// "rm -rf ~"). A denylist hit forces the command to fall through to
-			// the interactive dialog (at least "ask").
-			if toolName == "bash" && len(sess.AllowedBashPrefixes) > 0 {
+			// Bash authorization runs through the internal/authz pipeline, which
+			// encodes the full SEC-4 waterfall in one place: built-in denylist →
+			// prefix allowlist → optional LLM risk assessor → interactive ask.
+			// The denylist runs BEFORE the allowlist so an irreversible command
+			// (rm -rf, dd, mkfs, git push --force, ...) can never be
+			// auto-approved just because a prefix matches. Anything the pipeline
+			// does not resolve to Allow/Deny falls through to the interactive
+			// permission dialog below.
+			if toolName == "bash" {
 				var args struct {
 					Command string `json:"command"`
+					Cwd     string `json:"cwd"`
 				}
 				if err := json.Unmarshal([]byte(toolArgs), &args); err == nil {
-					denied, _ := riskcheck.CheckDenylist(args.Command)
-					if !denied && permcheck.IsCommandAllowed(args.Command, sess.AllowedBashPrefixes) {
+					cwd := args.Cwd
+					if cwd == "" {
+						cwd = sess.CWD
+					}
+					pipeline := authz.NewPipeline(
+						authz.WithAllowedPrefixes(sess.AllowedBashPrefixes),
+						authz.WithAssessor(s.bridge.RiskAssessor(sess.ID)),
+					)
+					decision := pipeline.Check(ctx, args.Command, cwd)
+					switch decision.Action {
+					case authz.Allow:
+						slog.Info("bash auto-approved", "command", args.Command, "stage", decision.Stage, "reason", decision.Reason)
 						return true, "", nil
+					case authz.Deny:
+						reason := "Auto-mode denied this command."
+						if decision.Reason != "" {
+							reason = "Auto-mode denied: " + decision.Reason
+						}
+						slog.Info("bash auto-denied", "command", args.Command, "stage", decision.Stage, "reason", decision.Reason)
+						// Generate the tool call ID so the denial is tracked
+						// like any other tool result.
+						id := getToolCallID(toolName, toolArgs)
+						s.bridge.SendToolCallUpdate(ctx, sess.ID, acp.ToolCallUpdate{
+							ToolCallID: id,
+							Title:      toolName,
+							Kind:       bridge.GetToolKindFromName(toolName),
+							Status:     acp.ToolStatusFailed,
+							RawInput:   json.RawMessage(toolArgs),
+						})
+						return false, reason, nil
+					default: // authz.Ask: fall through to interactive dialog.
+						slog.Info("bash asks user", "command", args.Command, "stage", decision.Stage, "reason", decision.Reason)
 					}
 				}
 			}
 
-			// Tier 2: LLM risk assessment (auto mode). For bash commands only,
-			// ask the session's risk assessor to classify the command. An
-			// "allow" verdict auto-runs it; a "deny" verdict blocks it with a
-			// rationale surfaced to the model and user; "ask" falls through to
-			// the interactive dialog. Any assessor error fails closed to "ask".
-			if toolName == "bash" {
-				if assessor := s.bridge.RiskAssessor(sess.ID); assessor != nil {
-					var args struct {
-						Command string `json:"command"`
-						Cwd     string `json:"cwd"`
-					}
-					if err := json.Unmarshal([]byte(toolArgs), &args); err == nil {
-						cwd := args.Cwd
-						if cwd == "" {
-							cwd = sess.CWD
-						}
-						assessment, assessErr := assessor.Assess(ctx, args.Command, cwd)
-						if assessErr != nil {
-							slog.Warn("auto-mode assessor error", "error", assessErr)
-							// Fall through to interactive dialog.
-						} else {
-							switch assessment.Verdict {
-							case riskcheck.VerdictAllow:
-								slog.Info("auto-mode approved", "command", args.Command, "confidence", assessment.Confidence, "rationale", assessment.Rationale)
-								return true, "", nil
-							case riskcheck.VerdictDeny:
-								reason := "Auto-mode denied this command."
-								if assessment.Rationale != "" {
-									reason = "Auto-mode denied: " + assessment.Rationale
-								}
-								slog.Info("auto-mode denied", "command", args.Command, "rationale", assessment.Rationale)
-								// Generate the tool call ID so the denial is
-								// tracked like any other tool result.
-								id := getToolCallID(toolName, toolArgs)
-								s.bridge.SendToolCallUpdate(ctx, sess.ID, acp.ToolCallUpdate{
-									ToolCallID: id,
-									Title:      toolName,
-									Kind:       bridge.GetToolKindFromName(toolName),
-									Status:     acp.ToolStatusFailed,
-									RawInput:   json.RawMessage(toolArgs),
-								})
-								return false, reason, nil
-							}
-							// VerdictAsk: fall through to interactive dialog.
-							slog.Info("auto-mode asked", "command", args.Command, "confidence", assessment.Confidence, "rationale", assessment.Rationale)
-						}
-					}
-				}
-			}
-
-			// Tier 3: interactive permission dialog on the client.
+			// Interactive permission dialog on the client.
 			// Generate ID here first (approval happens before OnToolCall)
 			id := getToolCallID(toolName, toolArgs)
 			// Send pending status before requesting permission

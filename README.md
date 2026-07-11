@@ -37,10 +37,10 @@ This project provides a TUI (Terminal User Interface) frontend called **Llamingt
 
 ### Bash Auto-Approval (`AllowedBashPrefixes`)
 - **Purpose**: A list of command-prefix stems whose bash commands are
-  auto-approved without prompting (see `internal/permcheck`).
+  auto-approved without prompting (see `internal/authz`).
 - **Matching**: A prefix matches only at a token boundary, and any command
   containing a shell metacharacter (`; | & < > ` `` ` `` `( )`) is never
-  auto-approved. A riskcheck denylist (`rm -rf`, `dd if=`, `mkfs`,
+  auto-approved. An `authz` denylist (`rm -rf`, `dd if=`, `mkfs`,
   `git push --force`, pipe-to-shell, ...) is evaluated **before** the prefix
   allowlist, so a denylisted command is never auto-approved even if its prefix
   is listed.

@@ -75,22 +75,22 @@ type Symbol struct {
 	// Core fields used by all parsers
 	Name     string     `json:"name"`
 	Type     SymbolType `json:"type"`
-	Language LanguageID `json:"language"`      // The language this symbol was parsed from
-	Position Position   `json:"position"`      // Start position
-	EndPos   Position   `json:"end_pos"`        // End position
+	Language LanguageID `json:"language"` // The language this symbol was parsed from
+	Position Position   `json:"position"` // Start position
+	EndPos   Position   `json:"end_pos"`  // End position
 	Children []*Symbol  `json:"children,omitempty"`
 
 	// Optional fields used by various parsers
-	Parent     *Symbol  `json:"-"`                      // Parent symbol (not serialized to avoid cycles)
-	Receiver   string   `json:"receiver,omitempty"`     // For Go methods, stores the receiver type
-	DataType   string   `json:"data_type,omitempty"`    // For variables/fields, stores the type
-	TypeInfo   string   `json:"type_info,omitempty"`    // For TypeScript type annotations
-	DocString  string   `json:"docstring,omitempty"`    // For Python docstrings
-	Decorators []string `json:"decorators,omitempty"`   // For Python/TypeScript decorators
-	Modifiers  []string `json:"modifiers,omitempty"`    // For TypeScript modifiers (public, private, static, async, etc.)
-	IsStatic   bool     `json:"is_static,omitempty"`    // For Python static methods
-	IsClass    bool     `json:"is_class,omitempty"`     // For Python class methods
-	IsAsync    bool     `json:"is_async,omitempty"`     // For async functions
+	Parent     *Symbol  `json:"-"`                    // Parent symbol (not serialized to avoid cycles)
+	Receiver   string   `json:"receiver,omitempty"`   // For Go methods, stores the receiver type
+	DataType   string   `json:"data_type,omitempty"`  // For variables/fields, stores the type
+	TypeInfo   string   `json:"type_info,omitempty"`  // For TypeScript type annotations
+	DocString  string   `json:"docstring,omitempty"`  // For Python docstrings
+	Decorators []string `json:"decorators,omitempty"` // For Python/TypeScript decorators
+	Modifiers  []string `json:"modifiers,omitempty"`  // For TypeScript modifiers (public, private, static, async, etc.)
+	IsStatic   bool     `json:"is_static,omitempty"`  // For Python static methods
+	IsClass    bool     `json:"is_class,omitempty"`   // For Python class methods
+	IsAsync    bool     `json:"is_async,omitempty"`   // For async functions
 }
 
 // SetLanguage recursively sets the language field for all symbols in the tree
@@ -543,43 +543,44 @@ func (s *Symbol) formatHTML() string {
 		return s.Name
 	}
 }
+
 type SymbolType string
 
 const (
 	SymbolArrowFunction SymbolType = "arrow_function"
-	SymbolAsyncFunc    SymbolType = "async_function"
-	SymbolClass        SymbolType = "class"
-	SymbolClassVar     SymbolType = "class_var"
-	SymbolConst     SymbolType = "const"
-	SymbolDecorator    SymbolType = "decorator"
+	SymbolAsyncFunc     SymbolType = "async_function"
+	SymbolClass         SymbolType = "class"
+	SymbolClassVar      SymbolType = "class_var"
+	SymbolConst         SymbolType = "const"
+	SymbolDecorator     SymbolType = "decorator"
 	SymbolEnum          SymbolType = "enum"
-	SymbolField     SymbolType = "field"
+	SymbolField         SymbolType = "field"
 	SymbolFunction      SymbolType = "function"
 	SymbolGetter        SymbolType = "getter"
-	SymbolGlobalVar    SymbolType = "global_var"
-	SymbolImport    SymbolType = "import"
-	SymbolInstanceVar  SymbolType = "instance_var"
-	SymbolInterface SymbolType = "interface"
-	SymbolMethod       SymbolType = "method"
-	SymbolModule       SymbolType = "module"
+	SymbolGlobalVar     SymbolType = "global_var"
+	SymbolImport        SymbolType = "import"
+	SymbolInstanceVar   SymbolType = "instance_var"
+	SymbolInterface     SymbolType = "interface"
+	SymbolMethod        SymbolType = "method"
+	SymbolModule        SymbolType = "module"
 	SymbolNamespace     SymbolType = "namespace"
-	SymbolPackage   SymbolType = "package"
-	SymbolParameter    SymbolType = "parameter"
-	SymbolProperty     SymbolType = "property"
+	SymbolPackage       SymbolType = "package"
+	SymbolParameter     SymbolType = "parameter"
+	SymbolProperty      SymbolType = "property"
 	SymbolSetter        SymbolType = "setter"
-	SymbolStruct    SymbolType = "struct"
+	SymbolStruct        SymbolType = "struct"
 	SymbolTypeAlias     SymbolType = "type_alias"
-	SymbolTypeDecl  SymbolType = "type"
+	SymbolTypeDecl      SymbolType = "type"
 	SymbolVariable      SymbolType = "variable"
-	SymbolVar       SymbolType = "var"
+	SymbolVar           SymbolType = "var"
 
 	// Markdown-specific symbols
-	SymbolHeading1  SymbolType = "heading1"
-	SymbolHeading2  SymbolType = "heading2"
-	SymbolHeading3  SymbolType = "heading3"
-	SymbolHeading4  SymbolType = "heading4"
-	SymbolHeading5  SymbolType = "heading5"
-	SymbolHeading6  SymbolType = "heading6"
+	SymbolHeading1 SymbolType = "heading1"
+	SymbolHeading2 SymbolType = "heading2"
+	SymbolHeading3 SymbolType = "heading3"
+	SymbolHeading4 SymbolType = "heading4"
+	SymbolHeading5 SymbolType = "heading5"
+	SymbolHeading6 SymbolType = "heading6"
 )
 
 // BuildSymbolTree is the common entry point for building symbol trees

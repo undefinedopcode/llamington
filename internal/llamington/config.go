@@ -123,11 +123,11 @@ type Config struct {
 // on session creation.
 type AutoModeConfig struct {
 	Enabled                  bool     `json:"enabled"`
-	AssessorModel           string   `json:"assessorModel,omitempty"`
-	AssessorProviderURL     string   `json:"assessorProviderUrl,omitempty"`
-	AssessorAPIKey          string   `json:"assessorApiKey,omitempty"`
-	TimeoutMs               int      `json:"timeoutMs,omitempty"`
-	AllowConfidenceThreshold float64 `json:"allowConfidenceThreshold,omitempty"`
+	AssessorModel            string   `json:"assessorModel,omitempty"`
+	AssessorProviderURL      string   `json:"assessorProviderUrl,omitempty"`
+	AssessorAPIKey           string   `json:"assessorApiKey,omitempty"`
+	TimeoutMs                int      `json:"timeoutMs,omitempty"`
+	AllowConfidenceThreshold float64  `json:"allowConfidenceThreshold,omitempty"`
 	DenyPatterns             []string `json:"denyPatterns,omitempty"`
 }
 

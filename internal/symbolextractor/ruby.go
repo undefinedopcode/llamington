@@ -26,7 +26,7 @@ func BuildRubySymbolTree(source []rune) (*Symbol, error) {
 	// Stack of containers keyed by indent level so nested classes/modules
 	// become children of their enclosing scope.
 	type frame struct {
-		sym   *Symbol
+		sym    *Symbol
 		indent int
 	}
 	stack := []frame{{sym: root, indent: -1}}

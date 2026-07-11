@@ -58,7 +58,7 @@ type Entry struct {
 	CreatedAt    time.Time `json:"createdAt"`
 	LastAccessed time.Time `json:"lastAccessed"`
 	AccessCount  int       `json:"accessCount"`
-	Origin       string    `json:"origin"`  // sessionID that created it
+	Origin       string    `json:"origin"` // sessionID that created it
 	Tags         []string  `json:"tags"`
 	// Similarity is only populated on Recall results; never persisted.
 	Similarity float32 `json:"-"`
@@ -66,16 +66,16 @@ type Entry struct {
 
 // Config holds memory configuration.
 type Config struct {
-	Enabled         bool    `json:"enabled"`
-	EmbeddingModel  string  `json:"embeddingModel"`
-	EmbeddingURL    string  `json:"embeddingUrl"`
-	AutoRecall      bool    `json:"autoRecall"`      // inject top memories before each chat call
-	MaxResults      int     `json:"maxResults"`       // default k for recall
-	MinSimilarity   float32 `json:"minSimilarity"`    // below this, results are dropped
-	HalfLifeDays    float64 `json:"halfLifeDays"`     // recency decay for decaying kinds
+	Enabled          bool    `json:"enabled"`
+	EmbeddingModel   string  `json:"embeddingModel"`
+	EmbeddingURL     string  `json:"embeddingUrl"`
+	AutoRecall       bool    `json:"autoRecall"`       // inject top memories before each chat call
+	MaxResults       int     `json:"maxResults"`       // default k for recall
+	MinSimilarity    float32 `json:"minSimilarity"`    // below this, results are dropped
+	HalfLifeDays     float64 `json:"halfLifeDays"`     // recency decay for decaying kinds
 	TaskHalfLifeDays float64 `json:"taskHalfLifeDays"` // faster decay for task entries
-	DedupSimilarity float32 `json:"dedupSimilarity"`  // remember nudge threshold
-	MaxEntries      int     `json:"maxEntries"`       // soft cap; oldest low-importance pruned
+	DedupSimilarity  float32 `json:"dedupSimilarity"`  // remember nudge threshold
+	MaxEntries       int     `json:"maxEntries"`       // soft cap; oldest low-importance pruned
 }
 
 // DefaultConfig returns sensible defaults for memory.
@@ -221,10 +221,10 @@ func (m *Manager) saveIndex() error {
 // RememberArgs holds parameters for a write.
 type RememberArgs struct {
 	Kind       Kind
-	Content   string
+	Content    string
 	Importance float32
-	Tags      []string
-	Origin    string
+	Tags       []string
+	Origin     string
 }
 
 // Remember stores a new memory entry. Before writing, it checks for a
@@ -265,7 +265,7 @@ func (m *Manager) Remember(ctx context.Context, args RememberArgs) (*Entry, bool
 		ID:      id,
 		Content: args.Content,
 		Metadata: map[string]string{
-			"kind":  string(args.Kind),
+			"kind":   string(args.Kind),
 			"origin": args.Origin,
 		},
 	}

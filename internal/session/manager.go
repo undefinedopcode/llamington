@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/undefinedopcode/ollama-acp/internal/acp"
 	"github.com/google/uuid"
+	"github.com/undefinedopcode/ollama-acp/internal/acp"
 )
 
 // Manager manages multiple sessions.

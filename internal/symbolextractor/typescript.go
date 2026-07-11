@@ -167,7 +167,7 @@ func (p *TSParser) parseFunctionWithModifiers(modifiers []string) {
 		symbol := &Symbol{
 			Name:      fullName,
 			Type:      SymbolFunction,
-			Position: startPos,
+			Position:  startPos,
 			Children:  []*Symbol{},
 			Parent:    p.current,
 			TypeInfo:  returnType,
@@ -223,7 +223,7 @@ func (p *TSParser) parseClassWithModifiers(modifiers []string) {
 		symbol := &Symbol{
 			Name:      name,
 			Type:      SymbolClass,
-			Position: startPos,
+			Position:  startPos,
 			Children:  []*Symbol{},
 			Parent:    p.current,
 			Modifiers: modifiers,
@@ -353,7 +353,7 @@ func (p *TSParser) parseInterfaceBody() {
 			symbol := &Symbol{
 				Name:      propName,
 				Type:      SymbolMethod,
-				Position: startPos,
+				Position:  startPos,
 				TypeInfo:  returnType,
 				Parent:    p.current,
 				Modifiers: modifiers,
@@ -371,7 +371,7 @@ func (p *TSParser) parseInterfaceBody() {
 			symbol := &Symbol{
 				Name:      propName,
 				Type:      SymbolProperty,
-				Position: startPos,
+				Position:  startPos,
 				TypeInfo:  typeInfo,
 				Parent:    p.current,
 				Modifiers: modifiers,
@@ -609,7 +609,7 @@ func (p *TSParser) parseClassBody() {
 						symbol := &Symbol{
 							Name:      "get " + name,
 							Type:      SymbolGetter,
-							Position: startPos,
+							Position:  startPos,
 							Children:  []*Symbol{},
 							Parent:    p.current,
 							TypeInfo:  returnType,
@@ -639,7 +639,7 @@ func (p *TSParser) parseClassBody() {
 						symbol := &Symbol{
 							Name:      "set " + name,
 							Type:      SymbolSetter,
-							Position: startPos,
+							Position:  startPos,
 							Children:  []*Symbol{},
 							Parent:    p.current,
 							Modifiers: modifiers,
@@ -705,7 +705,7 @@ func (p *TSParser) parseClassBody() {
 				symbol := &Symbol{
 					Name:      fullName,
 					Type:      SymbolMethod,
-					Position: startPos,
+					Position:  startPos,
 					Children:  []*Symbol{},
 					Parent:    p.current,
 					TypeInfo:  returnType,
@@ -730,7 +730,7 @@ func (p *TSParser) parseClassBody() {
 			symbol := &Symbol{
 				Name:      methodName,
 				Type:      SymbolProperty,
-				Position: startPos,
+				Position:  startPos,
 				TypeInfo:  typeInfo,
 				Parent:    p.current,
 				Modifiers: modifiers,

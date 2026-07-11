@@ -266,13 +266,13 @@ func getErrorContext(filePath string, errMsg string) string {
 // Supports common formats: ":N:", "line N", "Line N", "(N,", etc.
 func extractLineNumber(errMsg string) int {
 	patterns := []*regexp.Regexp{
-		regexp.MustCompile(`:(\d+):`),          // file.go:47:15
-		regexp.MustCompile(`:(\d+)\b`),         // file.go:47
-		regexp.MustCompile(`line (\d+)`),       // line 47
-		regexp.MustCompile(`Line (\d+)`),       // Line 47
-		regexp.MustCompile(`\((\d+),`),         // (47, 15)
-		regexp.MustCompile(`at line (\d+)`),    // at line 47
-		regexp.MustCompile(`on line (\d+)`),    // on line 47
+		regexp.MustCompile(`:(\d+):`),       // file.go:47:15
+		regexp.MustCompile(`:(\d+)\b`),      // file.go:47
+		regexp.MustCompile(`line (\d+)`),    // line 47
+		regexp.MustCompile(`Line (\d+)`),    // Line 47
+		regexp.MustCompile(`\((\d+),`),      // (47, 15)
+		regexp.MustCompile(`at line (\d+)`), // at line 47
+		regexp.MustCompile(`on line (\d+)`), // on line 47
 	}
 
 	for _, re := range patterns {

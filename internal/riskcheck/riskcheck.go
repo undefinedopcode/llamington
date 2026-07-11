@@ -44,9 +44,9 @@ const (
 // Assessment is the result of evaluating a command.
 type Assessment struct {
 	Verdict    Verdict
-	Confidence float64   // 0..1
-	Rationale  string     // human-readable, ideally one line
-	Categories []string   // e.g. "readonly", "destructive", "network"
+	Confidence float64  // 0..1
+	Rationale  string   // human-readable, ideally one line
+	Categories []string // e.g. "readonly", "destructive", "network"
 }
 
 // Assessor classifies a shell command.
@@ -66,19 +66,19 @@ var builtinDenyPatterns = mustCompileDenyPatterns()
 
 func mustCompileDenyPatterns() []*regexp.Regexp {
 	pats := []string{
-		`rm\s+-\S*r\S*f`,            // rm -rf, rm -rvf (r before f in one flag token)
-		`rm\s+-\S*f\S*r`,            // rm -fr, rm -fvr (f before r)
-		`rm\s+[^|;&\n]*--force`,     // rm ... --force
-		`rm\s+--no-preserve-root`,   // rm --no-preserve-root
-		`\bdd\s+if=`,                // dd if= (write raw to a device)
-		`\bmkfs\b`,                  // mkfs.* (format a filesystem)
-		`>\s*/dev/sd[a-z]+`,         // redirect to a block device
-		`>\s*/dev/nvme`,             // redirect to nvme device
-		`:\(\)\s*\{`,                // fork bomb opener :(){
+		`rm\s+-\S*r\S*f`,                  // rm -rf, rm -rvf (r before f in one flag token)
+		`rm\s+-\S*f\S*r`,                  // rm -fr, rm -fvr (f before r)
+		`rm\s+[^|;&\n]*--force`,           // rm ... --force
+		`rm\s+--no-preserve-root`,         // rm --no-preserve-root
+		`\bdd\s+if=`,                      // dd if= (write raw to a device)
+		`\bmkfs\b`,                        // mkfs.* (format a filesystem)
+		`>\s*/dev/sd[a-z]+`,               // redirect to a block device
+		`>\s*/dev/nvme`,                   // redirect to nvme device
+		`:\(\)\s*\{`,                      // fork bomb opener :(){
 		`\|\s*(?:sh|bash|zsh|dash|ksh)\b`, // pipe to a shell (curl|sh, wget|bash)
-		`\bgit\s+push\s+.*--force`,       // git push --force / --force-with-lease? --force only
-		`\bgit\s+push\s+-f\b`,            // git push -f
-		`>\s*/etc/`,                      // write directly into /etc
+		`\bgit\s+push\s+.*--force`,        // git push --force / --force-with-lease? --force only
+		`\bgit\s+push\s+-f\b`,             // git push -f
+		`>\s*/etc/`,                       // write directly into /etc
 		`\bshutdown\b`,
 		`\breboot\b`,
 		`\bhalt\b`,

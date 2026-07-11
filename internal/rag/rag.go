@@ -289,12 +289,12 @@ func (m *Manager) Search(ctx context.Context, query string, topK int) []SearchRe
 			boosted = true
 		}
 		searchResults = append(searchResults, SearchResult{
-			Section:    r.Metadata["section"],
-			Source:     r.Metadata["source"],
-			Content:    r.Content,
-			Similarity: r.Similarity,
+			Section:      r.Metadata["section"],
+			Source:       r.Metadata["source"],
+			Content:      r.Content,
+			Similarity:   r.Similarity,
 			BoostedScore: score,
-			Boosted:    boosted,
+			Boosted:      boosted,
 		})
 	}
 

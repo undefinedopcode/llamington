@@ -203,9 +203,9 @@ func TestRestoreLastEditRevertsLastEdit(t *testing.T) {
 
 	// Simulate an edit via the edit handler: replace "line2" with "LINE2".
 	_, err := handleEdit(context.Background(), mkReq(map[string]any{
-		"file_path":   "j.txt",
-		"old_string":  "line2",
-		"new_string":  "LINE2",
+		"file_path":  "j.txt",
+		"old_string": "line2",
+		"new_string": "LINE2",
 	}))
 	if err != nil {
 		t.Fatalf("edit: %v", err)

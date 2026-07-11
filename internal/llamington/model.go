@@ -3855,18 +3855,18 @@ func (m Model) renderStatus() string {
 	if m.pendingPrompt {
 		leftStr = m.spinner.View() + m.styles.StatusLabel.Render("thinking...")
 	} else {
-			stateText := "Connected"
-			if !m.connected {
-				stateText = "Disconnected"
-			}
-			// Shell mode: when the current input starts with "!", indicate
-			// that submitting will run it in the shell rather than prompt
-			// the model. The connection is unaffected; only the label changes.
-			if m.connected && strings.HasPrefix(m.textarea.Value(), "!") {
-				stateText = "Shell mode"
-			}
-			leftStr = accentStyle.Render("⬢") + " " + m.styles.StatusLabel.Render(stateText)
+		stateText := "Connected"
+		if !m.connected {
+			stateText = "Disconnected"
 		}
+		// Shell mode: when the current input starts with "!", indicate
+		// that submitting will run it in the shell rather than prompt
+		// the model. The connection is unaffected; only the label changes.
+		if m.connected && strings.HasPrefix(m.textarea.Value(), "!") {
+			stateText = "Shell mode"
+		}
+		leftStr = accentStyle.Render("⬢") + " " + m.styles.StatusLabel.Render(stateText)
+	}
 	leftWidth := lipgloss.Width(leftStr)
 
 	// Right info parts (only when connected)

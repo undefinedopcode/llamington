@@ -25,7 +25,7 @@ type ANSIParserCells struct {
 	state       parseState
 	escapeSeq   []byte
 	buffer      *CellBuffer
-	utf8Buffer  []byte  // Buffer for accumulating UTF-8 bytes
+	utf8Buffer  []byte       // Buffer for accumulating UTF-8 bytes
 	ptyWriter   func([]byte) // Callback to write responses to PTY
 	debugLogger func(string) // Callback for debug logging
 }

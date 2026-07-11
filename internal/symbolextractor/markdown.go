@@ -127,7 +127,7 @@ func BuildMarkdownSymbolTree(source []rune) (*Symbol, error) {
 			prevLine := strings.TrimSpace(lines[lineNum-1])
 			// Make sure previous line wasn't empty, wasn't an ATX heading, and wasn't a code block delimiter
 			if prevLine != "" && !strings.HasPrefix(prevLine, "#") &&
-			   !strings.HasPrefix(prevLine, "```") && !strings.HasPrefix(prevLine, "~~~") {
+				!strings.HasPrefix(prevLine, "```") && !strings.HasPrefix(prevLine, "~~~") {
 				if isSetext1(line) {
 					// Level 1 heading with ===
 					// Create symbol for previous line

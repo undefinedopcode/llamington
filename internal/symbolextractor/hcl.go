@@ -8,31 +8,31 @@ import (
 // HCL/Terraform symbol types
 var (
 	// Block definitions
-	hclResourceBlockRe   = regexp.MustCompile(`^\s*(resource)\s+"([^"]+)"\s+"([^"]+)"`)
-	hclDataBlockRe       = regexp.MustCompile(`^\s*(data)\s+"([^"]+)"\s+"([^"]+)"`)
-	hclVariableBlockRe   = regexp.MustCompile(`^\s*(variable)\s+"([^"]+)"`)
-	hclOutputBlockRe     = regexp.MustCompile(`^\s*(output)\s+"([^"]+)"`)
-	hclLocalsBlockRe     = regexp.MustCompile(`^\s*(locals)\s*\{`)
-	hclModuleBlockRe     = regexp.MustCompile(`^\s*(module)\s+"([^"]+)"`)
-	hclProviderBlockRe   = regexp.MustCompile(`^\s*(provider)\s+"([^"]+)"`)
-	hclTerraformBlockRe  = regexp.MustCompile(`^\s*(terraform)\s*\{`)
+	hclResourceBlockRe  = regexp.MustCompile(`^\s*(resource)\s+"([^"]+)"\s+"([^"]+)"`)
+	hclDataBlockRe      = regexp.MustCompile(`^\s*(data)\s+"([^"]+)"\s+"([^"]+)"`)
+	hclVariableBlockRe  = regexp.MustCompile(`^\s*(variable)\s+"([^"]+)"`)
+	hclOutputBlockRe    = regexp.MustCompile(`^\s*(output)\s+"([^"]+)"`)
+	hclLocalsBlockRe    = regexp.MustCompile(`^\s*(locals)\s*\{`)
+	hclModuleBlockRe    = regexp.MustCompile(`^\s*(module)\s+"([^"]+)"`)
+	hclProviderBlockRe  = regexp.MustCompile(`^\s*(provider)\s+"([^"]+)"`)
+	hclTerraformBlockRe = regexp.MustCompile(`^\s*(terraform)\s*\{`)
 
 	// Nested blocks and arguments
-	hclProvisionerRe     = regexp.MustCompile(`^\s*(provisioner)\s+"([^"]+)"`)
-	hclBackendRe         = regexp.MustCompile(`^\s*(backend)\s+"([^"]+)"`)
-	hclDynamicBlockRe    = regexp.MustCompile(`^\s*(dynamic)\s+"([^"]+)"`)
+	hclProvisionerRe  = regexp.MustCompile(`^\s*(provisioner)\s+"([^"]+)"`)
+	hclBackendRe      = regexp.MustCompile(`^\s*(backend)\s+"([^"]+)"`)
+	hclDynamicBlockRe = regexp.MustCompile(`^\s*(dynamic)\s+"([^"]+)"`)
 
 	// Local variable definitions (inside locals block)
-	hclLocalVarRe        = regexp.MustCompile(`^\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*=`)
+	hclLocalVarRe = regexp.MustCompile(`^\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*=`)
 
 	// Block start/end
-	hclBlockStartRe      = regexp.MustCompile(`\{`)
-	hclBlockEndRe        = regexp.MustCompile(`\}`)
+	hclBlockStartRe = regexp.MustCompile(`\{`)
+	hclBlockEndRe   = regexp.MustCompile(`\}`)
 
 	// Comments
-	hclCommentRe         = regexp.MustCompile(`^\s*(#|//)`)
+	hclCommentRe           = regexp.MustCompile(`^\s*(#|//)`)
 	hclMultiCommentStartRe = regexp.MustCompile(`/\*`)
-	hclMultiCommentEndRe = regexp.MustCompile(`\*/`)
+	hclMultiCommentEndRe   = regexp.MustCompile(`\*/`)
 )
 
 // countBracesOutsideStrings counts occurrences of a brace character outside of quoted strings

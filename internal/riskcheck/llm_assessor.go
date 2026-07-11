@@ -22,11 +22,11 @@ import (
 // keeps the prompt small and the verdict cheap. All failure modes fail CLOSED
 // to VerdictAsk — the assessor never returns VerdictAllow on error.
 type LLMAssessor struct {
-	provider               agent.Provider
-	model                  string
+	provider                 agent.Provider
+	model                    string
 	allowConfidenceThreshold float64 // allow only if confidence >= this
-	timeout                time.Duration
-	denylistExtra          []*regexp.Regexp // user-supplied deny patterns
+	timeout                  time.Duration
+	denylistExtra            []*regexp.Regexp // user-supplied deny patterns
 }
 
 // AssessorOption configures an LLMAssessor.

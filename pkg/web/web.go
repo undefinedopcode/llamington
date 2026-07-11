@@ -284,7 +284,7 @@ func Search(query string, offset int, limit int) (*SearchResults, error) {
 
 	// Extract results
 	var results []SearchResult
-	
+
 	// Find result elements - DuckDuckGo HTML version uses .result class
 	doc.Find(".result").EachWithBreak(func(i int, s *goquery.Selection) bool {
 		// Skip if we've reached the limit
@@ -296,7 +296,7 @@ func Search(query string, offset int, limit int) (*SearchResults, error) {
 		titleSel := s.Find(".result__a")
 		title := titleSel.Text()
 		resultURL := ""
-		
+
 		// Extract URL from the href attribute
 		if href, ok := titleSel.Attr("href"); ok {
 			// URLs are in format: //duckduckgo.com/l/?uddg=ACTUAL_URL
@@ -343,7 +343,7 @@ func Search(query string, offset int, limit int) (*SearchResults, error) {
 
 			title := s.Find(".result-title").Text()
 			snippet := s.Find(".result-snippet").Text()
-			
+
 			var resultURL string
 			if href, ok := s.Find("a").First().Attr("href"); ok {
 				if strings.Contains(href, "uddg=") {
@@ -401,7 +401,7 @@ func SearchToMarkdown(results *SearchResults) string {
 	}
 
 	sb.WriteString(fmt.Sprintf("---\n"))
-	sb.WriteString(fmt.Sprintf("*Showing %d results (results %d-%d)*", 
+	sb.WriteString(fmt.Sprintf("*Showing %d results (results %d-%d)*",
 		len(results.Results), results.Offset+1, results.Offset+len(results.Results)))
 
 	return sb.String()

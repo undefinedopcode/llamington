@@ -58,8 +58,8 @@ type CellBuffer struct {
 	currentRev   bool
 
 	// Default colors (for reset operations)
-	defaultFg    tcell.Color
-	defaultBg    tcell.Color
+	defaultFg tcell.Color
+	defaultBg tcell.Color
 
 	// Cursor visibility and style
 	cursorVisible bool
@@ -67,17 +67,17 @@ type CellBuffer struct {
 	cursorColor   string // Cursor color in hex or named format
 
 	// Alternate screen buffer
-	altScreen    [][]Cell
-	altCursorX   int
-	altCursorY   int
-	usingAlt     bool
+	altScreen  [][]Cell
+	altCursorX int
+	altCursorY int
+	usingAlt   bool
 
 	// Scrollback buffer
-	scrollback     [][]Cell  // Ring buffer for history
-	scrollbackSize int       // Max scrollback lines
-	scrollbackHead int       // Current write position in ring buffer
+	scrollback      [][]Cell // Ring buffer for history
+	scrollbackSize  int      // Max scrollback lines
+	scrollbackHead  int      // Current write position in ring buffer
 	scrollbackCount int      // Number of lines in scrollback
-	viewportOffset int       // How far scrolled up (0 = viewing bottom/live)
+	viewportOffset  int      // How far scrolled up (0 = viewing bottom/live)
 
 	// Terminal metadata
 	windowTitle      string // Terminal window title
@@ -88,8 +88,8 @@ type CellBuffer struct {
 	onTitleChange func(windowTitle, tabTitle string)
 
 	// Synchronized update support
-	syncUpdateMode   bool      // Whether synchronized update is active
-	syncUpdateBuffer [][]Cell  // Buffer for pending updates during sync mode
+	syncUpdateMode   bool     // Whether synchronized update is active
+	syncUpdateBuffer [][]Cell // Buffer for pending updates during sync mode
 }
 
 // NewCellBuffer creates a new cell buffer with optional colors
@@ -109,28 +109,28 @@ func NewCellBuffer(cols, rows int, colors ...tcell.Color) *CellBuffer {
 	}
 
 	cb := &CellBuffer{
-		cols:           cols,
-		rows:           rows,
-		cells:          make([][]Cell, rows),
-		cursorX:        0,
-		cursorY:        0,
-		scrollTop:      0,
-		scrollBottom:   rows - 1,
-		currentFg:      defaultFg,
-		currentBg:      defaultBg,
-		defaultFg:      defaultFg,
-		defaultBg:      defaultBg,
-		cursorVisible:  true,
-		cursorStyle:    0, // Default: blinking block
-		cursorColor:    "", // Default: use terminal default
-		usingAlt:       false,
-		scrollbackSize: defaultScrollbackSize,
-		scrollback:     make([][]Cell, defaultScrollbackSize),
-		scrollbackHead: 0,
-		scrollbackCount: 0,
-		viewportOffset: 0,
-		windowTitle:    "",
-		tabTitle:       "",
+		cols:             cols,
+		rows:             rows,
+		cells:            make([][]Cell, rows),
+		cursorX:          0,
+		cursorY:          0,
+		scrollTop:        0,
+		scrollBottom:     rows - 1,
+		currentFg:        defaultFg,
+		currentBg:        defaultBg,
+		defaultFg:        defaultFg,
+		defaultBg:        defaultBg,
+		cursorVisible:    true,
+		cursorStyle:      0,  // Default: blinking block
+		cursorColor:      "", // Default: use terminal default
+		usingAlt:         false,
+		scrollbackSize:   defaultScrollbackSize,
+		scrollback:       make([][]Cell, defaultScrollbackSize),
+		scrollbackHead:   0,
+		scrollbackCount:  0,
+		viewportOffset:   0,
+		windowTitle:      "",
+		tabTitle:         "",
 		workingDirectory: "",
 	}
 
@@ -562,7 +562,7 @@ func (cb *CellBuffer) InsertChars(n int) {
 	if cb.cursorY >= 0 && cb.cursorY < cb.rows {
 		row := cb.cells[cb.cursorY]
 		// Shift characters to the right
-		for i := cb.cols - 1; i >= cb.cursorX + n && i >= n; i-- {
+		for i := cb.cols - 1; i >= cb.cursorX+n && i >= n; i-- {
 			if i-n >= 0 && i-n < cb.cols {
 				row[i] = row[i-n]
 			}

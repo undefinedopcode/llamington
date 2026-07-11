@@ -78,11 +78,11 @@ type ollamaFunction struct {
 
 // ollamaResponse is the response format from Ollama's /api/chat endpoint.
 type ollamaResponse struct {
-	Model     string        `json:"model"`
-	CreatedAt string        `json:"created_at"`
-	Message   ollamaMessage `json:"message"`
-	Done      bool          `json:"done"`
-	DoneReason string       `json:"done_reason,omitempty"`
+	Model      string        `json:"model"`
+	CreatedAt  string        `json:"created_at"`
+	Message    ollamaMessage `json:"message"`
+	Done       bool          `json:"done"`
+	DoneReason string        `json:"done_reason,omitempty"`
 
 	// Token counts (only in final response)
 	PromptEvalCount int `json:"prompt_eval_count,omitempty"`

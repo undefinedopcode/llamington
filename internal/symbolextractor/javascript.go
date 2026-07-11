@@ -4,7 +4,6 @@ import (
 	"unicode"
 )
 
-
 // javascript.go uses the common Symbol and Position types from common.go
 
 // JSParser maintains parsing state for JavaScript
@@ -277,10 +276,10 @@ func (p *JSParser) parseVariable() {
 		} else {
 			// Regular variable
 			symbol := &Symbol{
-				Name:   varType + " " + name,
-				Type:   SymbolVariable,
+				Name:     varType + " " + name,
+				Type:     SymbolVariable,
 				Position: startPos,
-				Parent: p.current,
+				Parent:   p.current,
 			}
 			p.current.Children = append(p.current.Children, symbol)
 
@@ -291,10 +290,10 @@ func (p *JSParser) parseVariable() {
 	} else {
 		// Variable without initialization
 		symbol := &Symbol{
-			Name:   varType + " " + name,
-			Type:   SymbolVariable,
+			Name:     varType + " " + name,
+			Type:     SymbolVariable,
 			Position: startPos,
-			Parent: p.current,
+			Parent:   p.current,
 		}
 		p.current.Children = append(p.current.Children, symbol)
 		p.skipToStatementEnd()

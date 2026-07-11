@@ -57,9 +57,9 @@ type openaiMessage struct {
 }
 
 type openaiToolCall struct {
-	ID       string             `json:"id"`
-	Type     string             `json:"type"`
-	Function openaiFunction     `json:"function"`
+	ID       string         `json:"id"`
+	Type     string         `json:"type"`
+	Function openaiFunction `json:"function"`
 }
 
 type openaiFunction struct {

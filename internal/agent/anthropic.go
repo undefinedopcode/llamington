@@ -39,13 +39,13 @@ func NewAnthropicProvider(baseURL, apiKey string) *AnthropicProvider {
 // Anthropic API types
 
 type anthropicRequest struct {
-	Model       string                 `json:"model"`
-	System      any                    `json:"system,omitempty"` // string or []anthropicContentBlock (for cache_control)
-	Messages    []anthropicMessage     `json:"messages"`
-	Tools       []anthropicTool        `json:"tools,omitempty"`
-	Stream      bool                   `json:"stream"`
-	MaxTokens   int                    `json:"max_tokens"`
-	Temperature *float64               `json:"temperature,omitempty"`
+	Model       string             `json:"model"`
+	System      any                `json:"system,omitempty"` // string or []anthropicContentBlock (for cache_control)
+	Messages    []anthropicMessage `json:"messages"`
+	Tools       []anthropicTool    `json:"tools,omitempty"`
+	Stream      bool               `json:"stream"`
+	MaxTokens   int                `json:"max_tokens"`
+	Temperature *float64           `json:"temperature,omitempty"`
 }
 
 // anthropicCacheControl marks a content block for prompt caching.
@@ -114,10 +114,10 @@ type anthropicStreamEvent struct {
 }
 
 type anthropicDelta struct {
-	Type           string `json:"type"`
-	Text           string `json:"text,omitempty"`
-	PartialJSON    string `json:"partial_json,omitempty"`
-	StopReason     string `json:"stop_reason,omitempty"`
+	Type        string `json:"type"`
+	Text        string `json:"text,omitempty"`
+	PartialJSON string `json:"partial_json,omitempty"`
+	StopReason  string `json:"stop_reason,omitempty"`
 }
 
 // anthropicMaxRetries is the maximum number of retries for rate-limited requests.
@@ -268,7 +268,7 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req *ChatRequest, cb
 		switch currentEventType {
 		case "message_start":
 			var event struct {
-				Type    string           `json:"type"`
+				Type    string            `json:"type"`
 				Message anthropicResponse `json:"message"`
 			}
 			if err := json.Unmarshal([]byte(data), &event); err != nil {

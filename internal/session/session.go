@@ -18,9 +18,9 @@ type Session struct {
 	CWD                 string
 	MCPServers          []acp.MCPServer
 	ClientCaps          *acp.ClientCapabilities
-	HiddenTools         []string // Tools to hide from the LLM
-	MaxTurns            int      // Maximum agent turns per prompt
-	AllowedBashPrefixes []string                  // Bash command prefixes to auto-approve
+	HiddenTools         []string                   // Tools to hide from the LLM
+	MaxTurns            int                        // Maximum agent turns per prompt
+	AllowedBashPrefixes []string                   // Bash command prefixes to auto-approve
 	AutoMode            *acp.SessionAutoModeConfig // LLM risk-assessment config for bash
 	CreatedAt           time.Time
 

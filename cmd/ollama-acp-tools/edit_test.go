@@ -74,11 +74,11 @@ func TestNormalizeWhitespace(t *testing.T) {
 
 func TestFindFuzzyWhitespaceMatch(t *testing.T) {
 	tests := []struct {
-		name          string
-		content       string
-		target        string
-		expectFound   bool
-		expectMatch   string
+		name        string
+		content     string
+		target      string
+		expectFound bool
+		expectMatch string
 	}{
 		{
 			name:        "exact match returns exact",

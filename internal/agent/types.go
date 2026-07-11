@@ -38,18 +38,18 @@ const (
 
 // Message represents a conversation message.
 type Message struct {
-	Role       Role        `json:"role"`
-	Content    string      `json:"content,omitempty"`
-	ToolCalls  []ToolCall  `json:"tool_calls,omitempty"`
-	ToolCallID string      `json:"tool_call_id,omitempty"` // For tool result messages
-	Name       string      `json:"name,omitempty"`         // Tool name for tool results
+	Role       Role       `json:"role"`
+	Content    string     `json:"content,omitempty"`
+	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string     `json:"tool_call_id,omitempty"` // For tool result messages
+	Name       string     `json:"name,omitempty"`         // Tool name for tool results
 }
 
 // ToolCall represents a tool invocation requested by the model.
 type ToolCall struct {
-	ID       string          `json:"id"`
-	Name     string          `json:"name"`
-	Args     json.RawMessage `json:"arguments"`
+	ID   string          `json:"id"`
+	Name string          `json:"name"`
+	Args json.RawMessage `json:"arguments"`
 }
 
 // Tool represents an available tool.
@@ -83,11 +83,11 @@ type ChatResponse struct {
 
 // Usage contains token usage information.
 type Usage struct {
-	PromptTokens         int `json:"prompt_tokens"`
-	CompletionTokens     int `json:"completion_tokens"`
-	TotalTokens          int `json:"total_tokens"`
-	CacheWriteTokens     int `json:"cache_write_tokens,omitempty"`     // Anthropic: tokens written to cache
-	CacheReadTokens      int `json:"cache_read_tokens,omitempty"`      // Anthropic: tokens read from cache
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	TotalTokens      int `json:"total_tokens"`
+	CacheWriteTokens int `json:"cache_write_tokens,omitempty"` // Anthropic: tokens written to cache
+	CacheReadTokens  int `json:"cache_read_tokens,omitempty"`  // Anthropic: tokens read from cache
 }
 
 // StreamCallback is called for each chunk during streaming.

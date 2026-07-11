@@ -25,17 +25,17 @@ type MemoryRecallFunc func(ctx context.Context, prompt string, topK int) string
 
 // Agent orchestrates the LLM conversation loop.
 type Agent struct {
-	provider       Provider
-	model          string
-	systemPrompt   string
-	tools          []Tool
-	messages       []Message
-	maxTurns       int             // Maximum agent turns (0 = unlimited)
-	numCtx         int             // Context size for Ollama
-	contextManager *ContextManager // Manages token counting and truncation
-	maxToolResult  int             // Max tokens for tool results (0 = no limit)
-	ragQuery       RAGQueryFunc    // Optional RAG query function
-	ragMaxK        int             // Max fragments for RAG queries
+	provider            Provider
+	model               string
+	systemPrompt        string
+	tools               []Tool
+	messages            []Message
+	maxTurns            int              // Maximum agent turns (0 = unlimited)
+	numCtx              int              // Context size for Ollama
+	contextManager      *ContextManager  // Manages token counting and truncation
+	maxToolResult       int              // Max tokens for tool results (0 = no limit)
+	ragQuery            RAGQueryFunc     // Optional RAG query function
+	ragMaxK             int              // Max fragments for RAG queries
 	memoryRecall        MemoryRecallFunc // Optional auto memory recall function
 	memoryMaxK          int              // Max memories for auto recall
 	memoryRecallEnabled bool             // Whether auto recall is active (toggleable at runtime)

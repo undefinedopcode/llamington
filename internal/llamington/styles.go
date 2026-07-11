@@ -1,6 +1,9 @@
 package llamington
 
-import "github.com/charmbracelet/lipgloss"
+import (
+	chromastyles "github.com/alecthomas/chroma/v2/styles"
+	"github.com/charmbracelet/lipgloss"
+)
 
 // Styles holds all UI styles.
 type Styles struct {
@@ -50,47 +53,111 @@ type Styles struct {
 	StatusAccent lipgloss.Style // Blue accent for hexagon, fill, gradient
 	StatusLabel  lipgloss.Style // Bold white for connection label
 	StatusInfo   lipgloss.Style // Dimmer for right-side info (model, branch, turns)
+
+	// Spinner style (streaming activity indicator)
+	Spinner lipgloss.Style
+
+	// Startup banner (lamington logo + session info)
+	BannerLogo    lipgloss.Style // ASCII art (chocolate cube)
+	BannerTitle   lipgloss.Style // "Llamington" wordmark
+	BannerVersion lipgloss.Style // version + muted labels
+	BannerModel   lipgloss.Style // active model name
+	BannerDir     lipgloss.Style // working directory
+	BannerTip     lipgloss.Style // rotating tip line
+
+	// ChromaStyle is the chroma syntax-highlighting style name for this theme
+	// (used for both inline code fences via glamour and diff/code highlighting).
+	// It must be a style registered in the chroma v2 styles registry; see
+	// chromaStyleName for the validated fallback behaviour.
+	ChromaStyle string
 }
 
 // ThemeNames returns all available theme names.
 var ThemeNames = []string{"default", "light", "dracula", "solarized", "monokai", "nord", "gruvbox", "tokyonight", "catppuccin", "onedark", "github"}
 
 // IsLightTheme returns true if the theme name is a light background theme.
+// Note: "solarized" is Solarized *Dark* (base03 background), so it is a dark
+// theme despite the name; only "light" is a light-background theme.
 func IsLightTheme(name string) bool {
-	return name == "light" || name == "solarized"
+	return name == "light"
 }
 
 // GetTheme returns styles for the given theme name.
 func GetTheme(name string) Styles {
+	var s Styles
 	switch name {
 	case "light":
-		return lightTheme()
+		s = lightTheme()
 	case "dracula":
-		return draculaTheme()
+		s = draculaTheme()
 	case "solarized":
-		return solarizedTheme()
+		s = solarizedTheme()
 	case "monokai":
-		return monokaiTheme()
+		s = monokaiTheme()
 	case "nord":
-		return nordTheme()
+		s = nordTheme()
 	case "gruvbox":
-		return gruvboxTheme()
+		s = gruvboxTheme()
 	case "tokyonight":
-		return tokyonightTheme()
+		s = tokyonightTheme()
 	case "catppuccin":
-		return catppuccinTheme()
+		s = catppuccinTheme()
 	case "onedark":
-		return onedarkTheme()
+		s = onedarkTheme()
 	case "github":
-		return githubDarkTheme()
+		s = githubDarkTheme()
 	default:
-		return DefaultStyles()
+		s = DefaultStyles()
 	}
+	return withDerivedStyles(name, s)
+}
+
+// withDerivedStyles fills in the spinner and banner styles that are not written
+// out per-theme, deriving their colors from the theme's existing semantic
+// styles so a single palette drives every renderer. It also normalizes the
+// ChromaStyle to a name that is actually registered in the chroma v2 registry.
+func withDerivedStyles(name string, s Styles) Styles {
+	s.ChromaStyle = chromaStyleName(s.ChromaStyle, IsLightTheme(name))
+
+	// Spinner tracks the status accent (blue-ish in most palettes).
+	s.Spinner = lipgloss.NewStyle().Foreground(s.StatusAccent.GetForeground())
+
+	// Banner elements map onto existing palette slots:
+	//   logo  -> assistant accent (warm brand color)
+	//   title -> user accent (brand), bold
+	//   info  -> muted summary color
+	//   model -> reasoning/info accent
+	//   dir   -> green
+	//   tip   -> emphasis/highlight
+	s.BannerLogo = lipgloss.NewStyle().Foreground(s.AssistantLabel.GetForeground())
+	s.BannerTitle = lipgloss.NewStyle().Bold(true).Foreground(s.UserLabel.GetForeground())
+	s.BannerVersion = lipgloss.NewStyle().Foreground(s.ToolSummary.GetForeground())
+	s.BannerModel = lipgloss.NewStyle().Foreground(s.ReasoningText.GetForeground())
+	s.BannerDir = lipgloss.NewStyle().Foreground(s.ToolAccentGreen.GetForeground())
+	s.BannerTip = lipgloss.NewStyle().Foreground(s.ToolEmphasis.GetForeground())
+	return s
+}
+
+// chromaStyleName validates a desired chroma style name against the chroma v2
+// registry and falls back to a sensible default (github for light themes,
+// monokai for dark) when the requested style is unavailable. This keeps syntax
+// highlighting coherent even if a chroma release drops a style we reference.
+func chromaStyleName(desired string, isLight bool) string {
+	if desired != "" {
+		if _, ok := chromastyles.Registry[desired]; ok {
+			return desired
+		}
+	}
+	if isLight {
+		return "github"
+	}
+	return "monokai"
 }
 
 // DefaultStyles returns the default dark theme.
 func DefaultStyles() Styles {
 	return Styles{
+		ChromaStyle: "monokai",
 		UserLabel: lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#87CEEB")).
 			Bold(true),
@@ -193,6 +260,7 @@ func DefaultStyles() Styles {
 // lightTheme returns a light background theme.
 func lightTheme() Styles {
 	return Styles{
+		ChromaStyle: "github",
 		UserLabel: lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#0066CC")).
 			Bold(true),
@@ -307,6 +375,7 @@ func draculaTheme() Styles {
 	_ = yellow // defined for palette completeness
 
 	return Styles{
+		ChromaStyle: "dracula",
 		UserLabel: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(cyan)).
 			Bold(true),
@@ -423,6 +492,7 @@ func solarizedTheme() Styles {
 	_, _, _ = orange, magenta, yellow // defined for palette completeness
 
 	return Styles{
+		ChromaStyle: "solarized-dark",
 		UserLabel: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(blue)).
 			Bold(true),
@@ -473,11 +543,13 @@ func solarizedTheme() Styles {
 			Foreground(lipgloss.Color(green)),
 		ToolDiffRemove: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(red)),
-		ToolDiffAddBg:          "#e2f0d4",
-		ToolDiffRemoveBg:       "#f0d4d4",
-		ToolDiffAddLineNum:     "#1a6b1a", // Darker green for light theme
-		ToolDiffRemoveLineNum:  "#8b1a1a", // Darker red for light theme
-		ToolDiffContextLineNum: "#999999",
+		// Solarized is a DARK theme (base03 background): diff backgrounds are
+		// dark tints derived from base02 (#073642), not light pastels.
+		ToolDiffAddBg:          "#0a3d2a", // base02 nudged green
+		ToolDiffRemoveBg:       "#3d1e28", // base02 nudged red
+		ToolDiffAddLineNum:     "#7acc7a",
+		ToolDiffRemoveLineNum:  "#cc7a7a",
+		ToolDiffContextLineNum: "#666666",
 		ToolStderr: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(red)),
 
@@ -536,6 +608,7 @@ func monokaiTheme() Styles {
 	_ = yellow // defined for palette completeness
 
 	return Styles{
+		ChromaStyle: "monokai",
 		UserLabel: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(cyan)).
 			Bold(true),
@@ -649,6 +722,7 @@ func nordTheme() Styles {
 	aurora3 := "#a3be8c" // green
 
 	return Styles{
+		ChromaStyle: "nord",
 		UserLabel: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(frost1)).
 			Bold(true),
@@ -760,6 +834,7 @@ func gruvboxTheme() Styles {
 	blue := "#83a598"
 
 	return Styles{
+		ChromaStyle: "gruvbox",
 		UserLabel: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(blue)).
 			Bold(true),
@@ -872,6 +947,7 @@ func tokyonightTheme() Styles {
 	purple := "#bb9af7"
 
 	return Styles{
+		ChromaStyle: "tokyonight-night",
 		UserLabel: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(cyan)).
 			Bold(true),
@@ -986,6 +1062,7 @@ func catppuccinTheme() Styles {
 	mauve := "#cba6f7"
 
 	return Styles{
+		ChromaStyle: "catppuccin-mocha",
 		UserLabel: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(blue)).
 			Bold(true),
@@ -1098,6 +1175,7 @@ func onedarkTheme() Styles {
 	orange := "#d19a66"
 
 	return Styles{
+		ChromaStyle: "onedark",
 		UserLabel: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(blue)).
 			Bold(true),
@@ -1209,6 +1287,7 @@ func githubDarkTheme() Styles {
 	purple := "#a371f7"
 
 	return Styles{
+		ChromaStyle: "github-dark",
 		UserLabel: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(blue)).
 			Bold(true),

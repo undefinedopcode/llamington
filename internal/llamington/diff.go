@@ -103,7 +103,7 @@ func (m Model) renderDiffBlock(b *strings.Builder, oldStr, newStr, filePath, ind
 			if startLine > 0 {
 				lineNum = oldLineNum
 			}
-			highlighted := highlightDiffLine(lineNum, gutterWidth, op.Content, " ", filePath, m.themeName, "", m.styles.ToolDiffContextLineNum, diffWidth)
+			highlighted := highlightDiffLine(lineNum, gutterWidth, op.Content, " ", filePath, m.styles.ChromaStyle, "", m.styles.ToolDiffContextLineNum, diffWidth)
 			b.WriteString(indent)
 			b.WriteString(highlighted)
 			b.WriteString("\n")
@@ -114,7 +114,7 @@ func (m Model) renderDiffBlock(b *strings.Builder, oldStr, newStr, filePath, ind
 			if startLine > 0 {
 				lineNum = oldLineNum
 			}
-			highlighted := highlightDiffLine(lineNum, gutterWidth, op.Content, "-", filePath, m.themeName, m.styles.ToolDiffRemoveBg, m.styles.ToolDiffRemoveLineNum, diffWidth)
+			highlighted := highlightDiffLine(lineNum, gutterWidth, op.Content, "-", filePath, m.styles.ChromaStyle, m.styles.ToolDiffRemoveBg, m.styles.ToolDiffRemoveLineNum, diffWidth)
 			b.WriteString(indent)
 			b.WriteString(highlighted)
 			b.WriteString("\n")
@@ -124,7 +124,7 @@ func (m Model) renderDiffBlock(b *strings.Builder, oldStr, newStr, filePath, ind
 			if startLine > 0 {
 				lineNum = newLineNum
 			}
-			highlighted := highlightDiffLine(lineNum, gutterWidth, op.Content, "+", filePath, m.themeName, m.styles.ToolDiffAddBg, m.styles.ToolDiffAddLineNum, diffWidth)
+			highlighted := highlightDiffLine(lineNum, gutterWidth, op.Content, "+", filePath, m.styles.ChromaStyle, m.styles.ToolDiffAddBg, m.styles.ToolDiffAddLineNum, diffWidth)
 			b.WriteString(indent)
 			b.WriteString(highlighted)
 			b.WriteString("\n")

@@ -26,10 +26,12 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/glamour"
+	gansi "github.com/charmbracelet/glamour/ansi"
 	gstyles "github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/reflow/wordwrap"
+	"github.com/muesli/termenv"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
 	"github.com/undefinedopcode/ollama-acp/internal/rag"
@@ -208,6 +210,15 @@ type Model struct {
 	// Track if banner has been shown
 	bannerShown bool
 
+	// Banner random state. The face, tip and sprinkle rows are chosen once
+	// when a banner marker is created so the banner stays stable across
+	// re-renders (keystrokes, resize, /theme); styling and wrapping are then
+	// applied fresh from the current theme/width inside renderChat.
+	bannerFace  string
+	bannerTip   string
+	bannerLine2 string
+	bannerLine4 string
+
 	// Custom commands loaded from .llamington/commands/
 	customCommands []CustomCommand
 
@@ -256,7 +267,6 @@ func NewModel(client *Client, handlers *Handlers, config *Config, teaChan chan t
 		Frames: []string{"⣾ ", "⣽ ", "⣻ ", "⢿ ", "⡿ ", "⣟ ", "⣯ ", "⣷ "},
 		FPS:    time.Second / 4, // 4 FPS — gentle on CPU while still animated
 	}
-	sp.Style = lipgloss.NewStyle().Foreground(lipgloss.Color("#00BFFF"))
 
 	// Load theme from config or use default
 	themeName := config.Theme
@@ -264,6 +274,7 @@ func NewModel(client *Client, handlers *Handlers, config *Config, teaChan chan t
 		themeName = "default"
 	}
 	styles := GetTheme(themeName)
+	sp.Style = styles.Spinner
 
 	// Load input history
 	history := NewHistory(500)
@@ -565,11 +576,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Show banner on first size message (before connection completes)
 		if !m.bannerShown {
 			m.bannerShown = true
-			m.messages = append(m.messages, ChatMessage{
-				Role:      "banner",
-				Content:   m.renderBanner(),
-				Timestamp: time.Now(),
-			})
+			m.messages = append(m.messages, m.bannerMessage())
 			// Add client-side commands immediately so /exit works even if connection fails
 			m.commands = append(m.commands,
 				acp.SlashCommand{
@@ -865,11 +872,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			})
 		} else {
 			// Clear current messages and load conversation
-			m.messages = []ChatMessage{{
-				Role:      "banner",
-				Content:   m.renderBanner(),
-				Timestamp: time.Now(),
-			}}
+			m.messages = []ChatMessage{m.bannerMessage()}
 			m.messages = append(m.messages, ChatMessage{
 				Role:      "command",
 				Content:   fmt.Sprintf("Resumed session with %d messages.", len(msg.Messages)),
@@ -953,11 +956,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.streamBuffer.Reset()
 		m.toolCalls = make(map[string]*ToolCallState)
 		// Add banner with new model
-		m.messages = append(m.messages, ChatMessage{
-			Role:      "banner",
-			Content:   m.renderBanner(),
-			Timestamp: time.Now(),
-		})
+		m.messages = append(m.messages, m.bannerMessage())
 		m.messages = append(m.messages, ChatMessage{
 			Role:      "system",
 			Content:   fmt.Sprintf("Switched to model: %s", msg.ModelName),
@@ -1249,7 +1248,11 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 
 		m.styles = newStyles
 		m.themeName = themeName
+		m.spinner.Style = newStyles.Spinner
 		m.updateMarkdownRenderer() // Update glamour style for new theme
+		// The cached streaming transcript prefix was rendered with the old
+		// theme's styles and must be rebuilt (mirrors the resize path).
+		m.streamStaticValid = false
 
 		// Persist to config
 		if err := m.config.SetTheme(themeName); err != nil {
@@ -1540,6 +1543,11 @@ func (m *Model) updateMarkdownRenderer() {
 	margin := uint(0)
 	cfg.Document.Margin = &margin
 
+	// Recolor the stock config from the active theme so headings, links,
+	// blockquotes and fenced code follow /theme instead of the fixed
+	// dark/light palette.
+	m.applyThemeToMarkdown(&cfg)
+
 	renderer, _ := glamour.NewTermRenderer(
 		glamour.WithStyles(cfg),
 		glamour.WithWordWrap(width),
@@ -1547,18 +1555,61 @@ func (m *Model) updateMarkdownRenderer() {
 	m.mdRenderer = renderer
 }
 
+// applyThemeToMarkdown overrides heading, link, blockquote and code-fence
+// colors on a glamour StyleConfig from the current theme's palette. Heading
+// colors reuse the assistant accent, links the user accent, blockquotes the
+// muted summary color, and code fences the theme's chroma style (THEME-2). Only
+// non-empty overrides are applied so the stock config supplies the rest.
+func (m *Model) applyThemeToMarkdown(cfg *gansi.StyleConfig) {
+	heading := fgHexString(m.styles.AssistantLabel)
+	link := fgHexString(m.styles.UserLabel)
+	quote := fgHexString(m.styles.ToolSummary)
+
+	setColor := func(p *gansi.StylePrimitive, hex string) {
+		if hex == "" {
+			return
+		}
+		c := hex
+		p.Color = &c
+	}
+
+	if heading != "" {
+		for _, h := range []*gansi.StyleBlock{&cfg.H1, &cfg.H2, &cfg.H3, &cfg.H4, &cfg.H5, &cfg.H6} {
+			setColor(&h.StylePrimitive, heading)
+		}
+	}
+	setColor(&cfg.Link, link)
+	setColor(&cfg.BlockQuote.StylePrimitive, quote)
+
+	// Route fenced code blocks through the theme's chroma style. Clearing
+	// Chroma forces glamour to honor Theme (a non-nil Chroma overrides it).
+	cfg.CodeBlock.Chroma = nil
+	cfg.CodeBlock.Theme = m.styles.ChromaStyle
+}
+
+// fgHexString returns the hex string of a lipgloss style's foreground color, or
+// "" if it is unset or not a plain hex color. All theme styles set foregrounds
+// via lipgloss.Color("#..."), so this recovers the palette slot for renderers
+// (glamour) that need raw hex rather than a lipgloss style.
+func fgHexString(s lipgloss.Style) string {
+	if c, ok := s.GetForeground().(lipgloss.Color); ok {
+		return string(c)
+	}
+	return ""
+}
+
 // highlightLine applies chroma syntax highlighting to a single line of code.
-// It uses the filename to detect the language and picks a chroma style based
-// on whether the current theme is light or dark. On any error it returns the
-// original code unmodified.
-func highlightLine(code, filename, themeName string) string {
-	return highlightLineWithBackground(code, filename, themeName, "", 0)
+// It uses the filename to detect the language and highlights with the given
+// chroma style name (from the active theme's Styles.ChromaStyle). On any error
+// it returns the original code unmodified.
+func highlightLine(code, filename, chromaStyle string) string {
+	return highlightLineWithBackground(code, filename, chromaStyle, "", 0)
 }
 
 // highlightDiffLine renders a diff line with line number and +/- prefix inside the colored background.
 // The line number is colored with lineNumFg (e.g., light red for removals, light green for additions).
 // The diffPrefix should be "-" or "+" to indicate removal or addition.
-func highlightDiffLine(lineNum, lineNumWidth int, line, diffPrefix, filename, themeName, bgColor, lineNumFg string, padWidth int) string {
+func highlightDiffLine(lineNum, lineNumWidth int, line, diffPrefix, filename, chromaStyle, bgColor, lineNumFg string, padWidth int) string {
 	// Expand tabs in the line content
 	line = expandTabs(line, 4)
 
@@ -1585,7 +1636,7 @@ func highlightDiffLine(lineNum, lineNumWidth int, line, diffPrefix, filename, th
 
 	// Build the code part for syntax highlighting (just the content, no diff prefix)
 	// This will be padded to fill the remaining width after line number and diff prefix
-	highlighted := highlightLineWithBackground(line, filename, themeName, bgColor, padWidth-lineNumAreaWidth-2)
+	highlighted := highlightLineWithBackground(line, filename, chromaStyle, bgColor, padWidth-lineNumAreaWidth-2)
 
 	var result strings.Builder
 
@@ -1613,6 +1664,18 @@ func highlightDiffLine(lineNum, lineNumWidth int, line, diffPrefix, filename, th
 	return result.String()
 }
 
+// chromaFormatterName returns the chroma formatter to use for syntax
+// highlighting. When the terminal supports truecolor we use terminal16m so
+// token colors are emitted as 24-bit (matching the 24-bit diff backgrounds);
+// otherwise we fall back to the 256-color formatter which lipgloss/termenv can
+// degrade further if needed.
+func chromaFormatterName() string {
+	if lipgloss.ColorProfile() == termenv.TrueColor {
+		return "terminal16m"
+	}
+	return "terminal256"
+}
+
 // hexToAnsiForeground converts a hex color like "#ff8888" to a 24-bit true-color
 // ANSI foreground sequence. Returns an empty string if the color cannot be parsed.
 func hexToAnsiForeground(hexColor string) string {
@@ -1628,7 +1691,7 @@ func hexToAnsiForeground(hexColor string) string {
 // output to inject the background after every ANSI reset, ensuring the background persists
 // through syntax highlighting segments. If padWidth > 0, the line is right-padded with spaces
 // so the background extends to the given visible width.
-func highlightLineWithBackground(code, filename, themeName, bgColor string, padWidth int) string {
+func highlightLineWithBackground(code, filename, chromaStyle, bgColor string, padWidth int) string {
 	// Expand tabs to spaces so visible width matches byte length for
 	// consistent truncation and right-margin padding.
 	code = expandTabs(code, 4)
@@ -1638,13 +1701,13 @@ func highlightLineWithBackground(code, filename, themeName, bgColor string, padW
 		lexer = lexers.Fallback
 	}
 
-	styleName := "monokai"
-	if IsLightTheme(themeName) {
-		styleName = "github"
+	styleName := chromaStyle
+	if styleName == "" {
+		styleName = "monokai"
 	}
 	style := styles.Get(styleName)
 
-	formatter := formatters.Get("terminal256")
+	formatter := formatters.Get(chromaFormatterName())
 
 	iter, err := lexer.Tokenise(nil, code)
 	if err != nil {
@@ -2706,7 +2769,7 @@ func (m Model) renderChat() string {
 
 		switch msg.Role {
 		case "banner":
-			b.WriteString(msg.Content)
+			b.WriteString(m.renderBanner())
 		case "user":
 			b.WriteString(m.styles.UserLabel.Render("❱ "))
 			wrapped := wordwrap.String(msg.Content, wrapWidth-5)
@@ -2822,8 +2885,11 @@ func (m Model) formatConnectionError(err error) string {
 	return b.String()
 }
 
-func (m Model) renderBanner() string {
-	// Random lamington faces - different expressions each time
+// initBannerState chooses the banner's random elements (face, tip, and the two
+// sprinkle rows) once. It is called whenever a banner marker is added to the
+// chat so those elements stay fixed while the banner restyles/rewraps on
+// /theme and resize.
+func (m *Model) initBannerState() {
 	faces := []string{
 		"◠  ‿  ◠", // happy
 		"◉  ◡  ◉", // excited
@@ -2834,9 +2900,8 @@ func (m Model) renderBanner() string {
 		"◉  ◠  ◉", // surprised
 		"◠  ▽  ◠", // content
 	}
-	face := faces[rand.Intn(len(faces))]
+	m.bannerFace = faces[rand.Intn(len(faces))]
 
-	// Random tips that rotate each session
 	tips := []string{
 		"Press Ctrl+O to switch models",
 		"Type / to open the command picker",
@@ -2849,33 +2914,44 @@ func (m Model) renderBanner() string {
 		"Try Shift+Tab to expand all tool details",
 		"Use /tasks to check background operations",
 	}
-	tip := tips[rand.Intn(len(tips))]
+	m.bannerTip = tips[rand.Intn(len(tips))]
 
-	// Generate random sprinkle positions for coconut flakes
-	// The ░ characters are at positions 1-9 in lines 2 and 4
+	// Generate random sprinkle positions for coconut flakes.
 	sprinkleChars := []string{"░", "·", "•", "°"}
-
-	// Line 2 sprinkles (top chocolate layer)
-	line2 := "│"
-	for i := 0; i < 9; i++ {
-		if rand.Intn(4) == 0 {
-			line2 += sprinkleChars[rand.Intn(len(sprinkleChars))]
-		} else {
-			line2 += "░"
+	sprinkleRow := func() string {
+		row := "│"
+		for i := 0; i < 9; i++ {
+			if rand.Intn(4) == 0 {
+				row += sprinkleChars[rand.Intn(len(sprinkleChars))]
+			} else {
+				row += "░"
+			}
 		}
+		return row + "│"
 	}
-	line2 += "│"
+	m.bannerLine2 = sprinkleRow()
+	m.bannerLine4 = sprinkleRow()
+}
 
-	// Line 4 sprinkles (bottom chocolate layer)
-	line4 := "│"
-	for i := 0; i < 9; i++ {
-		if rand.Intn(4) == 0 {
-			line4 += sprinkleChars[rand.Intn(len(sprinkleChars))]
-		} else {
-			line4 += "░"
-		}
+// bannerMessage seeds the banner's random state and returns the role-only chat
+// marker for it. The actual styling/wrapping happens in renderBanner at render
+// time so the banner tracks the current theme and terminal width.
+func (m *Model) bannerMessage() ChatMessage {
+	m.initBannerState()
+	return ChatMessage{Role: "banner", Timestamp: time.Now()}
+}
+
+func (m Model) renderBanner() string {
+	// Fall back to freshly generated state if a banner marker predates the
+	// stored state (e.g. a resumed session before initBannerState ran).
+	face := m.bannerFace
+	line2 := m.bannerLine2
+	line4 := m.bannerLine4
+	tip := m.bannerTip
+	if face == "" {
+		m.initBannerState()
+		face, line2, line4, tip = m.bannerFace, m.bannerLine2, m.bannerLine4, m.bannerTip
 	}
-	line4 += "│"
 
 	// Cute lamington ASCII art - a happy chocolate-coated coconut cube
 	logoLines := []string{
@@ -2886,33 +2962,15 @@ func (m Model) renderBanner() string {
 		"╰─O─────O─╯",
 	}
 
-	logoStyle := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#AB4513")) // Chocolate brown
-
-	title := lipgloss.NewStyle().
-		Bold(true).
-		Foreground(lipgloss.Color("#FFB6C1")). // Pink
-		Render("Llamington")
-
-	version := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#888888")).
-		Render("v" + Version)
-
-	labelStyle := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#888888"))
+	logoStyle := m.styles.BannerLogo
+	title := m.styles.BannerTitle.Render("Llamington")
+	version := m.styles.BannerVersion.Render("v" + Version)
+	labelStyle := m.styles.BannerVersion
 
 	activeModel := m.config.ActiveModel()
-	model := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#87CEEB")).
-		Render(activeModel.Name)
-
-	cwd := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#98FB98")).
-		Render(m.cwd)
-
-	tipStyle := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#FFD700")). // Gold
-		Render("💡 " + tip)
+	model := m.styles.BannerModel.Render(activeModel.Name)
+	cwd := m.styles.BannerDir.Render(m.cwd)
+	tipStyle := m.styles.BannerTip.Render("💡 " + tip)
 
 	// Text lines to show next to the logo
 	textLines := []string{
@@ -3406,7 +3464,7 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 	}
 
 	var b strings.Builder
-	detailStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#888888"))
+	detailStyle := m.styles.ToolDetailText
 
 	switch {
 	case strings.Contains(name, "bash"):
@@ -4062,7 +4120,7 @@ func (m Model) preparePermissionContent() []string {
 		if oldStr != "" || newStr != "" {
 			ops := diffLines(strings.Split(oldStr, "\n"), strings.Split(newStr, "\n"))
 			for _, op := range ops {
-				highlighted := highlightLine(op.Content, filePath, m.themeName)
+				highlighted := highlightLine(op.Content, filePath, m.styles.ChromaStyle)
 				switch op.Kind {
 				case DiffEqual:
 					lines = append(lines, m.styles.ToolDetailText.Render("  "+highlighted))
@@ -4118,7 +4176,7 @@ func (m Model) preparePermissionContent() []string {
 		if newContent != "" {
 			lines = append(lines, m.styles.ToolSummary.Render("New content:"))
 			for _, line := range strings.Split(newContent, "\n") {
-				highlighted := highlightLine(line, filePath, m.themeName)
+				highlighted := highlightLine(line, filePath, m.styles.ChromaStyle)
 				lines = append(lines, m.styles.ToolDiffAdd.Render("+ "+highlighted))
 			}
 		}

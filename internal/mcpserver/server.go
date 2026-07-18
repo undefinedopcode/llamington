@@ -99,6 +99,22 @@ func createSessionTool() mcp.Tool {
 					"type":        "integer",
 					"description": "Maximum agent turns per prompt (0 = use config default).",
 				},
+				"mcp_servers": map[string]any{
+					"type":        "array",
+					"description": "Extra MCP tool servers to connect for this session (in addition to the built-in file/shell tools). Each entry is {name, command, args, env, type} for stdio or {name, url, headers, type} for http. When omitted, the server's config mcpServers are used; pass an empty array [] to connect none.",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"name":    map[string]any{"type": "string"},
+							"command": map[string]any{"type": []any{"string", "array"}, "items": map[string]any{"type": "string"}, "description": "Executable, or [exe, arg1, ...]."},
+							"args":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+							"env":     map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+							"type":    map[string]any{"type": "string", "enum": []any{"stdio", "http"}, "description": "Transport. Defaults to stdio when command is set, http when url is set."},
+							"url":     map[string]any{"type": "string", "description": "HTTP/SSE server URL."},
+							"headers": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+						},
+					},
+				},
 			},
 		},
 	}
@@ -197,6 +213,7 @@ func (s *Server) handleCreateSession(ctx context.Context, req mcp.CallToolReques
 		Model:        stringArg(args, "model"),
 		AllowedTools: stringSliceArg(args, "allowed_tools"),
 		MaxTurns:     intArg(args, "max_turns"),
+		MCPServers:   mcpServersArg(args, "mcp_servers"),
 	}
 	if createReq.CWD == "" {
 		if wd, err := os.Getwd(); err == nil {
@@ -344,6 +361,39 @@ func boolArg(args map[string]any, key string, def bool) bool {
 		return v
 	}
 	return def
+}
+
+// mcpServersArg extracts the mcp_servers array from create_session arguments.
+// It returns nil when the key is absent so the caller (SessionRegistry.Create)
+// can apply the config default. A non-nil slice (possibly empty) means the
+// caller explicitly supplied mcp_servers, so an empty array means "connect
+// none" and overrides the config default. The nil-vs-empty distinction is what
+// carries the intent; no separate flag is needed.
+//
+// Each entry arrives as map[string]any (JSON objects unmarshal to that); it is
+// re-marshaled to JSON and decoded into acp.MCPServer so the FlexibleCommand and
+// FlexibleEnv unmarshalers handle the string-or-array and map-or-array shapes.
+func mcpServersArg(args map[string]any, key string) []acp.MCPServer {
+	v, ok := args[key]
+	if !ok {
+		return nil
+	}
+	arr, ok := v.([]any)
+	if !ok {
+		return []acp.MCPServer{} // present but wrong type: treat as explicitly empty
+	}
+	out := make([]acp.MCPServer, 0, len(arr))
+	for _, e := range arr {
+		b, err := json.Marshal(e)
+		if err != nil {
+			continue
+		}
+		var srv acp.MCPServer
+		if err := json.Unmarshal(b, &srv); err == nil {
+			out = append(out, srv)
+		}
+	}
+	return out
 }
 
 // jsonResult wraps a Go value as a structured MCP tool result. It includes a

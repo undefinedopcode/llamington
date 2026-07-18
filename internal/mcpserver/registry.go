@@ -206,7 +206,17 @@ func (r *SessionRegistry) Create(ctx context.Context, id string, req CreateSessi
 		autoMode = r.defaultCfg.AutoMode.ToSessionConfig()
 	}
 
-	acpID, err := client.NewSession(ctx, cwd, req.MCPServers, r.defaultCfg.HiddenTools, req.AllowedTools, maxTurns, ragCfg, bashPrefixes, autoMode)
+	// MCP servers: caller-supplied (non-nil, possibly empty) wins; nil means
+	// "not specified" so the config default applies. An explicit empty array
+	// suppresses the config servers for this session. The caller's servers
+	// replace — never merge with — the config's, keeping the semantics simple
+	// and predictable for a host that wants to pin a session's tool surface.
+	mcpServers := req.MCPServers
+	if mcpServers == nil {
+		mcpServers = r.defaultCfg.MCPServers
+	}
+
+	acpID, err := client.NewSession(ctx, cwd, mcpServers, r.defaultCfg.HiddenTools, req.AllowedTools, maxTurns, ragCfg, bashPrefixes, autoMode)
 	if err != nil {
 		if ownsClient {
 			client.Close()

@@ -1,0 +1,435 @@
+package mcpserver
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/undefinedopcode/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/config"
+	"github.com/undefinedopcode/ollama-acp/internal/llamington"
+)
+
+// managedSession is one MCP-level session backed by an ACP session.
+type managedSession struct {
+	id        string // MCP-assigned session id (returned to the host)
+	acpID     string // ACP session id from client.NewSession
+	client    *llamington.Client
+	teaChan   chan tea.Msg
+	recorder  *SessionRecorder
+	pumpCtx   context.Context
+	pumpCancel context.CancelFunc
+	ownsClient bool // true when the client was built per-session (model override)
+	handlers  *llamington.Handlers
+
+	// promptMu serializes prompt calls against a single session.
+	promptMu sync.Mutex
+
+	// progressMu guards onProgress. Set by prompt_stream to forward events as
+	// MCP notifications; nil for the blocking prompt tool.
+	progressMu  sync.Mutex
+	onProgress  func(ev ProgressEvent)
+}
+
+// CreateSessionRequest carries the host's create_session arguments into the
+// registry. Zero values fall back to the server defaults.
+type CreateSessionRequest struct {
+	CWD                 string
+	Model               string   // optional model override (name from config.Models)
+	AllowedTools        []string // empty = all tools
+	MaxTurns            int
+	MCPServers          []acp.MCPServer
+	AllowedBashPrefixes []string
+	AutoMode            *acp.SessionAutoModeConfig
+}
+
+// PromptResult is the structured outcome of a prompt turn.
+type PromptResult struct {
+	StopReason   string           `json:"stopReason"`
+	AssistantText string           `json:"assistant_text"`
+	ToolCalls    []ToolCallRecord `json:"tool_calls"`
+	FileEdits    []FileEdit       `json:"file_edits"`
+	Summary      string           `json:"summary,omitempty"`
+	Error        string           `json:"error,omitempty"`
+}
+
+// SessionRegistry owns the set of managed sessions. It is safe for concurrent
+// use. A shared default client is built lazily for sessions that do not specify
+// a model override; per-session-model sessions get their own in-process client.
+type SessionRegistry struct {
+	mu          sync.Mutex
+	sessions    map[string]*managedSession
+	defaultCfg  *config.Config
+	defaultClient *defaultClient
+}
+
+type defaultClient struct {
+	once      sync.Once
+	client    *llamington.Client
+	handlers  *llamington.Handlers
+	teaChan   chan tea.Msg
+	err       error
+}
+
+// NewSessionRegistry creates a registry. defaultCfg is the base config used to
+// build the shared default client and to resolve per-session model overrides
+// (via ForModel).
+func NewSessionRegistry(defaultCfg *config.Config) *SessionRegistry {
+	return &SessionRegistry{
+		sessions:   make(map[string]*managedSession),
+		defaultCfg: defaultCfg,
+		defaultClient: &defaultClient{
+			teaChan: make(chan tea.Msg, 256),
+		},
+	}
+}
+
+// DefaultTeaChan returns the tea channel for the shared default client, so a
+// pump can be started for it before any session exists. Notifications for
+// sessions using the default client are demuxed here.
+func (r *SessionRegistry) DefaultTeaChan() chan tea.Msg {
+	return r.defaultClient.teaChan
+}
+
+// ensureDefaultClient lazily builds and initializes the shared in-process
+// client. It is safe to call concurrently; the first caller wins.
+func (r *SessionRegistry) ensureDefaultClient() (*llamington.Client, *llamington.Handlers, error) {
+	dc := r.defaultClient
+	dc.once.Do(func() {
+		client, err := llamington.NewInProcessClient(r.defaultCfg, dc.teaChan)
+		if err != nil {
+			dc.err = fmt.Errorf("failed to start in-process engine: %w", err)
+			return
+		}
+		handlers := llamington.NewHandlers()
+		handlers.RegisterHandlers(client)
+		// Start the read loop BEFORE Initialize: Initialize sends a request and
+		// blocks on its response, which is only delivered when Run is draining the
+		// pipe. Starting Run first avoids a deadlock.
+		ctx := context.Background()
+		go func() {
+			if err := client.Run(ctx); err != nil && !client.IsClosing() {
+				dc.teaChan <- llamington.DisconnectedMsg{Err: err}
+			}
+		}()
+		if err := client.Initialize(ctx); err != nil {
+			client.Close()
+			dc.err = fmt.Errorf("failed to initialize: %w", err)
+			return
+		}
+		dc.client = client
+		dc.handlers = handlers
+	})
+	return dc.client, dc.handlers, dc.err
+}
+
+// resolveModel finds a ModelConfig by name from the default config's Models
+// list. Returns ok=false when no match exists (the caller falls back to the
+// default client).
+func (r *SessionRegistry) resolveModel(name string) (config.ModelConfig, bool) {
+	if name == "" {
+		return config.ModelConfig{}, false
+	}
+	for _, m := range r.defaultCfg.Models {
+		if m.Name == name || m.Model == name {
+			return m, true
+		}
+	}
+	return config.ModelConfig{}, false
+}
+
+// Create builds (or reuses) a client, creates an ACP session, and starts a
+// per-session pump goroutine. The returned id is the handle the MCP host uses
+// for subsequent calls.
+func (r *SessionRegistry) Create(ctx context.Context, id string, req CreateSessionRequest) (*managedSession, error) {
+	var client *llamington.Client
+	var handlers *llamington.Handlers
+	var teaChan chan tea.Msg
+	var ownsClient bool
+
+	if m, ok := r.resolveModel(req.Model); ok {
+		// Per-session model: build a dedicated in-process client.
+		serverCfg := r.defaultCfg.ForModel(m)
+		ch := make(chan tea.Msg, 256)
+		c, err := llamington.NewInProcessClient(serverCfg, ch)
+		if err != nil {
+			return nil, fmt.Errorf("failed to start in-process engine for model %q: %w", req.Model, err)
+		}
+		h := llamington.NewHandlers()
+		h.RegisterHandlers(c)
+		// Start Run before Initialize to avoid the response-read deadlock.
+		go func() {
+			if err := c.Run(context.Background()); err != nil && !c.IsClosing() {
+				ch <- llamington.DisconnectedMsg{Err: err}
+			}
+		}()
+		if err := c.Initialize(ctx); err != nil {
+			c.Close()
+			return nil, fmt.Errorf("failed to initialize: %w", err)
+		}
+		client, handlers, teaChan, ownsClient = c, h, ch, true
+	} else {
+		// Default shared client.
+		c, h, err := r.ensureDefaultClient()
+		if err != nil {
+			return nil, err
+		}
+		client, handlers, teaChan, ownsClient = c, h, r.defaultClient.teaChan, false
+	}
+	_ = handlers // handlers are registered on the client already; retained to avoid GC of per-session instance.
+
+	// Forward RAG config from defaults.
+	ragCfg := r.defaultCfg.RAG.ToSession()
+
+	maxTurns := req.MaxTurns
+	if maxTurns <= 0 {
+		maxTurns = r.defaultCfg.MaxTurns
+	}
+	if maxTurns <= 0 {
+		maxTurns = 10
+	}
+
+	cwd := req.CWD
+	if cwd == "" {
+		cwd = r.defaultCfg.TranscriptDir // placeholder; server sets a real default
+	}
+
+	bashPrefixes := req.AllowedBashPrefixes
+	if bashPrefixes == nil {
+		bashPrefixes = r.defaultCfg.AllowedBashPrefixes
+	}
+	autoMode := req.AutoMode
+	if autoMode == nil {
+		autoMode = r.defaultCfg.AutoMode.ToSessionConfig()
+	}
+
+	acpID, err := client.NewSession(ctx, cwd, req.MCPServers, r.defaultCfg.HiddenTools, req.AllowedTools, maxTurns, ragCfg, bashPrefixes, autoMode)
+	if err != nil {
+		if ownsClient {
+			client.Close()
+		}
+		return nil, fmt.Errorf("failed to create session: %w", err)
+	}
+
+	pumpCtx, pumpCancel := context.WithCancel(context.Background())
+	ms := &managedSession{
+		id:         id,
+		acpID:      acpID,
+		client:     client,
+		teaChan:    teaChan,
+		recorder:   NewSessionRecorder(id),
+		pumpCtx:    pumpCtx,
+		pumpCancel: pumpCancel,
+		ownsClient: ownsClient,
+		handlers:   handlers,
+	}
+	// The recorder tracks the ACP session id for snapshot labeling.
+	ms.recorder.sessionID = acpID
+
+	// Per-session-model sessions have their own channel and pump. The default
+	// client shares one channel; its pump is started by the server and demuxes
+	// by matching updates to sessions — but since SessionUpdateMsg does not
+	// carry a session id, the default-client pump routes ALL updates to the
+	// single active prompt's recorder (see pumpDefault below). To keep things
+	// simple and correct for the common single-session case, we always start a
+	// pump that consumes teaChan; for the default client, concurrent sessions
+	// share one channel, so we serialize on a single active recorder via
+	// defaultActiveMu.
+	if ownsClient {
+		go ms.pump()
+	}
+
+	r.mu.Lock()
+	r.sessions[id] = ms
+	r.mu.Unlock()
+
+	return ms, nil
+}
+
+// defaultActiveMu serializes prompt/recording for sessions sharing the default
+// client's single teaChan. Only one such session may have an active prompt at a
+// time; its recorder receives all default-client notifications during that
+// window. Per-session-model sessions are unaffected (each has its own channel).
+var defaultActiveMu sync.Mutex
+
+// Get retrieves a managed session by id.
+func (r *SessionRegistry) Get(id string) (*managedSession, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ms, ok := r.sessions[id]
+	return ms, ok
+}
+
+// Prompt runs a prompt against the session and returns a structured result. It
+// blocks until the agent turn completes. While the prompt runs, the session's
+// pump records notifications into the recorder. Permissions are auto-granted.
+func (ms *managedSession) Prompt(ctx context.Context, text string) PromptResult {
+	ms.promptMu.Lock()
+	defer ms.promptMu.Unlock()
+
+	ms.recorder.SetActive(true)
+	defer ms.recorder.SetActive(false)
+
+	// For sessions sharing the default client, hold the shared-channel lock so
+	// notifications during this prompt route to this recorder.
+	if !ms.ownsClient {
+		defaultActiveMu.Lock()
+		defer defaultActiveMu.Unlock()
+		// Start a transient pump for the default client's channel scoped to this
+		// prompt; it stops when the prompt completes.
+		done := make(chan struct{})
+		go ms.pumpUntil(done)
+		defer close(done)
+	}
+
+	type promptOutcome struct {
+		stopReason string
+		err        error
+	}
+	resCh := make(chan promptOutcome, 1)
+	go func() {
+		sr, err := ms.client.Prompt(ctx, ms.acpID, text)
+		resCh <- promptOutcome{stopReason: sr, err: err}
+	}()
+
+	// Wait for the prompt to finish. The pump records concurrently.
+	outcome := <-resCh
+
+	// Drain any notifications that arrived before the response.
+	ms.drainTeaChan()
+
+	ms.recorder.SetStopReason(outcome.stopReason)
+
+	snap := ms.recorder.Snapshot(true)
+	pr := PromptResult{
+		StopReason:   snap.StopReason,
+		AssistantText: snap.AssistantText,
+		ToolCalls:    snap.ToolCalls,
+		FileEdits:    snap.FileEdits,
+		Summary:      snap.Summary,
+	}
+	if outcome.err != nil {
+		pr.Error = outcome.err.Error()
+	}
+	if snap.Error != "" {
+		pr.Error = snap.Error
+	}
+	return pr
+}
+
+// drainTeaChan non-blockingly processes any notifications still queued. It is
+// only meaningful for per-session channels; for the default client the
+// pumpUntil goroutine handles draining while the prompt runs.
+func (ms *managedSession) drainTeaChan() {
+	for {
+		select {
+		case msg := <-ms.teaChan:
+			ms.processMsg(msg)
+		default:
+			return
+		}
+	}
+}
+
+// Cancel aborts the current prompt, if any.
+func (ms *managedSession) Cancel(ctx context.Context) error {
+	return ms.client.Cancel(ctx, ms.acpID)
+}
+
+// Close tears down the session: cancels the pump, closes an owned client, and
+// removes the session from the registry.
+func (r *SessionRegistry) Close(id string) error {
+	r.mu.Lock()
+	ms, ok := r.sessions[id]
+	if ok {
+		delete(r.sessions, id)
+	}
+	r.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("session not found: %s", id)
+	}
+	ms.pumpCancel()
+	if ms.ownsClient {
+		return ms.client.Close()
+	}
+	return nil
+}
+
+// CloseAll closes every managed session.
+func (r *SessionRegistry) CloseAll() {
+	r.mu.Lock()
+	ids := make([]string, 0, len(r.sessions))
+	for id := range r.sessions {
+		ids = append(ids, id)
+	}
+	r.mu.Unlock()
+	for _, id := range ids {
+		_ = r.Close(id)
+	}
+}
+
+// --- pump goroutines ---
+
+// pump runs for the lifetime of a per-session-model session, demuxing that
+// session's private teaChan into the recorder.
+func (ms *managedSession) pump() {
+	for {
+		select {
+		case <-ms.pumpCtx.Done():
+			return
+		case msg := <-ms.teaChan:
+			ms.processMsg(msg)
+		}
+	}
+}
+
+// pumpUntil drains the (shared default) teaChan into the recorder until done
+// is closed. Used to scope notification recording to a single active prompt on
+// the default client.
+func (ms *managedSession) pumpUntil(done <-chan struct{}) {
+	for {
+		select {
+		case <-done:
+			return
+		case msg := <-ms.teaChan:
+			ms.processMsg(msg)
+		case <-time.After(50 * time.Millisecond):
+			// Idle spin while the prompt runs; the prompt goroutine will close
+			// done and we exit. Keeps this from blocking forever on an empty
+			// channel after the prompt completes.
+			select {
+			case <-done:
+				return
+			default:
+			}
+		}
+	}
+}
+
+// processMsg handles one tea.Msg, recording updates and auto-granting
+// permissions.
+func (ms *managedSession) processMsg(msg tea.Msg) {
+	switch m := msg.(type) {
+	case llamington.SessionUpdateMsg:
+		ms.recorder.RecordUpdate(m.Update)
+		if ev, ok := progressEventFromUpdate(m.Update); ok {
+			ms.emitProgress(ev)
+		}
+	case llamington.PermissionRequestMsg:
+		// auto mode: grant once
+		_ = ms.client.RespondToRequest(m.RequestID, &acp.RequestPermissionResponse{
+			Outcome: acp.PermissionOutcome{
+				Type:     "selected",
+				OptionID: acp.PermissionAllowOnce,
+			},
+		})
+	case llamington.AskUserQuestionMsg:
+		// No interactive user; cancel the question.
+		_ = ms.client.RespondToRequest(m.RequestID, &acp.AskUserQuestionResponse{Cancelled: true})
+	case llamington.DisconnectedMsg:
+		ms.recorder.SetError(m.Err)
+	}
+}

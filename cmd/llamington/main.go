@@ -17,6 +17,7 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
 	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/internal/llamington"
+	"github.com/undefinedopcode/ollama-acp/internal/mcpserver"
 )
 
 // setupLogging routes slog away from stderr: anything written there paints
@@ -47,6 +48,7 @@ func main() {
 	prompt := flag.String("p", "", "single prompt to run in non-interactive mode")
 	allowedTools := flag.String("allowed-tools", "", "comma-separated list of tools the model may use (one-shot mode only)")
 	maxTurns := flag.Int("max-turns", 0, "maximum agent turns for one-shot mode (0 = use config default)")
+	mcpMode := flag.Bool("mcp", false, "run as a stdio MCP server exposing agent session tools instead of the TUI")
 	flag.Parse()
 
 	if logFile := setupLogging(); logFile != nil {
@@ -71,6 +73,10 @@ func main() {
 
 	activeModel := cfg.ActiveModel()
 	externalMode := *external || *acpPath != ""
+
+	if *mcpMode {
+		os.Exit(mcpserver.Serve(cfg))
+	}
 
 	if *prompt != "" {
 		os.Exit(runOneShot(*prompt, *allowedTools, *maxTurns, cfg, workDir, externalMode, *acpPath))

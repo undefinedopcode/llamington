@@ -24,9 +24,23 @@ type Server struct {
 
 // NewServer constructs the MCP server with all tools registered against the
 // given default config. It does not start serving; call Serve.
+//
+// The config's active model (the first entry in the Models list, or the legacy
+// top-level Model field when Models is empty) is folded onto the config before
+// the registry is built, so the default in-process client binds the model the
+// user actually selected — not the stale top-level Model field. This mirrors
+// the TUI and one-shot entrypoints, both of which call cfg.ActiveModel() and
+// cfg.ForModel(...) before constructing a client. Without this fold the MCP
+// server always fell back to the top-level Model field and ignored the Models
+// list, so it picked the wrong model whenever the legacy field disagreed with
+// the selected entry.
 func NewServer(cfg *config.Config) *Server {
+	effective := cfg
+	if active := cfg.ActiveModel(); active.Model != "" && active.Model != cfg.Model {
+		effective = cfg.ForModel(active)
+	}
 	s := &Server{
-		registry: NewSessionRegistry(cfg),
+		registry: NewSessionRegistry(effective),
 		mcp: server.NewMCPServer(
 			"llamington",
 			version.Version,

@@ -4,6 +4,7 @@ package jsonrpc
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 const Version = "2.0"
@@ -142,7 +143,16 @@ type Error struct {
 }
 
 // Error implements the error interface.
+//
+// When Data is present it is appended (quoted) so the actual failure detail —
+// which the transport places in Data for Internal errors (e.g. a provider HTTP
+// error wrapped by handleSessionPrompt) — is not lost when the error is
+// stringified by an upper layer (such as the MCP session registry, which puts
+// outcome.err.Error() into the structured prompt result).
 func (e *Error) Error() string {
+	if len(e.Data) > 0 {
+		return fmt.Sprintf("jsonrpc error %d: %s: %s", e.Code, e.Message, strings.TrimSpace(string(e.Data)))
+	}
 	return fmt.Sprintf("jsonrpc error %d: %s", e.Code, e.Message)
 }
 

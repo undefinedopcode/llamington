@@ -502,7 +502,16 @@ func (s *server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 	_, stopReason, err := sess.Prompt(ctx, text, callbacks)
 	if err != nil {
 		slog.Error("prompt error", "error", err)
-		// Still return a response with the stop reason
+		// Surface the underlying engine/LLM error as a JSON-RPC error instead of
+		// masking it behind a "refusal" stop reason. Cancellation (stop reason
+		// "cancelled") is an expected outcome, not an error, so it is returned as
+		// a normal response. Everything else (provider unreachable, HTTP error,
+		// decode failure) must reach the caller so a headless client can tell a
+		// broken backend apart from a genuine model refusal.
+		if stopReason == acp.StopReasonCancelled {
+			return &acp.PromptResponse{StopReason: stopReason}, nil
+		}
+		return nil, fmt.Errorf("prompt failed: %w", err)
 	}
 
 	// Send context usage info after prompt completes

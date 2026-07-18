@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -352,4 +353,70 @@ func TestSlashCommandViaPrompt(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("no command-output session/update received for /help")
 	}
+}
+
+// failingChatOllama answers the connectivity check (/api/tags) but returns an
+// HTTP 500 for /api/chat, simulating a model that is down or failing to load
+// while the provider endpoint is still reachable. This isolates the prompt
+// path from the session-creation connectivity check.
+func failingChatOllama(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/tags":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"models":[{"name":"test-model"}]}`))
+		case "/api/chat":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"model not loaded"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// TestSessionPrompt_PropagatesEngineError ensures a failing LLM backend is
+// surfaced as a JSON-RPC error rather than silently mapped to a "refusal" stop
+// reason. Previously session.Prompt collapsed any provider error into
+// StopReasonRefusal and handleSessionPrompt swallowed it, so a headless client
+// saw {stopReason:"refusal", chunks:0} with no indication the engine was
+// broken. The handler must now return the error so callers can distinguish a
+// dead backend from a genuine model refusal.
+func TestSessionPrompt_PropagatesEngineError(t *testing.T) {
+	srv := failingChatOllama(t)
+	h := newHarness(t, testConfig(t, srv.URL))
+	sid := h.newSession(t, t.TempDir())
+
+	resp := h.call(t, acp.MethodSessionPrompt, &acp.PromptRequest{
+		SessionID: sid,
+		Prompt:   []acp.ContentBlock{{Type: "text", Text: "Say hello."}},
+	})
+	if resp.Error == nil {
+		t.Fatalf("expected a JSON-RPC error for a failing chat endpoint, got result: %s", mustMarshalResult(t, resp))
+	}
+	// The transport wraps non-jsonrpc errors as "Internal error" (code -32603)
+	// with the real message in Error.Data; the error must carry the engine
+	// failure detail so a headless client can diagnose a dead backend.
+	combined := strings.ToLower(resp.Error.Message) + " " + strings.ToLower(string(resp.Error.Data))
+	if !strings.Contains(combined, "prompt failed") &&
+		!strings.Contains(combined, "ollama error") &&
+		!strings.Contains(combined, "model not loaded") {
+		t.Errorf("error does not mention the engine failure, got message=%q data=%s", resp.Error.Message, string(resp.Error.Data))
+	}
+}
+
+// mustMarshalResult stringifies a response's result for an assertion failure
+// message; it fails the test if the result cannot be marshaled.
+func mustMarshalResult(t *testing.T, resp *jsonrpc.Response) string {
+	t.Helper()
+	if resp == nil || resp.Result == nil {
+		return "<nil>"
+	}
+	b, err := json.Marshal(resp.Result)
+	if err != nil {
+		return fmt.Sprintf("<marshal error: %v>", err)
+	}
+	return string(b)
 }

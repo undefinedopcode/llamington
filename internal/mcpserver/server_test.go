@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -178,6 +179,43 @@ func TestRegistryGetSessionState(t *testing.T) {
 	}
 }
 
+// TestRegistrySnapshotSessionIDEchoesMCPID guards against the state/output tools
+// stamping responses with the engine's internal ACP session id instead of the
+// MCP-managed id the host passed to create_session. The host only ever sees the
+// id it received from create_session; returning a different id (as happened
+// when the recorder tracked the ACP id) makes the response look like it came
+// from a different session.
+func TestRegistrySnapshotSessionIDEchoesMCPID(t *testing.T) {
+	srv := fakeOllamaServer(t, "ok")
+	defer srv.Close()
+	buildToolsBinary(t)
+
+	registry := NewSessionRegistry(testConfig(t, srv.URL))
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	const mcpID = "sess-echo"
+	ms, err := registry.Create(ctx, mcpID, CreateSessionRequest{CWD: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	t.Cleanup(func() { _ = registry.Close(mcpID) })
+
+	if ms.acpID == "" {
+		t.Fatal("expected a non-empty internal ACP session id")
+	}
+	if ms.acpID == mcpID {
+		t.Fatal("test setup invariant: ACP id must differ from the MCP id for this test to be meaningful")
+	}
+
+	if got := ms.recorder.State().SessionID; got != mcpID {
+		t.Fatalf("state session_id = %q, want the MCP-managed id %q", got, mcpID)
+	}
+	if got := ms.recorder.Snapshot(true).SessionID; got != mcpID {
+		t.Fatalf("snapshot session_id = %q, want the MCP-managed id %q", got, mcpID)
+	}
+}
+
 // TestRegistryCloseRemovesSession ensures Close removes the session and frees
 // a per-session client.
 func TestRegistryCloseRemovesSession(t *testing.T) {
@@ -212,7 +250,6 @@ func TestRegistryCloseAll(t *testing.T) {
 	registry := NewSessionRegistry(testConfig(t, srv.URL))
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-
 	for i := 0; i < 3; i++ {
 		id := fmt.Sprintf("s-%d", i)
 		if _, err := registry.Create(ctx, id, CreateSessionRequest{CWD: t.TempDir()}); err != nil {
@@ -224,5 +261,90 @@ func TestRegistryCloseAll(t *testing.T) {
 		if _, ok := registry.Get(fmt.Sprintf("s-%d", i)); ok {
 			t.Fatal("session present after CloseAll")
 		}
+	}
+}
+
+// modelRecordingServer is a fakeOllamaServer that records the model name the
+// engine sends in its /api/chat request body, so a test can assert which model
+// the in-process engine bound.
+func modelRecordingServer(t *testing.T, reply string) (*httptest.Server, *string) {
+	t.Helper()
+	var gotModel string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/tags":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"models":[{"name":"active-model"},{"name":"legacy-model"}]}`))
+		case "/api/chat":
+			body, _ := io.ReadAll(r.Body)
+			var req struct {
+				Model string `json:"model"`
+			}
+			_ = json.Unmarshal(body, &req)
+			gotModel = req.Model
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			chunk := map[string]any{
+				"model":   req.Model,
+				"message": map[string]any{"role": "assistant", "content": reply},
+				"done":    false,
+			}
+			done := map[string]any{
+				"model":      req.Model,
+				"message":    map[string]any{"role": "assistant", "content": ""},
+				"done":       true,
+				"done_reason": "stop",
+			}
+			b1, _ := json.Marshal(chunk)
+			b2, _ := json.Marshal(done)
+			fmt.Fprintf(w, "%s\n%s\n", b1, b2)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &gotModel
+}
+
+// TestNewServerFoldsActiveModel guards against the MCP server ignoring the
+// Models list and always binding the stale top-level Model field. The config
+// below has a Models list whose first (active) entry is "active-model" while
+// the legacy top-level Model field is "legacy-model". The default in-process
+// client built by the registry must use the active model.
+func TestNewServerFoldsActiveModel(t *testing.T) {
+	srv, gotModel := modelRecordingServer(t, "ok")
+	buildToolsBinary(t)
+
+	cfg := config.DefaultConfig()
+	// Legacy top-level field — the value that used to win in the MCP path.
+	cfg.Model = "ollama:legacy-model"
+	cfg.ProviderURL = srv.URL
+	cfg.RAG = nil
+	cfg.Memory = nil
+	cfg.TranscriptDir = t.TempDir()
+	// Models list takes precedence; the first entry is the active model.
+	cfg.Models = []config.ModelConfig{
+		{Name: "active-model", Model: "ollama:active-model"},
+		{Name: "legacy-model", Model: "ollama:legacy-model"},
+	}
+
+	server := NewServer(cfg)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	ms, err := server.registry.Create(ctx, "sess-fold", CreateSessionRequest{CWD: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	t.Cleanup(func() { _ = server.registry.Close("sess-fold") })
+
+	if pr := ms.Prompt(ctx, "hi"); pr.Error != "" {
+		t.Fatalf("prompt error: %s", pr.Error)
+	}
+
+	if gotModel == nil || *gotModel == "" {
+		t.Fatal("no /api/chat request was recorded; the engine never called the provider")
+	}
+	if *gotModel != "active-model" {
+		t.Fatalf("engine bound model %q, want the active (first) model %q", *gotModel, "active-model")
 	}
 }

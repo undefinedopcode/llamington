@@ -189,7 +189,7 @@ func (s *Session) Prompt(ctx context.Context, text string, callbacks PromptCallb
 
 	a := s.Agent()
 	if a == nil {
-		return "", acp.StopReasonRefusal, nil
+		return "", acp.StopReasonRefusal, errors.New("session has no agent (setup failed or provider unreachable)")
 	}
 
 	// Convert callbacks

@@ -226,8 +226,12 @@ func (r *SessionRegistry) Create(ctx context.Context, id string, req CreateSessi
 		ownsClient: ownsClient,
 		handlers:   handlers,
 	}
-	// The recorder tracks the ACP session id for snapshot labeling.
-	ms.recorder.sessionID = acpID
+	// The recorder echoes the MCP-managed session id back to the host: the id
+	// the host passed to create_session (ms.id), not the internal ACP id, so
+	// get_session_state/get_session_output responses are stamped with the id the
+	// host expects. The internal ACP id (acpID) is an implementation detail of the
+	// in-process engine and is never seen by the MCP host.
+	ms.recorder.sessionID = id
 
 	// Per-session-model sessions have their own channel and pump. The default
 	// client shares one channel; its pump is started by the server and demuxes

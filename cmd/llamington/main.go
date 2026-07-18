@@ -10,9 +10,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/undefinedopcode/ollama-acp/internal/acp"
 	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/internal/llamington"
 )
@@ -42,6 +44,9 @@ func main() {
 	cwd := flag.String("cwd", "", "working directory")
 	acpPath := flag.String("acp", "", "path to an external ollama-acp binary (implies -external)")
 	external := flag.Bool("external", false, "run the ACP server as a separate ollama-acp process instead of in-process")
+	prompt := flag.String("p", "", "single prompt to run in non-interactive mode")
+	allowedTools := flag.String("allowed-tools", "", "comma-separated list of tools the model may use (one-shot mode only)")
+	maxTurns := flag.Int("max-turns", 0, "maximum agent turns for one-shot mode (0 = use config default)")
 	flag.Parse()
 
 	if logFile := setupLogging(); logFile != nil {
@@ -64,46 +69,19 @@ func main() {
 		workDir, _ = os.Getwd()
 	}
 
-	// Create message channel
-	teaChan := make(chan tea.Msg, 100)
-
-	// Mode selection: in-process by default; the external spawn path is used
-	// when -external is set or an explicit -acp binary path is given.
+	activeModel := cfg.ActiveModel()
 	externalMode := *external || *acpPath != ""
 
-	activeModel := cfg.ActiveModel()
+	if *prompt != "" {
+		os.Exit(runOneShot(*prompt, *allowedTools, *maxTurns, cfg, workDir, externalMode, *acpPath))
+	}
 
-	var client *llamington.Client
-	var acpBinary string // non-empty only in external mode; also flags in-process to switchModel
-
-	if externalMode {
-		acpBinary = findACPBinary(*acpPath)
-		if acpBinary == "" {
-			fmt.Fprintln(os.Stderr, "Could not find ollama-acp binary. Use -acp flag to specify path.")
-			os.Exit(1)
-		}
-		clientOpts := llamington.ClientOptions{
-			Model:       activeModel.Model,
-			ProviderURL: activeModel.ProviderURL,
-			APIKey:      activeModel.ResolveAPIKey(),
-			ContextSize: activeModel.ContextSize,
-		}
-		client, err = llamington.NewClient(acpBinary, clientOpts, teaChan)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Failed to start ollama-acp: %v\n", err)
-			os.Exit(1)
-		}
-	} else {
-		// In-process: fold the active model onto the unified config in-memory
-		// (the API key stays in this address space — never on a child argv or
-		// environment) and link the engine directly. All other sections (RAG,
-		// memory, transcripts, bash prefixes, auto-mode) come from the same file.
-		serverCfg := cfg.ForModel(activeModel)
-		client, err = llamington.NewInProcessClient(serverCfg, teaChan)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Failed to start in-process engine: %v\n", err)
-			os.Exit(1)
-		}
+	// Interactive TUI path
+	teaChan := make(chan tea.Msg, 100)
+	client, acpBinary, err := buildClient(cfg, activeModel, externalMode, *acpPath, teaChan)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
+		os.Exit(1)
 	}
 	defer client.Close()
 
@@ -131,6 +109,207 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// buildClient constructs an ACP client (external or in-process) for the active
+// model. It returns the client, the external binary path (empty in-process), and
+// any construction error.
+func buildClient(cfg *llamington.Config, activeModel llamington.ModelConfig, externalMode bool, acpPath string, teaChan chan tea.Msg) (*llamington.Client, string, error) {
+	if externalMode {
+		acpBinary := findACPBinary(acpPath)
+		if acpBinary == "" {
+			return nil, "", fmt.Errorf("could not find ollama-acp binary; use -acp flag to specify path")
+		}
+		clientOpts := llamington.ClientOptions{
+			Model:       activeModel.Model,
+			ProviderURL: activeModel.ProviderURL,
+			APIKey:      activeModel.ResolveAPIKey(),
+			ContextSize: activeModel.ContextSize,
+		}
+		client, err := llamington.NewClient(acpBinary, clientOpts, teaChan)
+		if err != nil {
+			return nil, "", fmt.Errorf("failed to start ollama-acp: %w", err)
+		}
+		return client, acpBinary, nil
+	}
+
+	// In-process: fold the active model onto the unified config in-memory
+	// (the API key stays in this address space — never on a child argv or
+	// environment) and link the engine directly. All other sections (RAG,
+	// memory, transcripts, bash prefixes, auto-mode) come from the same file.
+	serverCfg := cfg.ForModel(activeModel)
+	client, err := llamington.NewInProcessClient(serverCfg, teaChan)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to start in-process engine: %w", err)
+	}
+	return client, "", nil
+}
+
+// runOneShot executes a single prompt in non-interactive mode and returns an
+// exit code. Assistant message chunks are streamed to stdout; errors go to
+// stderr.
+func runOneShot(prompt, allowedToolsRaw string, maxTurns int, cfg *llamington.Config, workDir string, externalMode bool, acpPath string) int {
+	activeModel := cfg.ActiveModel()
+	teaChan := make(chan tea.Msg, 100)
+
+	client, _, err := buildClient(cfg, activeModel, externalMode, acpPath, teaChan)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
+		return 1
+	}
+	defer client.Close()
+
+	// Register fs/terminal/task handlers so tools that need them work.
+	handlers := llamington.NewHandlers()
+	handlers.RegisterHandlers(client)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go func() {
+		if err := client.Run(ctx); err != nil && !client.IsClosing() {
+			teaChan <- llamington.DisconnectedMsg{Err: err}
+		}
+	}()
+
+	if err := client.Initialize(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to initialize: %v\n", err)
+		return 1
+	}
+
+	allowedTools := parseToolList(allowedToolsRaw)
+	if maxTurns <= 0 {
+		maxTurns = cfg.MaxTurns
+	}
+	if maxTurns <= 0 {
+		maxTurns = 10
+	}
+
+	ragCfg := cfg.RAG.ToSession()
+	sessionID, err := client.NewSession(
+		ctx,
+		workDir,
+		cfg.MCPServers,
+		cfg.HiddenTools,
+		allowedTools,
+		maxTurns,
+		ragCfg,
+		cfg.AllowedBashPrefixes,
+		cfg.AutoMode.ToSessionConfig(),
+	)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to create session: %v\n", err)
+		return 1
+	}
+
+	// Run the prompt in a goroutine so the main goroutine can consume
+	// notifications (streaming chunks, permission requests, etc.) concurrently.
+	type promptResult struct {
+		stopReason string
+		err        error
+	}
+	promptResCh := make(chan promptResult, 1)
+	go func() {
+		sr, err := client.Prompt(ctx, sessionID, prompt)
+		promptResCh <- promptResult{stopReason: sr, err: err}
+	}()
+
+	var disconnectedErr error
+	var promptRes promptResult
+	gotPromptRes := false
+	loopDone := false
+
+	process := func(msg tea.Msg) {
+		switch m := msg.(type) {
+		case llamington.SessionUpdateMsg:
+			if m.Update.SessionUpdate == acp.UpdateTypeAgentMessageChunk {
+				if cb, ok := m.Update.Content.(map[string]any); ok {
+					if text, ok := cb["text"].(string); ok {
+						os.Stdout.WriteString(text)
+					}
+				}
+			}
+
+		case llamington.PermissionRequestMsg:
+			// In one-shot mode there is no interactive user. Grant each permission
+			// once so the agent can make progress.
+			_ = client.RespondToRequest(m.RequestID, &acp.RequestPermissionResponse{
+				Outcome: acp.PermissionOutcome{
+					Type:     "selected",
+					OptionID: acp.PermissionAllowOnce,
+				},
+			})
+
+		case llamington.AskUserQuestionMsg:
+			// No interactive user available; cancel the question.
+			_ = client.RespondToRequest(m.RequestID, &acp.AskUserQuestionResponse{Cancelled: true})
+
+		case llamington.DisconnectedMsg:
+			disconnectedErr = m.Err
+			loopDone = true
+		}
+	}
+
+	for !loopDone {
+		select {
+		case msg := <-teaChan:
+			process(msg)
+		case promptRes = <-promptResCh:
+			gotPromptRes = true
+			loopDone = true
+		}
+	}
+
+	// Drain any notifications that were queued before the prompt response
+	// completed (streaming chunks, final permission requests, etc.).
+	for {
+		select {
+		case msg := <-teaChan:
+			process(msg)
+		default:
+			goto drained
+		}
+	}
+drained:
+
+	// Wait for the Prompt call to finish so any prompt error is captured.
+	if !gotPromptRes {
+		promptRes = <-promptResCh
+	}
+	if disconnectedErr != nil {
+		fmt.Fprintf(os.Stderr, "Connection lost: %v\n", disconnectedErr)
+		return 1
+	}
+	if promptRes.err != nil {
+		fmt.Fprintf(os.Stderr, "Prompt failed: %v\n", promptRes.err)
+		return 1
+	}
+	// A trailing newline keeps shell pipelines tidy. Only unexpected stop reasons
+	// are reported on stderr so the stdout stream stays clean.
+	if promptRes.stopReason != "" &&
+		promptRes.stopReason != string(acp.StopReasonEndTurn) &&
+		promptRes.stopReason != "stop" {
+		fmt.Fprintf(os.Stderr, "\n[stop reason: %s]\n", promptRes.stopReason)
+	}
+	os.Stdout.WriteString("\n")
+	return 0
+}
+
+// parseToolList splits a comma-separated tool list, trimming whitespace and
+// dropping empty entries.
+func parseToolList(raw string) []string {
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // findACPBinary locates the external ollama-acp binary. An explicit path is

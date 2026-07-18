@@ -190,13 +190,14 @@ type SessionAutoModeConfig struct {
 
 // NewSessionRequest creates a new session.
 type NewSessionRequest struct {
-	CWD                 string                 `json:"cwd"`
-	MCPServers          []MCPServer            `json:"mcpServers,omitempty"`
-	HiddenTools         []string               `json:"hiddenTools,omitempty"`
-	MaxTurns            int                    `json:"maxTurns,omitempty"`
-	RAG                 *SessionRAGConfig      `json:"rag,omitempty"`
-	AllowedBashPrefixes []string               `json:"allowedBashPrefixes,omitempty"`
-	AutoMode            *SessionAutoModeConfig `json:"autoMode,omitempty"`
+	CWD                   string                 `json:"cwd"`
+	MCPServers            []MCPServer            `json:"mcpServers,omitempty"`
+	HiddenTools           []string               `json:"hiddenTools,omitempty"`
+	AllowedTools          []string               `json:"allowedTools,omitempty"` // If non-empty, only these tools are advertised.
+	MaxTurns              int                    `json:"maxTurns,omitempty"`
+	RAG                   *SessionRAGConfig      `json:"rag,omitempty"`
+	AllowedBashPrefixes   []string               `json:"allowedBashPrefixes,omitempty"`
+	AutoMode              *SessionAutoModeConfig `json:"autoMode,omitempty"`
 }
 
 // NewSessionResponse returns the created session.

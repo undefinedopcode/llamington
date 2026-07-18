@@ -407,6 +407,23 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 	// task_*, plan_*, ask_user_question, recall, memory) before advertising it.
 	tools = filterHiddenTools(tools, hidden)
 
+	// If the session requests an explicit allowlist, restrict the advertised tool
+	// surface to only those names. Everything else is dropped so the model never
+	// sees it.
+	if len(sess.AllowedTools) > 0 {
+		allowed := make(map[string]bool, len(sess.AllowedTools))
+		for _, name := range sess.AllowedTools {
+			allowed[name] = true
+		}
+		filtered := make([]agent.Tool, 0, len(tools))
+		for _, t := range tools {
+			if allowed[t.Name] {
+				filtered = append(filtered, t)
+			}
+		}
+		tools = filtered
+	}
+
 	// Wrap non-plan tools to inject plan reminders after tool results. The plan
 	// tools already return the plan, so they're excluded from the reminder to
 	// avoid duplicating it (all six, not just the first three).

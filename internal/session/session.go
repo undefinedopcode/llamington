@@ -21,6 +21,7 @@ type Session struct {
 	MCPServers          []acp.MCPServer
 	ClientCaps          *acp.ClientCapabilities
 	HiddenTools         []string                   // Tools to hide from the LLM
+	AllowedTools        []string                   // If non-empty, only these tools are advertised
 	MaxTurns            int                        // Maximum agent turns per prompt
 	AllowedBashPrefixes []string                   // Bash command prefixes to auto-approve
 	AutoMode            *acp.SessionAutoModeConfig // LLM risk-assessment config for bash

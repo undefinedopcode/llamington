@@ -43,6 +43,7 @@ func (m *Manager) NewSession(req *acp.NewSessionRequest) (*Session, error) {
 
 	id := uuid.New().String()
 	session := NewSession(id, req.CWD, req.MCPServers, m.clientCaps, req.HiddenTools, req.MaxTurns, req.AllowedBashPrefixes, req.AutoMode)
+	session.AllowedTools = req.AllowedTools
 
 	m.sessions[id] = session
 	return session, nil

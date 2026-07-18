@@ -279,7 +279,7 @@ func (m Model) initializeConnection() tea.Cmd {
 
 		// Forward RAG config from llamington settings to the server
 		ragCfg := m.config.RAG.ToSession()
-		sessionID, err := m.client.NewSession(ctx, m.cwd, m.config.MCPServers, m.config.HiddenTools, m.config.MaxTurns, ragCfg, m.config.AllowedBashPrefixes, m.config.AutoMode.ToSessionConfig())
+		sessionID, err := m.client.NewSession(ctx, m.cwd, m.config.MCPServers, m.config.HiddenTools, nil, m.config.MaxTurns, ragCfg, m.config.AllowedBashPrefixes, m.config.AutoMode.ToSessionConfig())
 		if err != nil {
 			return ErrorMsg{Err: err}
 		}
@@ -1081,7 +1081,7 @@ func (m *Model) switchModel(modelIndex int) tea.Cmd {
 			return ModelSwitchErrorMsg{Err: fmt.Errorf("failed to initialize: %w", err)}
 		}
 
-		sessionID, err := newClient.NewSession(ctx, cwd, mcpServers, hiddenTools, maxTurns, switchRagCfg, allowedPrefixes, autoMode)
+		sessionID, err := newClient.NewSession(ctx, cwd, mcpServers, hiddenTools, nil, maxTurns, switchRagCfg, allowedPrefixes, autoMode)
 		if err != nil {
 			newClient.Close()
 			return ModelSwitchErrorMsg{Err: fmt.Errorf("failed to create session: %w", err)}

@@ -138,7 +138,12 @@ func TestFilterHiddenToolsAppliesDemotion(t *testing.T) {
 // model (avoiding a schema/prompt mismatch).
 func TestBuildSystemPromptOmitsDemotedTools(t *testing.T) {
 	b := NewBridge(nil, BridgeConfig{Model: "ollama:llama3.1"})
-	prompt := buildSystemPrompt("/tmp", b.effectiveHiddenTools(nil))
+	prompt := buildSystemPrompt("/tmp", []agent.Tool{
+		{Name: "plan", Description: "Plan things."},
+		{Name: "undo_edit", Description: "Undo edits."},
+		{Name: "task_start", Description: "Start tasks."},
+		{Name: "plan_insert_step", Description: "Insert plan steps."},
+	}, b.effectiveHiddenTools(nil))
 
 	if strings.Contains(prompt, "- task_start:") {
 		t.Error("demoted task_start should not be described in the system prompt")

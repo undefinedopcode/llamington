@@ -2,18 +2,24 @@ package bridge
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
+	"text/template"
 	"time"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
 	"github.com/undefinedopcode/ollama-acp/internal/agent"
 	"github.com/undefinedopcode/ollama-acp/internal/authz"
+	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/internal/memory"
 	"github.com/undefinedopcode/ollama-acp/internal/planner"
 	"github.com/undefinedopcode/ollama-acp/internal/rag"
@@ -99,167 +105,89 @@ func (b *Bridge) SetMemoryConfig(cfg *memory.Config) {
 	b.memoryConfig = cfg
 }
 
-// toolDescriptions maps tool names to their system prompt descriptions.
-var toolDescriptions = map[string]string{
-	"recall":            "Search project knowledge base for conventions, patterns, or documentation. Use when unsure how something works in this codebase.",
-	"memory.remember":   "Store a fact, decision, or preference worth keeping across sessions. Use only for genuinely reusable knowledge, not transient task state. Recall first to avoid duplicates.",
-	"memory.recall":     "Retrieve memories previously stored with memory.remember. Returns the most relevant entries (facts, decisions, preferences).",
-	"memory.update":     "Modify an existing memory entry's content and/or importance by ID. Use to refine or correct a remembered fact.",
-	"memory.forget":     "Permanently delete a memory entry by ID. Use when a memory is outdated or wrong. Destructive — prefer memory.update when possible.",
-	"bash":              "Run **shell** commands (git, make, npm, go build). Output is rendered through a virtual terminal for clean text.",
-	"glob":              "Find files by name pattern. Examples: \"**/*.go\", \"src/**/*.ts\". Tip: Simple filenames automatically search recursively.",
-	"tree":              "Display directory structure in a tree-like format. Shows visual hierarchy of directories and files.",
-	"stat":              "Get file metadata (size, line count, type) without reading content. Use BEFORE read for large files to check size.",
-	"grep":              "Search inside files with regex. Args: pattern (required), glob (filter files), path",
-	"read":              "View file contents with line numbers. Args: file_path, offset, limit. Example: offset=100, limit=50 for lines 100-150.",
-	"read_files":        "Read multiple files in one call. Args: file_paths (array), plus shared offset/limit/line_numbers. Faster than N read calls for batch workflows; per-file errors are reported inline.",
-	"diff":              "Show git diff for current changes. Use to preview changes before committing or after editing to verify what changed.",
-	"insert":            "Insert new content into EXISTING file at a specific line number. Use symbols first to find line numbers. Content inserted BEFORE the specified line. Args: file_path, line, content",
-	"replace_lines":     "Replace line range in EXISTING file. Use when you know the line range (from symbols). For text-based replacement, use edit instead.",
-	"symbols":           "Parse file structure to get functions/classes with line ranges. Use this BEFORE editing to find exact line numbers for insert or replace_lines.",
-	"edit":              "Replace text in EXISTING file. Use when you know the exact text to replace. MUST read first. Args: file_path, old_string (must match exactly), new_string",
-	"undo_edit":         "Revert the agent's most recent edit to a file. Restores from the in-process edit journal (reverting only that edit); falls back to git checkout (discards ALL uncommitted changes to the file) when no snapshot exists. Use when an edit went wrong.",
-	"write":             "Create NEW file only. Args: file_path, content",
-	"move":              "Move or rename a file or directory. Args: src, dst (both required). Fails if dst exists.",
-	"copy":              "Copy a file or directory (recursively). Args: src, dst (both required). Fails if dst exists.",
-	"delete":            "Delete a file or directory. Args: file_path (required), recursive (for dirs, optional). Permanent — not undoable.",
-	"web_search":        "Search the web via DuckDuckGo. Returns titles, URLs, and snippets. Use to find docs, APIs, or answers.",
-	"web_fetch":         "Fetch a URL and convert to markdown. Use web_search first to find relevant URLs. Args: url (required), offset, limit",
-	"plan":              "Create a step-by-step plan for multi-step tasks. Break complex work into concrete, actionable steps.",
-	"plan_update":       "Update the status of a plan step as you work through it.",
-	"plan_status":       "Check current plan progress and remaining steps.",
-	"plan_insert_step":  "Insert a new step into the current plan (append, or after a given step id).",
-	"plan_remove_step":  "Remove a step from the current plan when it's unnecessary (rather than skipping it).",
-	"plan_move_step":    "Reorder a step in the current plan to appear after another step (or at the front).",
-	"task_start":        "Start a long-running background task that runs asynchronously. Returns a task_id for tracking.",
-	"task_list":         "List all running and completed background tasks.",
-	"task_stop":         "Stop a running background task by its task_id.",
-	"task_logs":         "Get the current output from a background task by its task_id.",
-	"task_read":         "Read only new output from a background task since the last read. More efficient than task_logs for polling.",
-	"task_input":        "Send input to a running background task's stdin. Use \\n for newline, \\x03 for Ctrl+C.",
-	"task_release":      "Release resources for a completed background task.",
-	"ask_user_question": "Ask the user a clarifying question with structured multiple-choice options. Use when you need user input to proceed.",
+// defaultSystemPromptTemplate is the embedded fallback system prompt.
+//
+//go:embed system.md.tmpl
+var defaultSystemPromptTemplate string
+
+// systemPromptOverridePaths are checked in order: project-local first, then the
+// user's global override. The first existing file wins and replaces the embedded
+// default template entirely.
+var systemPromptOverridePaths = []string{
+	".llamington/system.md",
+	"~/.llamington/system.md",
 }
 
-// toolOrder defines the order tools appear in the system prompt.
-var toolOrder = []string{
-	"recall",
-	"memory.remember",
-	"memory.recall",
-	"memory.update",
-	"memory.forget",
-	"bash",
-	"glob",
-	"tree",
-	"stat",
-	"grep",
-	"read",
-	"read_files",
-	"diff",
-	"insert",
-	"replace_lines",
-	"symbols",
-	"edit",
-	"undo_edit",
-	"write",
-	"move",
-	"copy",
-	"delete",
-	"web_search",
-	"web_fetch",
-	"plan",
-	"plan_update",
-	"plan_status",
-	"plan_insert_step",
-	"plan_remove_step",
-	"plan_move_step",
-	"task_start",
-	"task_list",
-	"task_stop",
-	"task_logs",
-	"task_read",
-	"task_input",
-	"task_release",
-	"ask_user_question",
-}
-
-// buildSystemPrompt creates the system prompt, filtering out hidden tools.
-func buildSystemPrompt(cwd string, hiddenTools []string) string {
+// buildSystemPrompt creates the system prompt for a session.
+//
+// The prompt is rendered from a template. The embedded default is used unless a
+// project-local `.llamington/system.md` or a user `~/.llamington/system.md`
+// override exists, in which case that file is read and used as the template.
+// The tools list is generated dynamically from the supplied tools and is
+// filtered so hidden tools are never described to the model.
+func buildSystemPrompt(cwd string, tools []agent.Tool, hiddenTools []string) string {
 	if cwd == "" {
 		cwd = "unknown"
 	}
 
-	// Build hidden set for quick lookup
+	// Determine the template source.
+	templateText := defaultSystemPromptTemplate
+	for _, raw := range systemPromptOverridePaths {
+		path := config.ExpandPath(raw)
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(cwd, path)
+		}
+		if data, err := os.ReadFile(path); err == nil {
+			templateText = string(data)
+			slog.Debug("using system prompt override", "path", path)
+			break
+		}
+	}
+
+	// Build the hidden set.
 	hiddenSet := make(map[string]bool, len(hiddenTools))
 	for _, name := range hiddenTools {
 		hiddenSet[name] = true
 	}
 
-	// Build tools section
-	var toolsSection strings.Builder
-	for _, name := range toolOrder {
-		if hiddenSet[name] {
+	// Build a stable, deduplicated tool list ordered by name.
+	visible := make([]agent.Tool, 0, len(tools))
+	seen := make(map[string]bool, len(tools))
+	for _, t := range tools {
+		if hiddenSet[t.Name] || seen[t.Name] {
 			continue
 		}
-		if desc, ok := toolDescriptions[name]; ok {
-			toolsSection.WriteString(fmt.Sprintf("- %s: %s\n", name, desc))
+		seen[t.Name] = true
+		visible = append(visible, t)
+	}
+	sort.Slice(visible, func(i, j int) bool { return visible[i].Name < visible[j].Name })
+
+	var toolsSection strings.Builder
+	for _, t := range visible {
+		desc := strings.TrimSpace(t.Description)
+		if desc == "" {
+			desc = "No description available."
 		}
+		toolsSection.WriteString(fmt.Sprintf("- %s: %s\n", t.Name, desc))
 	}
 
-	return fmt.Sprintf(`You are a coding assistant who responds to user requests and attempts to help the user accomplish their tasks.
+	tmpl, err := template.New("system").Parse(templateText)
+	if err != nil {
+		// Fall back to the embedded template if the override is malformed.
+		slog.Warn("failed to parse system prompt template", "error", err)
+		tmpl, _ = template.New("system").Parse(defaultSystemPromptTemplate)
+	}
 
-Current directory: %s
-
-## Chat
-- Respond by default in plain text unless the users question or request requires the use of tools.
-
-## Tools
-%s
-## Tool Rules
-- Project knowledge/conventions: Use recall to check how things are done in this codebase.
-- Git operations (including queries about unstaged or modified files): use bash
-- Find files by name: Use glob specifying pattern.
-- Search inside files: Use grep, specifying match pattern.
-- View contents of file: read
-- Read several files at once: read_files (batch; per-file errors reported inline)
-- Check file size before reading: stat
-- Find line numbers for editing: symbols
-- Preview changes before/after editing: use diff
-- EXISTING file with known text: read THEN edit (old_string must match exactly)
-- EXISTING file with known line number: symbols THEN insert (to add new content) or replace_lines (to replace existing content)
-- Create a new file: use write
-- Rename/move or copy a file: use move or copy (not bash mv/cp — these are permission-gated and CWD-aware)
-- Delete a file or directory: use delete (permanent — not undoable; for reversible removals prefer git rm via bash)
-- Undo a bad edit: use undo_edit to revert the agent's most recent edit (journal-based; falls back to git checkout, which discards ALL uncommitted changes, only when no snapshot exists)
-- Look up documentation, APIs, or external info: use web_search then web_fetch on relevant results.
-- Always verify correct tool parameters.
-
-## Planning
-
-For tasks that require more than 2 steps, ALWAYS create a plan first using the `+"`plan`"+` tool before starting work. This helps you stay organized and ensures nothing is missed.
-
-Planning workflow:
-1. Analyze the task and create a plan with `+"`plan`"+`
-2. Set each step to "in_progress" before starting it with `+"`plan_update`"+`
-3. Set each step to "completed" after finishing it with `+"`plan_update`"+`
-4. Use `+"`plan_status`"+` to review progress if you lose track
-
-Keep plans concise — each step should be a single concrete action.
-
-## Workflow for user requested tasks
-1. UNDERSTAND: Restate the task briefly.
-2. DISCOVER: Use recall to check project conventions, then glob, grep, read to find and examine relevant files.
-3. EXECUTE: Make the required changes using appropriate tools (see Tools).
-
-## Autonomy
-Work through tasks WITHOUT asking permission.
-
-## Error handling
-- DENIED or CANCELLED: Stop and inform the user. Ask for guidance.
-- Invalid parameters or file not found: Adjust and retry with corrected parameters.
-- Other errors: Assess if recoverable. If not, inform the user.
-
-Be concise, but friendly.`, cwd, toolsSection.String())
+	var buf strings.Builder
+	if err := tmpl.Execute(&buf, map[string]any{
+		"CWD":   cwd,
+		"Tools": toolsSection.String(),
+	}); err != nil {
+		// Last-ditch fallback: render a minimal prompt with the tools list.
+		slog.Error("failed to execute system prompt template", "error", err)
+		return fmt.Sprintf("You are a coding assistant. Current directory: %s\n\n## Available tools\n%s", cwd, toolsSection.String())
+	}
+	return buf.String()
 }
 
 // supportedTransports lists the MCP transport types we support.
@@ -533,7 +461,7 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 
 	opts := []agent.Option{
 		agent.WithModel(b.model),
-		agent.WithSystemPrompt(buildSystemPrompt(sess.CWD, hidden)),
+		agent.WithSystemPrompt(buildSystemPrompt(sess.CWD, tools, hidden)),
 		agent.WithTools(tools),
 		agent.WithNumCtx(ctxSize),
 		agent.WithMaxTurns(maxTurns),

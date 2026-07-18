@@ -64,3 +64,9 @@ func expandPath(path string) string {
 	}
 	return path
 }
+
+// ExpandPath is the exported version of expandPath. It expands a leading ~/
+// into the user's home directory.
+func ExpandPath(path string) string {
+	return expandPath(path)
+}

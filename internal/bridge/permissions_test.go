@@ -956,13 +956,19 @@ func TestFilterHiddenToolsNonExistentTool(t *testing.T) {
 }
 
 func TestBuildSystemPromptFiltersHiddenTools(t *testing.T) {
+	allTools := []agent.Tool{
+		{Name: "edit", Description: "Edit files."},
+		{Name: "read", Description: "Read files."},
+		{Name: "insert", Description: "Insert lines."},
+	}
+
 	// Use "- edit:" to match the tool listing line format (avoids false matches from descriptions)
-	prompt := buildSystemPrompt("/tmp", nil)
+	prompt := buildSystemPrompt("/tmp", allTools, nil)
 	if !strings.Contains(prompt, "- edit:") {
 		t.Error("expected system prompt to include edit tool when not hidden")
 	}
 
-	prompt = buildSystemPrompt("/tmp", []string{"edit"})
+	prompt = buildSystemPrompt("/tmp", allTools, []string{"edit"})
 	if strings.Contains(prompt, "- edit:") {
 		t.Error("expected system prompt to NOT include edit tool when hidden")
 	}

@@ -56,29 +56,34 @@ export function useWebSocket() {
 
     ws.onmessage = (event) => {
       const msg: JSONRPCResponse = JSON.parse(event.data);
+      const hasId = msg.id !== undefined && msg.id !== null;
+      const req = msg as unknown as { method?: string; params?: unknown; id?: number | string | null };
+      const hasMethod = !!req.method;
 
-      // Route to pending call if it has an id
-      if (msg.id !== undefined && msg.id !== null) {
+      // 1. Response to our call: has id, no method
+      if (hasId && !hasMethod) {
         const idStr = String(msg.id);
         const resolve = pending.get(idStr);
         if (resolve) {
           pending.delete(idStr);
           resolve(msg);
-          return;
         }
-      }
-
-      // Server request (has method field)
-      const req = msg as unknown as { method?: string; params?: unknown; id?: number | string | null };
-      if (req.method) {
-        requestHandlerRef.current?.(req.method, req.params, req.id ?? null);
         return;
       }
 
-      // Notification (session/update in result)
-      if (msg.result && typeof msg.result === 'object') {
-        const update = (msg.result as { update?: SessionUpdate }).update;
-        if (update) messageHandlerRef.current?.(update);
+      // 2. Server request (needs our response): has both id and method
+      if (hasId && hasMethod) {
+        requestHandlerRef.current?.(req.method!, req.params, req.id ?? null);
+        return;
+      }
+
+      // 3. Notification (no id, has method): session/update
+      if (!hasId && hasMethod) {
+        if (req.method === 'session/update') {
+          const params = req.params as { update?: SessionUpdate } | undefined;
+          if (params?.update) messageHandlerRef.current?.(params.update);
+        }
+        return;
       }
     };
 

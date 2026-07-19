@@ -9,8 +9,10 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -18,6 +20,7 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/internal/llamington"
 	"github.com/undefinedopcode/ollama-acp/internal/mcpserver"
+	"github.com/undefinedopcode/ollama-acp/internal/webui"
 )
 
 // setupLogging routes slog away from stderr: anything written there paints
@@ -49,6 +52,9 @@ func main() {
 	allowedTools := flag.String("allowed-tools", "", "comma-separated list of tools the model may use (one-shot mode only)")
 	maxTurns := flag.Int("max-turns", 0, "maximum agent turns for one-shot mode (0 = use config default)")
 	mcpMode := flag.Bool("mcp", false, "run as a stdio MCP server exposing agent session tools instead of the TUI")
+	webuiMode := flag.Bool("webui", false, "run as a web UI server instead of the TUI")
+	webuiAddr := flag.String("webui-addr", "127.0.0.1:0", "address for the web UI server (default: random port on localhost)")
+	webuiDev := flag.String("webui-dev", "", "serve web UI frontend from this directory instead of embedded (for development)")
 	flag.Parse()
 
 	if logFile := setupLogging(); logFile != nil {
@@ -76,6 +82,10 @@ func main() {
 
 	if *mcpMode {
 		os.Exit(mcpserver.Serve(cfg))
+	}
+
+	if *webuiMode {
+		os.Exit(runWebUI(cfg, *webuiAddr, *webuiDev))
 	}
 
 	if *prompt != "" {
@@ -337,4 +347,32 @@ func findACPBinary(explicit string) string {
 		return p
 	}
 	return ""
+}
+
+// runWebUI starts the web UI server and blocks until interrupted.
+func runWebUI(cfg *llamington.Config, addr, devDir string) int {
+	// Build the server config from the active model.
+	activeModel := cfg.ActiveModel()
+	serverCfg := cfg.ForModel(activeModel)
+
+	srv := webui.New(serverCfg, addr, devDir)
+	actualAddr, err := srv.Listen()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to start web UI server: %v\n", err)
+		return 1
+	}
+
+	fmt.Printf("Web UI server listening on http://%s\n", actualAddr)
+	if devDir != "" {
+		fmt.Printf("Serving frontend from: %s\n", devDir)
+	}
+
+	// Block until interrupted.
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	<-sigCh
+
+	slog.Info("shutting down web UI server")
+	srv.Close()
+	return 0
 }

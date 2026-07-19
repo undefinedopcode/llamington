@@ -21,7 +21,7 @@ export const Sidebar = memo(function Sidebar({
     <aside className="sidebar">
       <div className="sidebar-top">
         <div className="brand">
-          <span className="brand-logo">🦙</span>
+          <span className="brand-logo">🍪</span>
           <span className="brand-name">Llamington</span>
         </div>
         <button className="new-chat-btn" onClick={onNew} title="New chat">

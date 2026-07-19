@@ -383,7 +383,7 @@ export default function App() {
         <div className="chat" ref={chatRef}>
           {messages.length === 0 && (
             <div className="empty-state">
-              <div className="empty-logo">🦙</div>
+              <div className="empty-logo">🍪</div>
               <h2>{agentName}</h2>
               <p>Type a message to start chatting with your AI agent.</p>
             </div>

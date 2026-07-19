@@ -14,6 +14,7 @@ export default function App() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [pending, setPending] = useState(false);
+  const pendingRef = useRef(false); // guard against double-sends before re-render
   const [streaming, setStreaming] = useState('');
   const [commands, setCommands] = useState<SlashCommand[]>([]);
   const [modelName, setModelName] = useState('');
@@ -65,6 +66,7 @@ export default function App() {
         }
         break;
       }
+      case 'tool_call_update':
       case 'tool_call': {
         const tc: ToolCallState = {
           id: update.toolCallId || '',
@@ -174,9 +176,10 @@ export default function App() {
   // Send prompt
   const sendPrompt = useCallback(async () => {
     const text = input.trim();
-    if (!text || !ws.sessionId || pending) return;
+    if (!text || !ws.sessionId || pendingRef.current) return;
 
     setInput('');
+    pendingRef.current = true;
     setPending(true);
 
     // Handle client-side slash commands
@@ -193,12 +196,14 @@ export default function App() {
           content: 'Available commands:\n' + helpText + '\n  /image  - Queue an image for the next prompt\n  /image clear  - Clear queued images',
           timestamp: Date.now(),
         }]);
+        pendingRef.current = false;
         setPending(false);
         return;
       }
 
       if (cmd === '/clear') {
         setMessages([]);
+        pendingRef.current = false;
         setPending(false);
         return;
       }
@@ -209,6 +214,7 @@ export default function App() {
           content: `Context: ${contextTokens} / ${maxTokens} tokens`,
           timestamp: Date.now(),
         }]);
+        pendingRef.current = false;
         setPending(false);
         return;
       }
@@ -237,6 +243,7 @@ export default function App() {
             timestamp: Date.now(),
           }]);
         }
+        pendingRef.current = false;
         setPending(false);
         return;
       }
@@ -247,6 +254,7 @@ export default function App() {
           content: 'Model switching is not yet supported in the web UI. Restart with a different config to change models.',
           timestamp: Date.now(),
         }]);
+        pendingRef.current = false;
         setPending(false);
         return;
       }
@@ -285,6 +293,18 @@ export default function App() {
         prompt: blocks,
       });
 
+      // Finalize any remaining streaming content
+      if (streamRef.current) {
+        setMessages(prev => [...prev, {
+          id: nextId(),
+          role: 'assistant',
+          content: streamRef.current,
+          timestamp: Date.now(),
+        }]);
+        streamRef.current = '';
+        setStreaming('');
+      }
+
       if (resp.error) {
         setMessages(prev => [...prev, {
           id: nextId(),
@@ -301,6 +321,7 @@ export default function App() {
         timestamp: Date.now(),
       }]);
     } finally {
+      pendingRef.current = false;
       setPending(false);
     }
   }, [input, ws, pending, commands, contextTokens, maxTokens, pendingImages]);

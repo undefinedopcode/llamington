@@ -1,5 +1,4 @@
-// JSON-RPC 2.0 types for the WebSocket transport.
-// Mirrors the Go jsonrpc package types.
+// JSON-RPC 2.0 + ACP types mirrored from internal/acp/types.go.
 
 export interface JSONRPCRequest {
   jsonrpc: '2.0';
@@ -21,7 +20,7 @@ export interface JSONRPCError {
   data?: unknown;
 }
 
-// ACP types (mirrors internal/acp/types.go)
+// ---- ACP content & tool call types ----
 
 export interface ContentBlock {
   type: 'text' | 'image' | 'resource';
@@ -42,6 +41,11 @@ export interface ResourceData {
   text?: string;
 }
 
+export interface ToolCallContent {
+  type: 'content' | 'diff' | 'terminal';
+  content?: ContentBlock;
+}
+
 export interface SessionUpdate {
   sessionUpdate: string;
   content?: ContentBlock | ToolCallContent[];
@@ -55,10 +59,17 @@ export interface SessionUpdate {
   maxTokens?: number;
 }
 
-export interface ToolCallContent {
-  type: 'content' | 'diff' | 'terminal';
-  content?: ContentBlock;
-}
+// Update type constants (mirror acp.UpdateType*).
+export const Update = {
+  ToolCall: 'tool_call',
+  ToolCallUpdate: 'tool_call_update',
+  AgentMessage: 'agent_message',
+  AgentMessageChunk: 'agent_message_chunk',
+  CommandOutput: 'command_output',
+  ContextInfo: 'context_info',
+} as const;
+
+// ---- Permission / question requests ----
 
 export interface ToolCallInfo {
   toolCallId: string;
@@ -80,16 +91,16 @@ export interface RequestPermissionRequest {
   options: PermissionOption[];
 }
 
+export interface UserQuestionOption {
+  label: string;
+  description: string;
+}
+
 export interface UserQuestion {
   question: string;
   header: string;
   multiSelect: boolean;
   options: UserQuestionOption[];
-}
-
-export interface UserQuestionOption {
-  label: string;
-  description: string;
 }
 
 export interface AskUserQuestionRequest {
@@ -113,29 +124,61 @@ export interface InitializeResponse {
   authMethods: { id: string; description?: string }[];
 }
 
-export interface PermissionRuleInfo {
-  kind: string;
-  matchType: string;
-  pattern?: string;
-  allowed: boolean;
-}
+// ---- Chat model (frontend-only) ----
 
-// Chat message types
+export type MessageRole = 'user' | 'assistant' | 'system' | 'tool' | 'command';
 
-export interface ChatMessage {
-  id: string;
-  role: 'user' | 'assistant' | 'system' | 'tool' | 'command';
-  content: string;
-  timestamp: number;
-  toolCall?: ToolCallState;
-}
+export type ToolStatus = 'pending' | 'in_progress' | 'completed' | 'failed';
 
 export interface ToolCallState {
   id: string;
   title: string;
   kind: string;
-  status: 'pending' | 'in_progress' | 'completed' | 'failed';
+  status: ToolStatus;
   rawInput: string;
   rawOutput: string;
   expanded: boolean;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: MessageRole;
+  content: string;
+  timestamp: number;
+  toolCall?: ToolCallState;
+  /** images attached to a user message, for inline display */
+  images?: ImageSource[];
+  /** true while an assistant message is still being streamed */
+  streaming?: boolean;
+}
+
+/**
+ * Persisted form of a message, kept compatible with session/load_context.
+ * Tool messages carry the tool name + input/output so the agent can replay
+ * the conversation on reconnect.
+ */
+export interface PersistedMessage {
+  id: string;
+  role: MessageRole;
+  content: string;
+  timestamp: number;
+  toolCall?: ToolCallState;
+  images?: ImageSource[];
+}
+
+export interface Conversation {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  messages: PersistedMessage[];
+}
+
+// What session/load_context expects, mirrored from acp.ContextMessage.
+export interface ContextMessage {
+  role: 'user' | 'assistant' | 'tool';
+  content: string;
+  toolName?: string;
+  toolInput?: string;
+  toolOutput?: string;
 }

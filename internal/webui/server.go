@@ -19,6 +19,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/undefinedopcode/ollama-acp/internal/clientops"
 	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/internal/core"
 	"github.com/undefinedopcode/ollama-acp/internal/transport"
@@ -216,6 +217,18 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	c2sReader, c2sWriter := io.Pipe()
 	s2cReader, s2cWriter := io.Pipe()
 
+	// c2sWriterMu serializes writes to c2sWriter: the browser→engine loop and
+	// the server-side client-op responder both write JSON-RPC lines to the
+	// engine's input pipe. io.Pipe does not guarantee atomic interleaving-free
+	// writes under concurrency, so a mutex keeps each message's bytes together.
+	c2sWriterMu := &sync.Mutex{}
+	writeToEngine := func(data []byte) error {
+		c2sWriterMu.Lock()
+		defer c2sWriterMu.Unlock()
+		_, err := c2sWriter.Write(append(data, '\n'))
+		return err
+	}
+
 	srvT := transport.NewStdioTransport(c2sReader, s2cWriter)
 	srvH := transport.NewHandler(srvT, engine.Logger())
 	engine.Bind(srvH)
@@ -226,8 +239,19 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	// Start the engine's dispatch loop.
 	go srvH.Run(ctx)
 
+	// Local fs/terminal/task handler. The agent calls these back on the
+	// "client" (the browser), but the browser only implements the permission
+	// and ask-user-question dialogs — it cannot spawn terminals or touch the
+	// filesystem. Answering them server-side keeps tool calls from hanging
+	// until the 2-minute session/prompt timeout. One instance per connection so
+	// terminals/tasks are scoped to the tab.
+	ops := clientops.New()
+
 	// Read from the engine (s2cReader) and forward to the WebSocket.
-	// The engine sends JSON-RPC notifications (session/update) and responses.
+	// The engine sends JSON-RPC notifications (session/update) and responses,
+	// plus server-side requests (fs/*, terminal/*, task/*) that we intercept
+	// and answer locally rather than round-tripping to a browser that can't
+	// execute them.
 	go func() {
 		decoder := json.NewDecoder(s2cReader)
 		for {
@@ -238,6 +262,17 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 				}
 				return
 			}
+
+			// Inspect the message: if it's a request (has id + method) for a
+			// method we own, dispatch it locally and write the response back
+			// to the engine's input pipe. Otherwise forward to the browser.
+			if handled, err := s.interceptClientOp(ctx, ops, writeToEngine, msg); err != nil {
+				slog.Debug("engine read ended", "error", err)
+				return
+			} else if handled {
+				continue
+			}
+
 			if err := conn.WriteMessage(websocket.TextMessage, msg); err != nil {
 				slog.Debug("websocket write failed", "error", err)
 				cancel()
@@ -258,7 +293,7 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Write the raw JSON-RPC message to the engine.
-		if _, err := c2sWriter.Write(append(message, '\n')); err != nil {
+		if err := writeToEngine(message); err != nil {
 			slog.Debug("engine write failed", "error", err)
 			return
 		}
@@ -272,4 +307,69 @@ func sendWS(conn *websocket.Conn, msg any) {
 		return
 	}
 	conn.WriteMessage(websocket.TextMessage, data)
+}
+
+// interceptClientOp inspects an outgoing JSON-RPC message from the engine. If
+// it is a request (has id + method) for one of the fs/terminal/task methods
+// owned by clientops, it dispatches the call locally and writes the response
+// back to the engine's input pipe (c2sWriter), returning (true, nil). All other
+// messages (notifications, responses, and browser-bound requests such as
+// session/request_permission and session/ask_user_question) return (false, nil)
+// so the caller forwards them to the browser. Returns an error only when the
+// pipe write fails (the connection is dying).
+//
+// interceptClientOp must not hold c2sWriter writes while dispatching a handler
+// that may itself block (e.g. terminal/wait_for_exit), because the engine
+// reads from c2sReader on its dispatch goroutine — but the engine issues these
+// client callbacks from within session/prompt, so it is already blocked
+// waiting on the response and not reading. Dispatching in this goroutine is
+// therefore safe.
+func (s *Server) interceptClientOp(ctx context.Context, ops *clientops.Handlers, writeToEngine func([]byte) error, raw json.RawMessage) (bool, error) {
+	var msg struct {
+		ID     *jsonrpc.RequestID `json:"id"`
+		Method string             `json:"method,omitempty"`
+		Params json.RawMessage    `json:"params,omitempty"`
+	}
+	if err := json.Unmarshal(raw, &msg); err != nil {
+		// Not valid JSON-RPC; let the caller forward as-is.
+		return false, nil
+	}
+	// Only intercept requests (id present) with a method we own. Notifications
+	// (no id) and responses (no method) pass through.
+	if msg.ID == nil || msg.ID.IsNil() || msg.Method == "" {
+		return false, nil
+	}
+	if !ops.IsOwned(msg.Method) {
+		return false, nil
+	}
+
+	result, err, ok := ops.Handle(ctx, msg.Method, msg.Params)
+	if !ok {
+		return false, nil
+	}
+
+	// Write the response on a separate goroutine so a blocking handler (e.g.
+	// terminal/wait_for_exit) doesn't stall forwarding of other engine→browser
+	// messages. c2sWriter is safe for concurrent writes (io.PipeWriter wraps a
+	// single write path).
+	go func() {
+		var resp *jsonrpc.Response
+		if err != nil {
+			resp = jsonrpc.NewError(msg.ID, -32603, err.Error(), nil)
+		} else {
+			var marshalErr error
+			resp, marshalErr = jsonrpc.NewResult(*msg.ID, result)
+			if marshalErr != nil {
+				resp = jsonrpc.NewError(msg.ID, -32603, marshalErr.Error(), nil)
+			}
+		}
+		data, marshalErr := json.Marshal(resp)
+		if marshalErr != nil {
+			return
+		}
+		if werr := writeToEngine(data); werr != nil {
+			slog.Debug("engine write (client op) failed", "error", werr)
+		}
+	}()
+	return true, nil
 }

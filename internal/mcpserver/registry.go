@@ -105,7 +105,7 @@ func (r *SessionRegistry) ensureDefaultClient() (*llamington.Client, *llamington
 			return
 		}
 		handlers := llamington.NewHandlers()
-		handlers.RegisterHandlers(client)
+		llamington.RegisterHandlers(handlers, client)
 		// Start the read loop BEFORE Initialize: Initialize sends a request and
 		// blocks on its response, which is only delivered when Run is draining the
 		// pipe. Starting Run first avoids a deadlock.
@@ -159,7 +159,7 @@ func (r *SessionRegistry) Create(ctx context.Context, id string, req CreateSessi
 			return nil, fmt.Errorf("failed to start in-process engine for model %q: %w", req.Model, err)
 		}
 		h := llamington.NewHandlers()
-		h.RegisterHandlers(c)
+		llamington.RegisterHandlers(h, c)
 		// Start Run before Initialize to avoid the response-read deadlock.
 		go func() {
 			if err := c.Run(context.Background()); err != nil && !c.IsClosing() {

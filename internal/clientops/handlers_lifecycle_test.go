@@ -1,4 +1,4 @@
-package llamington
+package clientops
 
 import (
 	"context"
@@ -15,7 +15,7 @@ import (
 // returns a bare error: it kills the process and returns the captured output
 // plus a "[timed out ...]" note so the model can act on the partial result.
 func TestWaitForExit_TimeoutReturnsSnapshot(t *testing.T) {
-	h := NewHandlers()
+	h := New()
 
 	vt, err := vterm.New("bash", []string{"-c", "echo marker-line; sleep 60"})
 	if err != nil {
@@ -67,7 +67,7 @@ func TestWaitForExit_TimeoutReturnsSnapshot(t *testing.T) {
 // the map and tears it down without deadlocking. The critical section was
 // narrowed so Close() runs outside terminalsMu.
 func TestRelease_ClosesOutsideLock(t *testing.T) {
-	h := NewHandlers()
+	h := New()
 
 	vt, err := vterm.New("sleep", []string{"30"})
 	if err != nil {

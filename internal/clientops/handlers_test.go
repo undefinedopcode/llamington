@@ -1,4 +1,4 @@
-package llamington
+package clientops
 
 import (
 	"context"
@@ -10,7 +10,7 @@ import (
 )
 
 func TestTaskHandlers(t *testing.T) {
-	handlers := NewHandlers()
+	handlers := New()
 	ctx := context.Background()
 
 	// Test: Start a task that will run for a while

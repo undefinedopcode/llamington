@@ -1092,7 +1092,7 @@ func (m *Model) switchModel(modelIndex int) tea.Cmd {
 		}
 
 		// Re-register handlers and start the read loop on the new client.
-		handlers.RegisterHandlers(newClient)
+		RegisterHandlers(handlers, newClient)
 		go newClient.Run(context.Background())
 
 		ctx := context.Background()

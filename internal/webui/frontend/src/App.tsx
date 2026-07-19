@@ -1,356 +1,333 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useWebSocket } from './useWebSocket';
 import type {
-  ChatMessage, ToolCallState, SessionUpdate, ToolCallContent,
-  RequestPermissionRequest, AskUserQuestionRequest, PermissionOption,
-  UserQuestion, SlashCommand, ImageSource,
+  ChatMessage, Conversation, ImageSource, PersistedMessage,
+  RequestPermissionRequest, AskUserQuestionRequest, SlashCommand,
+  SessionUpdate, ToolCallState, InitializeResponse,
 } from './types';
+import { Update } from './types';
+import {
+  listConversations, newConversation, saveConversation,
+  deleteConversation, snapshotMessages, titleFromPrompt,
+} from './storage';
+import { Sidebar } from './components/Sidebar';
+import { Message } from './components/Message';
+import { Composer } from './components/Composer';
+import { PermissionDialog, QuestionDialog } from './components/Dialogs';
+import { useTheme } from './useTheme';
 
 let msgCounter = 0;
-function nextId(): string { return `msg-${++msgCounter}-${Date.now()}`; }
+function nextId(): string { return `m-${++msgCounter}-${Date.now().toString(36)}`; }
+
+/** Coerce a server-provided raw value to a string.
+ *  The backend sends rawInput/rawOutput as json.RawMessage, so the value can be
+ *  a number, boolean, object, array, or null rather than a string. JSON-stringify
+ *  non-string primitives/objects; preserve strings and empty/null as ''. */
+function asString(v: unknown): string {
+  if (v == null) return '';
+  if (typeof v === 'string') return v;
+  try { return JSON.stringify(v); } catch { return String(v); }
+}
+
+/** Rehydrate persisted messages into live ChatMessage[] (tools collapsed). */
+function toChatMessages(pm: PersistedMessage[]): ChatMessage[] {
+  return pm.map(m => ({
+    id: m.id, role: m.role, content: m.content, timestamp: m.timestamp,
+    toolCall: m.toolCall ? { ...m.toolCall, expanded: false } : undefined,
+    images: m.images,
+  }));
+}
+
+/** Build ContextMessage[] for session/load_context from persisted messages. */
+function toContextMessages(pm: PersistedMessage[]): { role: 'user' | 'assistant' | 'tool'; content: string; toolName?: string; toolInput?: string; toolOutput?: string }[] {
+  const out: { role: 'user' | 'assistant' | 'tool'; content: string; toolName?: string; toolInput?: string; toolOutput?: string }[] = [];
+  for (const m of pm) {
+    if (m.role === 'user') out.push({ role: 'user', content: m.content });
+    else if (m.role === 'assistant') out.push({ role: 'assistant', content: m.content });
+    else if (m.role === 'tool' && m.toolCall) {
+      out.push({
+        role: 'tool',
+        content: '',
+        toolName: m.toolCall.title,
+        toolInput: m.toolCall.rawInput,
+        toolOutput: m.toolCall.rawOutput,
+      });
+    }
+  }
+  return out;
+}
 
 export default function App() {
   const ws = useWebSocket();
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const { theme, toggle: toggleTheme } = useTheme();
+  const [conversations, setConversations] = useState<Conversation[]>(() => listConversations());
+  const [activeId, setActiveId] = useState<string | null>(() => conversations[0]?.id ?? null);
+  const [messages, setMessages] = useState<ChatMessage[]>(() => {
+    const first = conversations[0];
+    return first ? toChatMessages(first.messages) : [];
+  });
   const [input, setInput] = useState('');
   const [pending, setPending] = useState(false);
-  const pendingRef = useRef(false); // guard against double-sends before re-render
-  const [streaming, setStreaming] = useState('');
+  const [pendingImages, setPendingImages] = useState<ImageSource[]>([]);
   const [commands, setCommands] = useState<SlashCommand[]>([]);
-  const [modelName, setModelName] = useState('');
+  const [agentName, setAgentName] = useState('Llamington');
   const [contextTokens, setContextTokens] = useState(0);
   const [maxTokens, setMaxTokens] = useState(0);
-  const [pendingImages, setPendingImages] = useState<ImageSource[]>([]);
   const [permissionDialog, setPermissionDialog] = useState<{
     id: number | string | null;
-    toolCall: RequestPermissionRequest['toolCall'];
-    options: PermissionOption[];
+    toolName: string;
+    rawInput?: string;
+    options: { id: string; label: string; description?: string }[];
   } | null>(null);
   const [questionDialog, setQuestionDialog] = useState<{
     id: number | string | null;
-    questions: UserQuestion[];
+    questions: AskUserQuestionRequest['questions'];
   } | null>(null);
+
   const chatRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
-  const streamRef = useRef('');
+  const activeIdRef = useRef<string | null>(activeId);
+  const messagesRef = useRef<ChatMessage[]>(messages);
+  const streamingIdRef = useRef<string | null>(null);
+  const loadedForSessionRef = useRef<string | null>(null);
 
-  // Auto-scroll
-  useEffect(() => {
-    if (chatRef.current) {
-      chatRef.current.scrollTop = chatRef.current.scrollHeight;
+  activeIdRef.current = activeId;
+  messagesRef.current = messages;
+
+  // Auto-scroll to bottom on new content.
+  const scrollToBottom = useCallback(() => {
+    const el = chatRef.current;
+    if (!el) return;
+    // Only auto-scroll if the user is already near the bottom.
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+    if (near) el.scrollTop = el.scrollHeight;
+  }, []);
+  useEffect(() => { scrollToBottom(); }, [messages, scrollToBottom]);
+
+  // Persist active conversation whenever messages change.
+  const persist = useCallback(() => {
+    const id = activeIdRef.current;
+    if (!id) return;
+    setConversations(prev => {
+      const conv = prev.find(c => c.id === id);
+      if (!conv) return prev;
+      const next = { ...conv, messages: snapshotMessages(messagesRef.current) };
+      saveConversation(next);
+      return prev.map(c => c.id === id ? next : c);
+    });
+  }, []);
+  useEffect(() => { persist(); }, [messages, persist]);
+
+  // ---- Session update handling (streaming, tools, etc.) ----
+  const handleUpdate = useCallback((update: SessionUpdate & { __initialize__?: never }) => {
+    // Synthetic initialize payload (from useWebSocket handshake).
+    if ((update as { sessionUpdate: string }).sessionUpdate === '__initialize__') {
+      const init = update.content as unknown as InitializeResponse;
+      if (init?.agentCapabilities?.commands) setCommands(init.agentCapabilities.commands);
+      if (init?.agentInfo?.name) setAgentName(init.agentInfo.name);
+      return;
     }
-  }, [messages, streaming]);
 
-  // Handle session updates from the server
-  const handleUpdate = useCallback((update: SessionUpdate) => {
     switch (update.sessionUpdate) {
-      case 'agent_message_chunk': {
-        const content = update.content as { type: string; text?: string } | undefined;
-        if (content?.type === 'text' && content.text) {
-          streamRef.current += content.text;
-          setStreaming(streamRef.current);
+      case Update.AgentMessageChunk: {
+        const text = (update.content as { type: string; text?: string } | undefined)?.text;
+        if (!text) break;
+        setMessages(prev => {
+          let id = streamingIdRef.current;
+          let next = prev;
+          if (!id || !prev.find(m => m.id === id)) {
+            id = nextId();
+            streamingIdRef.current = id;
+            next = [...prev, { id, role: 'assistant', content: '', timestamp: Date.now(), streaming: true }];
+          }
+          next = next.map(m => m.id === id ? { ...m, content: m.content + text } : m);
+          return next;
+        });
+        break;
+      }
+      case Update.AgentMessage: {
+        const id = streamingIdRef.current;
+        streamingIdRef.current = null;
+        if (id) {
+          setMessages(prev => prev.map(m => m.id === id ? { ...m, streaming: false } : m));
         }
         break;
       }
-      case 'agent_message': {
-        if (streamRef.current) {
-          setMessages(prev => [...prev, {
-            id: nextId(),
-            role: 'assistant',
-            content: streamRef.current,
-            timestamp: Date.now(),
-          }]);
-          streamRef.current = '';
-          setStreaming('');
-        }
-        break;
-      }
-      case 'tool_call_update':
-      case 'tool_call': {
+      case Update.ToolCall:
+      case Update.ToolCallUpdate: {
         const tc: ToolCallState = {
           id: update.toolCallId || '',
           title: update.title || '',
           kind: update.kind || '',
           status: (update.status as ToolCallState['status']) || 'pending',
-          rawInput: update.rawInput || '',
-          rawOutput: update.rawOutput || '',
+          rawInput: asString(update.rawInput),
+          rawOutput: asString(update.rawOutput),
           expanded: false,
         };
-
         setMessages(prev => {
-          const existing = prev.find(m => m.toolCall?.id === tc.id);
-          if (existing) {
-            return prev.map(m =>
-              m.toolCall?.id === tc.id
-                ? { ...m, toolCall: { ...m.toolCall, ...tc, rawOutput: tc.rawOutput || m.toolCall.rawOutput } }
-                : m
-            );
+          const idx = prev.findIndex(m => m.toolCall?.id === tc.id);
+          if (idx >= 0) {
+            const m = prev[idx];
+            return prev.map(x => x.id === m.id
+              ? { ...x, toolCall: { ...(x.toolCall as ToolCallState), ...tc, rawOutput: tc.rawOutput || x.toolCall?.rawOutput || '', expanded: x.toolCall?.expanded ?? false } }
+              : x);
           }
-          return [...prev, {
-            id: nextId(),
-            role: 'tool',
-            content: '',
-            timestamp: Date.now(),
-            toolCall: tc,
-          }];
+          return [...prev, { id: nextId(), role: 'tool', content: '', timestamp: Date.now(), toolCall: tc }];
         });
         break;
       }
-      case 'context_info': {
+      case Update.CommandOutput: {
+        const text = (update.content as { text?: string })?.text;
+        if (text) setMessages(prev => [...prev, { id: nextId(), role: 'command', content: text, timestamp: Date.now() }]);
+        break;
+      }
+      case Update.ContextInfo: {
         if (update.estimatedTokens) setContextTokens(update.estimatedTokens);
         if (update.maxTokens) setMaxTokens(update.maxTokens);
         break;
       }
-      case 'command_output': {
-        const text = (update.content as { type: string; text?: string })?.text;
-        if (text) {
-          setMessages(prev => [...prev, {
-            id: nextId(),
-            role: 'system',
-            content: text,
-            timestamp: Date.now(),
-          }]);
-        }
-        break;
-      }
     }
   }, []);
 
-  // Handle server requests (permissions, questions)
   const handleRequest = useCallback((method: string, params: unknown, id: number | string | null) => {
-    switch (method) {
-      case 'session/request_permission': {
-        const req = params as RequestPermissionRequest;
-        setPermissionDialog({ id, toolCall: req.toolCall, options: req.options });
-        break;
-      }
-      case 'session/ask_user_question': {
-        const req = params as AskUserQuestionRequest;
-        setQuestionDialog({ id, questions: req.questions });
-        break;
-      }
+    if (method === 'session/request_permission') {
+      const req = params as RequestPermissionRequest;
+      setPermissionDialog({ id, toolName: req.toolCall.name, rawInput: req.toolCall.rawInput, options: req.options });
+    } else if (method === 'session/ask_user_question') {
+      const req = params as AskUserQuestionRequest;
+      setQuestionDialog({ id, questions: req.questions });
     }
   }, []);
 
-  // Register handlers
+  // Register handlers for the component's lifetime. handleUpdate and
+  // handleRequest are stable (useCallback with []), and onMessage/onRequest
+  // return unsubscribers, so this runs once and cleans up on unmount.
   useEffect(() => {
-    ws.onMessage(handleUpdate);
-    ws.onRequest(handleRequest);
-  }, [ws, handleUpdate, handleRequest]);
-
-  // Connect on mount
-  useEffect(() => {
-    ws.connect();
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Handle image upload
-  const handleImageUpload = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = reader.result as string;
-      // data:image/png;base64,xxxxx
-      const match = dataUrl.match(/^data:(image\/\w+);base64,(.+)$/);
-      if (match) {
-        setPendingImages(prev => [...prev, {
-          type: 'base64',
-          media_type: match[1],
-          data: match[2],
-        }]);
-        setMessages(prev => [...prev, {
-          id: nextId(),
-          role: 'command',
-          content: `Image queued: ${formatSize(file.size)} ${match[1]}`,
-          timestamp: Date.now(),
-        }]);
-      }
-    };
-    reader.readAsDataURL(file);
-    // Reset so the same file can be re-selected
-    if (fileRef.current) fileRef.current.value = '';
+    const offMsg = ws.onMessage(handleUpdate);
+    const offReq = ws.onRequest(handleRequest);
+    return () => { offMsg(); offReq(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Send prompt
+  // When a new session becomes ready, restore the active conversation's
+  // context into the agent so history carries over a reconnect.
+  useEffect(() => {
+    if (!ws.sessionId) return;
+    if (loadedForSessionRef.current === ws.sessionId) return;
+    loadedForSessionRef.current = ws.sessionId;
+    const conv = conversations.find(c => c.id === activeId);
+    if (conv && conv.messages.length > 0) {
+      ws.call('session/load_context', {
+        sessionId: ws.sessionId,
+        messages: toContextMessages(conv.messages),
+      }).catch(() => { /* best effort */ });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ws.sessionId]);
+
+  // ---- Conversation actions ----
+  const selectConversation = useCallback((id: string) => {
+    setActiveId(id);
+    const conv = conversations.find(c => c.id === id);
+    setMessages(conv ? toChatMessages(conv.messages) : []);
+    streamingIdRef.current = null;
+    // Reload context into the live session.
+    if (ws.sessionId && conv && conv.messages.length > 0) {
+      ws.call('session/load_context', {
+        sessionId: ws.sessionId,
+        messages: toContextMessages(conv.messages),
+      }).catch(() => {});
+    }
+  }, [conversations, ws]);
+
+  const startNewChat = useCallback(() => {
+    const conv = newConversation();
+    setConversations(listConversations());
+    setActiveId(conv.id);
+    setMessages([]);
+    streamingIdRef.current = null;
+  }, []);
+
+  const removeConversation = useCallback((id: string) => {
+    deleteConversation(id);
+    const next = listConversations();
+    setConversations(next);
+    if (activeId === id) {
+      const fallback = next[0] ?? null;
+      setActiveId(fallback?.id ?? null);
+      setMessages(fallback ? toChatMessages(fallback.messages) : []);
+    }
+  }, [activeId]);
+
+  // ---- Send ----
   const sendPrompt = useCallback(async () => {
     const text = input.trim();
-    if (!text || !ws.sessionId || pendingRef.current) return;
+    if (!text || !ws.sessionId || pending) return;
 
-    setInput('');
-    pendingRef.current = true;
-    setPending(true);
-
-    // Handle client-side slash commands
+    // Client-only slash commands (UI housekeeping).
     if (text.startsWith('/')) {
-      const parts = text.split(/\s+/);
-      const cmd = parts[0];
-
+      const [cmd] = text.split(/\s+/);
       if (cmd === '/help') {
-        const helpText = commands.map(c =>
-          `  /${c.name}${c.args ? ' ' + c.args : ''}  - ${c.description || ''}`
-        ).join('\n');
-        setMessages(prev => [...prev, {
-          id: nextId(), role: 'command',
-          content: 'Available commands:\n' + helpText + '\n  /image  - Queue an image for the next prompt\n  /image clear  - Clear queued images',
-          timestamp: Date.now(),
-        }]);
-        pendingRef.current = false;
-        setPending(false);
+        const help = commands.map(c => `/${c.name}${c.args ? ' ' + c.args : ''} — ${c.description || ''}`).join('\n');
+        setMessages(prev => [...prev, { id: nextId(), role: 'command', content: `**Commands:**\n${help}`, timestamp: Date.now() }]);
+        setInput('');
         return;
       }
-
       if (cmd === '/clear') {
         setMessages([]);
-        pendingRef.current = false;
-        setPending(false);
+        streamingIdRef.current = null;
+        setInput('');
         return;
       }
-
       if (cmd === '/context') {
-        setMessages(prev => [...prev, {
-          id: nextId(), role: 'command',
-          content: `Context: ${contextTokens} / ${maxTokens} tokens`,
-          timestamp: Date.now(),
-        }]);
-        pendingRef.current = false;
-        setPending(false);
+        setMessages(prev => [...prev, { id: nextId(), role: 'command', content: `Context: ${contextTokens} / ${maxTokens} tokens`, timestamp: Date.now() }]);
+        setInput('');
         return;
       }
-
-      if (cmd === '/image') {
-        if (parts[1] === 'clear') {
-          setPendingImages([]);
-          setMessages(prev => [...prev, {
-            id: nextId(), role: 'command',
-            content: 'Cleared all queued images.',
-            timestamp: Date.now(),
-          }]);
-        } else if (pendingImages.length === 0) {
-          setMessages(prev => [...prev, {
-            id: nextId(), role: 'command',
-            content: 'No images queued. Use the 📎 button to upload an image, or /image clear to clear.',
-            timestamp: Date.now(),
-          }]);
-        } else {
-          const list = pendingImages.map((img, i) =>
-            `  ${i + 1}. ${formatBase64Size(img.data)} ${img.media_type}`
-          ).join('\n');
-          setMessages(prev => [...prev, {
-            id: nextId(), role: 'command',
-            content: 'Queued images:\n' + list + '\n\nUse /image clear to remove all images.',
-            timestamp: Date.now(),
-          }]);
-        }
-        pendingRef.current = false;
-        setPending(false);
-        return;
-      }
-
-      if (cmd === '/model') {
-        setMessages(prev => [...prev, {
-          id: nextId(), role: 'command',
-          content: 'Model switching is not yet supported in the web UI. Restart with a different config to change models.',
-          timestamp: Date.now(),
-        }]);
-        pendingRef.current = false;
-        setPending(false);
-        return;
-      }
+      // Other slash commands (e.g. /model, /rag) are handled server-side:
+      // fall through and send as a prompt.
     }
 
-    // Build prompt content blocks
-    const blocks: { type: string; text?: string; source?: ImageSource }[] = [
-      { type: 'text', text },
-    ];
-    for (const img of pendingImages) {
-      blocks.push({ type: 'image', source: img });
-    }
+    const userMsg: ChatMessage = {
+      id: nextId(), role: 'user', content: text, timestamp: Date.now(),
+      images: pendingImages.length ? pendingImages : undefined,
+    };
+    setMessages(prev => [...prev, userMsg]);
+    setInput('');
+    setPending(true);
 
-    // Build user message display
-    let displayContent = text;
-    if (pendingImages.length > 0) {
-      displayContent += '\n' + pendingImages.map(img =>
-        `[🖼 ${formatBase64Size(img.data)} ${img.media_type}]`
-      ).join('\n');
-    }
-
-    setMessages(prev => [...prev, {
-      id: nextId(),
-      role: 'user',
-      content: displayContent,
-      timestamp: Date.now(),
-    }]);
-
-    // Clear pending images
-    const images = pendingImages;
+    const blocks: { type: string; text?: string; source?: ImageSource }[] = [{ type: 'text', text }];
+    for (const img of pendingImages) blocks.push({ type: 'image', source: img });
     setPendingImages([]);
 
-    try {
-      const resp = await ws.call('session/prompt', {
-        sessionId: ws.sessionId,
-        prompt: blocks,
+    // Auto-title the conversation from the first user prompt.
+    if (activeId) {
+      setConversations(prev => {
+        const conv = prev.find(c => c.id === activeId);
+        if (!conv || conv.title !== 'New chat' || conv.messages.length > 0) return prev;
+        const titled = { ...conv, title: titleFromPrompt(text) };
+        saveConversation(titled);
+        return prev.map(c => c.id === activeId ? titled : c);
       });
+    }
 
-      // Finalize any remaining streaming content
-      if (streamRef.current) {
-        setMessages(prev => [...prev, {
-          id: nextId(),
-          role: 'assistant',
-          content: streamRef.current,
-          timestamp: Date.now(),
-        }]);
-        streamRef.current = '';
-        setStreaming('');
+    try {
+      const resp = await ws.call('session/prompt', { sessionId: ws.sessionId, prompt: blocks });
+      // Finalize any still-streaming message if the server didn't send agent_message.
+      if (streamingIdRef.current) {
+        const sid = streamingIdRef.current;
+        streamingIdRef.current = null;
+        setMessages(prev => prev.map(m => m.id === sid ? { ...m, streaming: false } : m));
       }
-
       if (resp.error) {
-        setMessages(prev => [...prev, {
-          id: nextId(),
-          role: 'system',
-          content: `Error: ${resp.error!.message}`,
-          timestamp: Date.now(),
-        }]);
+        setMessages(prev => [...prev, { id: nextId(), role: 'system', content: `Error: ${resp.error!.message}`, timestamp: Date.now() }]);
       }
     } catch (err) {
-      setMessages(prev => [...prev, {
-        id: nextId(),
-        role: 'system',
-        content: `Error: ${String(err)}`,
-        timestamp: Date.now(),
-      }]);
+      setMessages(prev => [...prev, { id: nextId(), role: 'system', content: `Error: ${String(err)}`, timestamp: Date.now() }]);
     } finally {
-      pendingRef.current = false;
       setPending(false);
     }
-  }, [input, ws, pending, commands, contextTokens, maxTokens, pendingImages]);
+  }, [input, ws, pending, commands, contextTokens, maxTokens, pendingImages, activeId]);
 
-  // Handle Enter to send, Shift+Enter for newline
-  const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      sendPrompt();
-    }
-  }, [sendPrompt]);
-
-  // Handle permission response
-  const handlePermission = useCallback((optionId: string) => {
-    if (!permissionDialog) return;
-    ws.sendResponse(permissionDialog.id, {
-      outcome: { type: 'selected', optionId },
-    });
-    setPermissionDialog(null);
-  }, [permissionDialog, ws]);
-
-  // Handle question response
-  const handleQuestionAnswer = useCallback((answers: Record<string, string>) => {
-    if (!questionDialog) return;
-    ws.sendResponse(questionDialog.id, { answers });
-    setQuestionDialog(null);
-  }, [questionDialog, ws]);
-
-  // Toggle tool expansion
   const toggleTool = useCallback((msgId: string) => {
     setMessages(prev => prev.map(m =>
       m.id === msgId && m.toolCall
@@ -359,171 +336,76 @@ export default function App() {
     ));
   }, []);
 
+  const handlePermission = useCallback((optionId: string) => {
+    if (!permissionDialog) return;
+    ws.sendResponse(permissionDialog.id, { outcome: { type: 'selected', optionId } });
+    setPermissionDialog(null);
+  }, [permissionDialog, ws]);
+
+  const handleQuestionAnswer = useCallback((answers: Record<string, string>) => {
+    if (!questionDialog) return;
+    ws.sendResponse(questionDialog.id, { answers });
+    setQuestionDialog(null);
+  }, [questionDialog, ws]);
+
+  const activeConv = conversations.find(c => c.id === activeId);
+
   return (
     <div className="app">
-      <header className="header">
-        <h1>Llamington</h1>
-        <div className="header-right">
-          {modelName && <span>{modelName}</span>}
-          {ws.connected
-            ? <span style={{ color: 'var(--success)' }}>● connected</span>
-            : <span style={{ color: 'var(--warning)' }}>○ connecting...</span>
-          }
-        </div>
-      </header>
-
-      <div className="chat" ref={chatRef}>
-        {messages.length === 0 && !streaming && (
-          <div className="empty-state">
-            <h2>Llamington</h2>
-            <p>Type a message to start chatting with your AI agent.</p>
+      <Sidebar
+        conversations={conversations}
+        activeId={activeId}
+        connected={ws.connected}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onSelect={selectConversation}
+        onNew={startNewChat}
+        onDelete={removeConversation}
+      />
+      <main className="main">
+        <header className="topbar">
+          <div className="topbar-title">{activeConv?.title || 'Llamington'}</div>
+          <div className="topbar-right">
+            {contextTokens > 0 && <span className="ctx-pill" title="Context usage">{contextTokens} / {maxTokens} tok</span>}
           </div>
-        )}
+        </header>
 
-        {messages.map(msg => (
-          <div key={msg.id} className={`message ${msg.role}`}>
-            {msg.toolCall ? (
-              <>
-                <div className="tool-header" onClick={() => toggleTool(msg.id)}>
-                  <span className="tool-name">{msg.toolCall.title}</span>
-                  <span className={`tool-status ${msg.toolCall.status}`}>
-                    {msg.toolCall.status.replace('_', ' ')}
-                  </span>
-                  <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                    {msg.toolCall.expanded ? '▼' : '▶'}
-                  </span>
-                </div>
-                {msg.toolCall.expanded && (
-                  <div className="tool-body">
-                    {msg.toolCall.rawInput && (
-                      <pre>Input: {msg.toolCall.rawInput}</pre>
-                    )}
-                    {msg.toolCall.rawOutput && (
-                      <pre>Output: {msg.toolCall.rawOutput}</pre>
-                    )}
-                  </div>
-                )}
-              </>
-            ) : (
-              msg.content
-            )}
-          </div>
-        ))}
-
-        {streaming && (
-          <div className="message assistant">
-            {streaming}
-            <span className="streaming-cursor" />
-          </div>
-        )}
-      </div>
-
-      <div className="input-area">
-        <input
-          ref={fileRef}
-          type="file"
-          accept="image/*"
-          onChange={handleImageUpload}
-          style={{ display: 'none' }}
-        />
-        <button
-          onClick={() => fileRef.current?.click()}
-          disabled={pending || !ws.connected}
-          title="Attach image"
-          style={{ padding: '0 12px', fontSize: 18 }}
-        >
-          📎
-        </button>
-        <textarea
-          ref={inputRef}
-          value={input}
-          onChange={e => setInput(e.target.value)}
-          onKeyDown={handleKeyDown}
-          placeholder={pending ? 'Waiting for response...' : 'Type a message... (Enter to send, Shift+Enter for newline)'}
-          disabled={pending || !ws.connected}
-          rows={1}
-        />
-        <button onClick={sendPrompt} disabled={pending || !ws.connected || !input.trim()}>
-          Send
-        </button>
-      </div>
-
-      <div className="status-bar">
-        <span>
-          {contextTokens > 0 ? `${contextTokens} / ${maxTokens} tokens` : ''}
-          {pendingImages.length > 0 ? ` | ${pendingImages.length} image(s) queued` : ''}
-        </span>
-        <span>{ws.sessionId ? `session: ${ws.sessionId.slice(0, 8)}...` : ''}</span>
-      </div>
-
-      {/* Permission dialog */}
-      {permissionDialog && (
-        <div className="dialog-overlay" onClick={() => handlePermission('reject_once')}>
-          <div className="dialog" onClick={e => e.stopPropagation()}>
-            <h2>Permission Required</h2>
-            <p>
-              <strong>{permissionDialog.toolCall.name}</strong>
-              {permissionDialog.toolCall.rawInput && (
-                <pre style={{ marginTop: 8, fontSize: 12, opacity: 0.7 }}>
-                  {permissionDialog.toolCall.rawInput}
-                </pre>
-              )}
-            </p>
-            <div className="dialog-actions">
-              {permissionDialog.options.map(opt => (
-                <button
-                  key={opt.id}
-                  className={opt.id === 'allow_once' ? 'primary' : ''}
-                  onClick={() => handlePermission(opt.id)}
-                >
-                  {opt.label}
-                </button>
-              ))}
+        <div className="chat" ref={chatRef}>
+          {messages.length === 0 && (
+            <div className="empty-state">
+              <div className="empty-logo">🦙</div>
+              <h2>{agentName}</h2>
+              <p>Type a message to start chatting with your AI agent.</p>
             </div>
-          </div>
+          )}
+          {messages.map(msg => (
+            <Message key={msg.id} msg={msg} onToggle={toggleTool} />
+          ))}
         </div>
-      )}
 
-      {/* Question dialog */}
+        <Composer
+          value={input}
+          onChange={setInput}
+          onSend={sendPrompt}
+          disabled={pending || !ws.connected}
+          pending={pending}
+          pendingImages={pendingImages}
+          onAttachImage={(img) => setPendingImages(prev => [...prev, img])}
+          onClearImages={() => setPendingImages([])}
+        />
+      </main>
+
+      {permissionDialog && (
+        <PermissionDialog
+          toolName={permissionDialog.toolName}
+          rawInput={permissionDialog.rawInput}
+          options={permissionDialog.options}
+          onRespond={handlePermission}
+        />
+      )}
       {questionDialog && (
-        <div className="dialog-overlay">
-          <div className="dialog">
-            {questionDialog.questions.map((q, qi) => (
-              <div key={qi}>
-                <h2>{q.header}</h2>
-                <p>{q.question}</p>
-                <div className="dialog-actions">
-                  {q.options.map(opt => (
-                    <button
-                      key={opt.label}
-                      onClick={() => {
-                        const answers: Record<string, string> = {};
-                        questionDialog.questions.forEach((qq, i) => {
-                          answers[`q${i}`] = opt.label;
-                        });
-                        handleQuestionAnswer(answers);
-                      }}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
+        <QuestionDialog questions={questionDialog.questions} onRespond={handleQuestionAnswer} />
       )}
     </div>
   );
-}
-
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes}B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)}KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
-}
-
-function formatBase64Size(b64: string): string {
-  // Base64 encodes 3 bytes into 4 chars, so size ≈ len * 3/4
-  return formatSize(Math.round(b64.length * 0.75));
 }

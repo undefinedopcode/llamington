@@ -524,6 +524,9 @@ func (s *server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 		return nil, fmt.Errorf("prompt failed: %w", err)
 	}
 
+	// Signal end of streaming so the client finalizes accumulated chunks.
+	s.bridge.SendMessage(ctx, sess.ID)
+
 	// Send context usage info after prompt completes
 	if a := sess.Agent(); a != nil {
 		info := a.ContextInfo()

@@ -800,6 +800,14 @@ func (b *Bridge) SendMessageChunk(ctx context.Context, sessionID string, chunk s
 	})
 }
 
+// SendMessage signals the end of a streaming agent message, telling the client
+// to finalize the accumulated chunks into a permanent message.
+func (b *Bridge) SendMessage(ctx context.Context, sessionID string) error {
+	return b.SendUpdate(ctx, sessionID, acp.SessionUpdate{
+		SessionUpdate: acp.UpdateTypeAgentMessage,
+	})
+}
+
 // SendContextInfo sends context usage information to the client.
 func (b *Bridge) SendContextInfo(ctx context.Context, sessionID string, estimatedTokens, maxTokens int) error {
 	return b.SendUpdate(ctx, sessionID, acp.SessionUpdate{

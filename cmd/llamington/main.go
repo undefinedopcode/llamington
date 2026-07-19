@@ -103,7 +103,7 @@ func main() {
 
 	// Create handlers and register them
 	handlers := llamington.NewHandlers()
-	handlers.RegisterHandlers(client)
+	llamington.RegisterHandlers(handlers, client)
 
 	// Create model. acpBinary is "" in in-process mode, which switchModel uses
 	// to decide whether to rebuild the in-process engine or respawn a process.
@@ -177,7 +177,7 @@ func runOneShot(prompt, allowedToolsRaw string, maxTurns int, cfg *llamington.Co
 
 	// Register fs/terminal/task handlers so tools that need them work.
 	handlers := llamington.NewHandlers()
-	handlers.RegisterHandlers(client)
+	llamington.RegisterHandlers(handlers, client)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

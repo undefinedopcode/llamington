@@ -1,10 +1,14 @@
-.PHONY: build test clean tidy fmt fmt-check lint check install
+.PHONY: build test clean tidy fmt fmt-check lint check install webui
 
-# Build all binaries
-build:
+# Build all binaries and the web UI frontend
+build: webui
 	go build -o ollama-acp ./cmd/ollama-acp
 	go build -o ollama-acp-tools ./cmd/ollama-acp-tools
 	go build -o llamington ./cmd/llamington
+
+# Build the web UI frontend (requires npm)
+webui:
+	cd internal/webui/frontend && npm install --silent && npx vite build
 
 # Run tests
 test:

@@ -163,6 +163,14 @@ export default function App() {
           rawOutput: asString(update.rawOutput),
           expanded: false,
         };
+        // When a new tool call arrives, close the in-flight streaming assistant
+        // message first. The backend only sends agent_message (the finalize
+        // signal) once at the very end of the whole prompt, so without this the
+        // model's text before AND after tool calls collapses into one assistant
+        // bubble with every tool call dumped below it. Closing here breaks the
+        // reply into sections separated by the tool calls, matching the TUI.
+        const streamId = streamingIdRef.current;
+        if (streamId) streamingIdRef.current = null;
         setMessages(prev => {
           const idx = prev.findIndex(m => m.toolCall?.id === tc.id);
           if (idx >= 0) {
@@ -171,7 +179,9 @@ export default function App() {
               ? { ...x, toolCall: { ...(x.toolCall as ToolCallState), ...tc, rawOutput: tc.rawOutput || x.toolCall?.rawOutput || '', expanded: x.toolCall?.expanded ?? false } }
               : x);
           }
-          return [...prev, { id: nextId(), role: 'tool', content: '', timestamp: Date.now(), toolCall: tc }];
+          let next = prev;
+          if (streamId) next = next.map(m => m.id === streamId ? { ...m, streaming: false } : m);
+          return [...next, { id: nextId(), role: 'tool', content: '', timestamp: Date.now(), toolCall: tc }];
         });
         break;
       }

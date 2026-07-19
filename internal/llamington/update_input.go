@@ -7,6 +7,8 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/undefinedopcode/ollama-acp/internal/acp"
 )
 
 func (m Model) sendPrompt() (tea.Model, tea.Cmd) {
@@ -34,13 +36,33 @@ func (m Model) sendPrompt() (tea.Model, tea.Cmd) {
 	m.pendingPrompt = true
 	// New turn: the previous turn's cached streaming prefix is stale.
 	m.streamStaticValid = false
+
+	// Build user message content with image badges if present.
+	userContent := text
+	if len(m.pendingImages) > 0 {
+		for _, img := range m.pendingImages {
+			userContent += "\n" + imageBadge(img)
+		}
+	}
 	m.messages = append(m.messages, ChatMessage{
 		Role:      "user",
-		Content:   text,
+		Content:   userContent,
 		Timestamp: time.Now(),
 	})
 	m.viewport.SetContent(m.renderChat())
 	m.viewport.GotoBottom()
+
+	// Convert pending images to ACP image sources.
+	acpImages := make([]acp.ImageSource, len(m.pendingImages))
+	for i, img := range m.pendingImages {
+		acpImages[i] = acp.ImageSource{
+			Type:      "base64",
+			MediaType: img.MediaType,
+			Data:      img.Data,
+		}
+	}
+	// Clear pending images now that they're being sent.
+	m.pendingImages = nil
 
 	// Deliver PromptDoneMsg directly as the Cmd result (not via teaChan) so it
 	// is processed promptly when the turn ends, instead of being queued behind
@@ -48,7 +70,7 @@ func (m Model) sendPrompt() (tea.Model, tea.Cmd) {
 	// Clearing pendingPrompt promptly lets the stray-chunk guard in
 	// handleSessionUpdate drop the leftovers.
 	return m, func() tea.Msg {
-		stopReason, err := m.client.Prompt(context.Background(), m.sessionID, text)
+		stopReason, err := m.client.Prompt(context.Background(), m.sessionID, text, acpImages)
 		if err != nil {
 			return ErrorMsg{Err: err}
 		}

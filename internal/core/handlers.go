@@ -78,7 +78,8 @@ func (s *server) handleInitialize(ctx context.Context, params json.RawMessage) (
 				MCPServers: true,
 			},
 			PromptCapabilities: &acp.PromptCapabilities{
-				Text: true,
+				Text:  true,
+				Image: true,
 			},
 			Commands: []acp.SlashCommand{
 				{Name: "help", Description: "List available commands"},
@@ -278,14 +279,23 @@ func (s *server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 		return nil, fmt.Errorf("get session: %w", err)
 	}
 
-	// Extract text from content blocks
+	// Extract text and images from content blocks
 	var text string
+	var images []agent.ImageContent
 	for _, block := range req.Prompt {
-		if block.Type == "text" {
+		switch block.Type {
+		case "text":
 			if text != "" {
 				text += "\n"
 			}
 			text += block.Text
+		case "image":
+			if block.Source != nil && block.Source.Data != "" {
+				images = append(images, agent.ImageContent{
+					MediaType: block.Source.MediaType,
+					Data:      block.Source.Data,
+				})
+			}
 		}
 	}
 
@@ -499,7 +509,7 @@ func (s *server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 	}
 
 	// Process prompt
-	_, stopReason, err := sess.Prompt(ctx, text, callbacks)
+	_, stopReason, err := sess.Prompt(ctx, text, images, callbacks)
 	if err != nil {
 		slog.Error("prompt error", "error", err)
 		// Surface the underlying engine/LLM error as a JSON-RPC error instead of

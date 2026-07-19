@@ -350,13 +350,24 @@ func (c *Client) NewSession(ctx context.Context, cwd string, mcpServers []acp.MC
 }
 
 // Prompt sends a prompt to the session.
+// images may be nil if there are no images.
 // Returns the stop reason on success.
-func (c *Client) Prompt(ctx context.Context, sessionID, text string) (string, error) {
+func (c *Client) Prompt(ctx context.Context, sessionID, text string, images []acp.ImageSource) (string, error) {
+	blocks := make([]acp.ContentBlock, 0, 1+len(images))
+	blocks = append(blocks, acp.ContentBlock{Type: "text", Text: text})
+	for _, img := range images {
+		blocks = append(blocks, acp.ContentBlock{
+			Type:   "image",
+			Source: &acp.ImageSource{
+				Type:      img.Type,
+				MediaType: img.MediaType,
+				Data:      img.Data,
+			},
+		})
+	}
 	req := &acp.PromptRequest{
 		SessionID: sessionID,
-		Prompt: []acp.ContentBlock{
-			{Type: "text", Text: text},
-		},
+		Prompt:    blocks,
 	}
 
 	resp, err := c.Call(ctx, "session/prompt", req)

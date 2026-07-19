@@ -305,7 +305,7 @@ func (ms *managedSession) Prompt(ctx context.Context, text string) PromptResult 
 	}
 	resCh := make(chan promptOutcome, 1)
 	go func() {
-		sr, err := ms.client.Prompt(ctx, ms.acpID, text)
+		sr, err := ms.client.Prompt(ctx, ms.acpID, text, nil)
 		resCh <- promptOutcome{stopReason: sr, err: err}
 	}()
 

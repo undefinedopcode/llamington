@@ -169,7 +169,7 @@ type PromptCallbacks struct {
 }
 
 // Prompt processes a user prompt through the Agent.
-func (s *Session) Prompt(ctx context.Context, text string, callbacks PromptCallbacks) (string, acp.StopReason, error) {
+func (s *Session) Prompt(ctx context.Context, text string, images []agent.ImageContent, callbacks PromptCallbacks) (string, acp.StopReason, error) {
 	s.SetActivePrompt(true)
 	defer s.SetActivePrompt(false)
 
@@ -228,7 +228,7 @@ func (s *Session) Prompt(ctx context.Context, text string, callbacks PromptCallb
 		agentCallbacks.OnCompacted = callbacks.OnCompacted
 	}
 
-	response, err := a.Run(promptCtx, text, agentCallbacks)
+	response, err := a.Run(promptCtx, text, images, agentCallbacks)
 
 	if err != nil {
 		if promptCtx.Err() != nil {

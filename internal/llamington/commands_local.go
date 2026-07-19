@@ -142,6 +142,68 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 		m.viewport.GotoBottom()
 		return true, *m, m.listenForMessages()
 
+	case "/image":
+		if len(parts) < 2 {
+			// Show current pending images
+			if len(m.pendingImages) == 0 {
+				m.messages = append(m.messages, ChatMessage{
+					Role:      "command",
+					Content:   "No images queued. Use /image <path> to add an image, or paste an image from clipboard with Ctrl+V.",
+					Timestamp: time.Now(),
+				})
+			} else {
+				var b strings.Builder
+				b.WriteString("Queued images:\n")
+				for i, img := range m.pendingImages {
+					b.WriteString(fmt.Sprintf("  %d. %s %s\n", i+1, imageBadge(img), img.Filename))
+				}
+				b.WriteString("\nUse /image clear to remove all images.")
+				m.messages = append(m.messages, ChatMessage{
+					Role:      "command",
+					Content:   b.String(),
+					Timestamp: time.Now(),
+				})
+			}
+			m.viewport.SetContent(m.renderChat())
+			m.viewport.GotoBottom()
+			return true, *m, m.listenForMessages()
+		}
+
+		arg := parts[1]
+		if arg == "clear" {
+			m.pendingImages = nil
+			m.messages = append(m.messages, ChatMessage{
+				Role:      "command",
+				Content:   "Cleared all queued images.",
+				Timestamp: time.Now(),
+			})
+			m.viewport.SetContent(m.renderChat())
+			m.viewport.GotoBottom()
+			return true, *m, m.listenForMessages()
+		}
+
+		// Load image from file
+		img, err := loadImageFromFile(arg)
+		if err != nil {
+			m.messages = append(m.messages, ChatMessage{
+				Role:      "command",
+				Content:   fmt.Sprintf("Failed to load image: %v", err),
+				Timestamp: time.Now(),
+			})
+			m.viewport.SetContent(m.renderChat())
+			m.viewport.GotoBottom()
+			return true, *m, m.listenForMessages()
+		}
+		m.pendingImages = append(m.pendingImages, *img)
+		m.messages = append(m.messages, ChatMessage{
+			Role:      "command",
+			Content:   fmt.Sprintf("Image queued: %s (%s)", imageBadge(*img), img.Filename),
+			Timestamp: time.Now(),
+		})
+		m.viewport.SetContent(m.renderChat())
+		m.viewport.GotoBottom()
+		return true, *m, m.listenForMessages()
+
 	default:
 		// Check if it matches a custom command
 		cmdName := strings.TrimPrefix(cmd, "/")
@@ -163,7 +225,7 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 				// Substitute {{args}} placeholders with user-provided arguments
 				promptContent := strings.ReplaceAll(cc.Content, "{{args}}", userArgs)
 				return true, *m, func() tea.Msg {
-					stopReason, err := m.client.Prompt(context.Background(), m.sessionID, promptContent)
+					stopReason, err := m.client.Prompt(context.Background(), m.sessionID, promptContent, nil)
 					if err != nil {
 						return ErrorMsg{Err: err}
 					}

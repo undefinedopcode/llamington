@@ -38,11 +38,18 @@ const (
 
 // Message represents a conversation message.
 type Message struct {
-	Role       Role       `json:"role"`
-	Content    string     `json:"content,omitempty"`
-	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string     `json:"tool_call_id,omitempty"` // For tool result messages
-	Name       string     `json:"name,omitempty"`         // Tool name for tool results
+	Role       Role           `json:"role"`
+	Content    string         `json:"content,omitempty"`
+	Images     []ImageContent `json:"images,omitempty"` // For user messages with images
+	ToolCalls  []ToolCall     `json:"tool_calls,omitempty"`
+	ToolCallID string         `json:"tool_call_id,omitempty"` // For tool result messages
+	Name       string         `json:"name,omitempty"`         // Tool name for tool results
+}
+
+// ImageContent represents an image attached to a user message.
+type ImageContent struct {
+	MediaType string `json:"media_type"` // e.g., "image/png", "image/jpeg"
+	Data      string `json:"data"`       // base64-encoded image bytes
 }
 
 // ToolCall represents a tool invocation requested by the model.

@@ -102,7 +102,7 @@ func TestEnrichedMessageStableAcrossToolLoop(t *testing.T) {
 	ag.tools = tools
 
 	prompt := "This is a sufficiently long prompt to pass the length gate."
-	if _, err := ag.Run(context.Background(), prompt, nil); err != nil {
+	if _, err := ag.Run(context.Background(), prompt, nil, nil); err != nil {
 		t.Fatalf("run: %v", err)
 	}
 
@@ -151,11 +151,11 @@ func TestNoRePrefixingOnSubsequentRun(t *testing.T) {
 	ag := newEnrichAgent(provider, "RAG-FACTS", "")
 
 	long := "First long enough prompt to pass the length gate please."
-	if _, err := ag.Run(context.Background(), long, nil); err != nil {
+	if _, err := ag.Run(context.Background(), long, nil, nil); err != nil {
 		t.Fatalf("run1: %v", err)
 	}
 	long2 := "Second long enough prompt to pass the length gate please."
-	if _, err := ag.Run(context.Background(), long2, nil); err != nil {
+	if _, err := ag.Run(context.Background(), long2, nil, nil); err != nil {
 		t.Fatalf("run2: %v", err)
 	}
 
@@ -194,7 +194,7 @@ func TestShortPromptSkipsEnrichment(t *testing.T) {
 	provider := &capturingProvider{responses: []ChatResponse{{Content: "hi", FinishReason: "stop"}}}
 	ag := newEnrichAgent(provider, "RAG-FACTS", "MEM-FACTS")
 
-	if _, err := ag.Run(context.Background(), "Hi", nil); err != nil {
+	if _, err := ag.Run(context.Background(), "Hi", nil, nil); err != nil {
 		t.Fatalf("run: %v", err)
 	}
 	got := lastUserMessage(t, provider.requests[0])
@@ -227,7 +227,7 @@ func TestTruncationPreservesEnrichment(t *testing.T) {
 	}
 
 	prompt := "A fresh prompt long enough to pass the RAG length gate here."
-	if _, err := ag.Run(context.Background(), prompt, nil); err != nil {
+	if _, err := ag.Run(context.Background(), prompt, nil, nil); err != nil {
 		t.Fatalf("run: %v", err)
 	}
 

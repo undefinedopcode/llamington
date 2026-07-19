@@ -141,6 +141,9 @@ type Model struct {
 	// Custom commands loaded from .llamington/commands/
 	customCommands []CustomCommand
 
+	// Pending images queued for the next prompt (via /image or clipboard paste).
+	pendingImages []PendingImage
+
 	// Status line info
 	gitBranch        string
 	turnCount        int
@@ -342,6 +345,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.textarea.InsertString("\n")
 				return m, nil
 			}
+		case tea.KeyCtrlV:
+			// Try image paste from clipboard before falling through to text paste.
+			if !m.pendingPrompt {
+				img, err := loadImageFromClipboard()
+				if err == nil && img != nil {
+					m.pendingImages = append(m.pendingImages, *img)
+					m.messages = append(m.messages, ChatMessage{
+						Role:      "command",
+						Content:   fmt.Sprintf("Image pasted from clipboard: %s", imageBadge(*img)),
+						Timestamp: time.Now(),
+					})
+					m.viewport.SetContent(m.renderChat())
+					m.viewport.GotoBottom()
+					return m, m.listenForMessages()
+				}
+			}
+			// Fall through to textarea for normal text paste.
 		case tea.KeyTab:
 			// Toggle tool expansion (last tool only)
 			m.toggleLastToolExpansion()
@@ -668,7 +688,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.viewport.SetContent(m.renderChat())
 		m.viewport.GotoBottom()
 		return m, func() tea.Msg {
-			stopReason, err := m.client.Prompt(context.Background(), m.sessionID, framed)
+			stopReason, err := m.client.Prompt(context.Background(), m.sessionID, framed, nil)
 			if err != nil {
 				return ErrorMsg{Err: err}
 			}

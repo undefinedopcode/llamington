@@ -216,7 +216,7 @@ func runOneShot(prompt, allowedToolsRaw string, maxTurns int, cfg *llamington.Co
 	}
 	promptResCh := make(chan promptResult, 1)
 	go func() {
-		sr, err := client.Prompt(ctx, sessionID, prompt)
+		sr, err := client.Prompt(ctx, sessionID, prompt, nil)
 		promptResCh <- promptResult{stopReason: sr, err: err}
 	}()
 

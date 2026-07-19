@@ -61,12 +61,20 @@ type anthropicMessage struct {
 type anthropicContentBlock struct {
 	Type         string                 `json:"type"`
 	Text         string                 `json:"text,omitempty"`
+	Source       *anthropicImageSource  `json:"source,omitempty"`       // image block
 	ID           string                 `json:"id,omitempty"`          // tool_use block
 	Name         string                 `json:"name,omitempty"`        // tool_use block
 	Input        json.RawMessage        `json:"input,omitempty"`       // tool_use block
 	ToolUseID    string                 `json:"tool_use_id,omitempty"` // tool_result block
 	Content      string                 `json:"content,omitempty"`     // tool_result block
 	CacheControl *anthropicCacheControl `json:"cache_control,omitempty"`
+}
+
+// anthropicImageSource is the source field for image content blocks.
+type anthropicImageSource struct {
+	Type      string `json:"type"`       // "base64"
+	MediaType string `json:"media_type"` // e.g., "image/png"
+	Data      string `json:"data"`       // base64-encoded image bytes
 }
 
 type anthropicTool struct {
@@ -432,10 +440,44 @@ func (p *AnthropicProvider) buildRequest(req *ChatRequest, stream bool) *anthrop
 			})
 
 		case RoleUser:
-			msgs = append(msgs, anthropicMessage{
-				Role:    "user",
-				Content: msg.Content,
-			})
+			// Build content blocks: text first, then images.
+			var blocks []anthropicContentBlock
+			if msg.Content != "" {
+				blocks = append(blocks, anthropicContentBlock{
+					Type: "text",
+					Text: msg.Content,
+				})
+			}
+			for _, img := range msg.Images {
+				blocks = append(blocks, anthropicContentBlock{
+					Type: "image",
+					Source: &anthropicImageSource{
+						Type:      "base64",
+						MediaType: img.MediaType,
+						Data:      img.Data,
+					},
+				})
+			}
+			if len(blocks) == 0 {
+				// Fallback: empty text block (shouldn't happen in practice).
+				blocks = append(blocks, anthropicContentBlock{
+					Type: "text",
+					Text: "",
+				})
+			}
+			// If there's only one text block and no images, use string form for
+			// backward compatibility with older Anthropic API versions.
+			if len(blocks) == 1 && blocks[0].Type == "text" {
+				msgs = append(msgs, anthropicMessage{
+					Role:    "user",
+					Content: msg.Content,
+				})
+			} else {
+				msgs = append(msgs, anthropicMessage{
+					Role:    "user",
+					Content: blocks,
+				})
+			}
 		}
 	}
 

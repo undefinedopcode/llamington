@@ -50,6 +50,7 @@ type ollamaOptions struct {
 type ollamaMessage struct {
 	Role       string           `json:"role"`
 	Content    string           `json:"content"`
+	Images     []string         `json:"images,omitempty"` // base64-encoded images
 	ToolCalls  []ollamaToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string           `json:"tool_call_id,omitempty"`
 }
@@ -241,6 +242,11 @@ func (p *OllamaProvider) buildRequest(req *ChatRequest, stream bool) *ollamaRequ
 			Role:       string(msg.Role),
 			Content:    msg.Content,
 			ToolCallID: msg.ToolCallID,
+		}
+
+		// Pass images for user messages (Ollama expects base64 strings).
+		for _, img := range msg.Images {
+			ollamaMsg.Images = append(ollamaMsg.Images, img.Data)
 		}
 
 		// Convert tool calls

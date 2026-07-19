@@ -50,10 +50,23 @@ type openaiRequest struct {
 
 type openaiMessage struct {
 	Role       string           `json:"role"`
-	Content    string           `json:"content,omitempty"`
+	Content    any              `json:"content,omitempty"` // string or []openaiContentPart
 	ToolCalls  []openaiToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string           `json:"tool_call_id,omitempty"`
 	Name       string           `json:"name,omitempty"`
+}
+
+// openaiContentPart is a single part in a multi-modal content array.
+type openaiContentPart struct {
+	Type     string            `json:"type"`               // "text" or "image_url"
+	Text     string            `json:"text,omitempty"`     // for text parts
+	ImageURL *openaiImageURL   `json:"image_url,omitempty"` // for image parts
+}
+
+// openaiImageURL is the image_url field in a content part.
+type openaiImageURL struct {
+	URL    string `json:"url"`              // data: URL or http URL
+	Detail string `json:"detail,omitempty"` // "auto", "low", "high"
 }
 
 type openaiToolCall struct {
@@ -230,10 +243,10 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, req *ChatRequest, cb St
 		choice := chunk.Choices[0]
 
 		// Accumulate content
-		if choice.Delta.Content != "" {
-			fullContent.WriteString(choice.Delta.Content)
+		if deltaText := openaiContentString(choice.Delta.Content); deltaText != "" {
+			fullContent.WriteString(deltaText)
 			if cb != nil {
-				cb(StreamChunk{Content: choice.Delta.Content})
+				cb(StreamChunk{Content: deltaText})
 			}
 		}
 
@@ -289,14 +302,14 @@ func (p *OpenAIProvider) buildRequest(req *ChatRequest, stream bool) *openaiRequ
 		MaxTokens:   req.MaxTokens,
 	}
 
-	// Convert messages
-	for _, msg := range req.Messages {
-		openaiMsg := openaiMessage{
-			Role:       string(msg.Role),
-			Content:    msg.Content,
-			ToolCallID: msg.ToolCallID,
-			Name:       msg.Name,
-		}
+		// Convert messages
+		for _, msg := range req.Messages {
+			openaiMsg := openaiMessage{
+				Role:       string(msg.Role),
+				Content:    openaiBuildContent(msg),
+				ToolCallID: msg.ToolCallID,
+				Name:       msg.Name,
+			}
 
 		// Convert tool calls
 		for _, tc := range msg.ToolCalls {
@@ -361,7 +374,7 @@ func (p *OpenAIProvider) parseResponse(resp *openaiResponse) *ChatResponse {
 
 	choice := resp.Choices[0]
 	result := &ChatResponse{
-		Content:      choice.Message.Content,
+		Content:      openaiContentString(choice.Message.Content),
 		FinishReason: choice.FinishReason,
 	}
 
@@ -389,4 +402,49 @@ func (p *OpenAIProvider) convertToolCall(tc openaiToolCall) ToolCall {
 		Name: tc.Function.Name,
 		Args: json.RawMessage(tc.Function.Arguments),
 	}
+}
+
+// openaiContentString extracts a plain-text string from an openaiMessage Content
+// field, which may be a string or a []openaiContentPart. For non-text content
+// (images), it returns the empty string.
+func openaiContentString(content any) string {
+	switch c := content.(type) {
+	case string:
+		return c
+	case []openaiContentPart:
+		for _, part := range c {
+			if part.Type == "text" {
+				return part.Text
+			}
+		}
+		return ""
+	default:
+		return ""
+	}
+}
+
+// openaiBuildContent builds the Content field for an outgoing OpenAI message.
+// If the agent message has no images, it returns a plain string for backward
+// compatibility. If images are present, it returns a []openaiContentPart array.
+func openaiBuildContent(msg Message) any {
+	if len(msg.Images) == 0 {
+		return msg.Content
+	}
+	parts := make([]openaiContentPart, 0, 1+len(msg.Images))
+	if msg.Content != "" {
+		parts = append(parts, openaiContentPart{
+			Type: "text",
+			Text: msg.Content,
+		})
+	}
+	for _, img := range msg.Images {
+		parts = append(parts, openaiContentPart{
+			Type: "image_url",
+			ImageURL: &openaiImageURL{
+				URL:    "data:" + img.MediaType + ";base64," + img.Data,
+				Detail: "auto",
+			},
+		})
+	}
+	return parts
 }

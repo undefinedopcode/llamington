@@ -41,7 +41,7 @@ func TestAgentBasicPrompt(t *testing.T) {
 	}
 
 	agent := New(provider, WithModel("test-model"))
-	response, err := agent.Run(context.Background(), "Hello", nil)
+	response, err := agent.Run(context.Background(), "Hello", nil, nil)
 
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -98,7 +98,7 @@ func TestAgentWithToolCall(t *testing.T) {
 		},
 	}
 
-	response, err := agent.Run(context.Background(), "What is 2 + 3?", callbacks)
+	response, err := agent.Run(context.Background(), "What is 2 + 3?", nil, callbacks)
 
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -125,13 +125,13 @@ func TestAgentMessageHistory(t *testing.T) {
 	agent := New(provider, WithModel("test"), WithSystemPrompt("You are a helper"))
 
 	// First prompt
-	_, err := agent.Run(context.Background(), "First message", nil)
+	_, err := agent.Run(context.Background(), "First message", nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
 	// Second prompt
-	_, err = agent.Run(context.Background(), "Second message", nil)
+	_, err = agent.Run(context.Background(), "Second message", nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

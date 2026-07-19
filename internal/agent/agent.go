@@ -191,12 +191,12 @@ func New(provider Provider, opts ...Option) *Agent {
 
 // Run processes a user prompt through the agent loop.
 // Returns the final response and any error.
-func (a *Agent) Run(ctx context.Context, prompt string, callbacks *AgentCallbacks) (string, error) {
-	return a.RunStreaming(ctx, prompt, callbacks)
+func (a *Agent) Run(ctx context.Context, prompt string, images []ImageContent, callbacks *AgentCallbacks) (string, error) {
+	return a.RunStreaming(ctx, prompt, images, callbacks)
 }
 
 // RunStreaming processes a user prompt with streaming support.
-func (a *Agent) RunStreaming(ctx context.Context, prompt string, callbacks *AgentCallbacks) (string, error) {
+func (a *Agent) RunStreaming(ctx context.Context, prompt string, images []ImageContent, callbacks *AgentCallbacks) (string, error) {
 	// Add system prompt if not already present
 	if a.systemPrompt != "" && (len(a.messages) == 0 || a.messages[0].Role != RoleSystem) {
 		a.messages = append([]Message{{Role: RoleSystem, Content: a.systemPrompt}}, a.messages...)
@@ -240,7 +240,7 @@ func (a *Agent) RunStreaming(ctx context.Context, prompt string, callbacks *Agen
 	}
 
 	// Add user message (enriched with any RAG/memory prefix).
-	a.messages = append(a.messages, Message{Role: RoleUser, Content: prefix + prompt})
+	a.messages = append(a.messages, Message{Role: RoleUser, Content: prefix + prompt, Images: images})
 
 	var finalContent string
 	turns := 0

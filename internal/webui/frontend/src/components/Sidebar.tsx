@@ -3,6 +3,7 @@
 
 import { memo } from 'react';
 import type { SessionSummary } from '../types';
+import lamingtonLogo from '../assets/lamington.svg';
 
 interface Props {
   sessions: SessionSummary[];
@@ -32,7 +33,7 @@ export const Sidebar = memo(function Sidebar({
     <aside className="sidebar">
       <div className="sidebar-top">
         <div className="brand">
-          <span className="brand-logo">🍪</span>
+          <img className="brand-logo" src={lamingtonLogo} alt="Llamington" />
           <span className="brand-name">Llamington</span>
         </div>
         <button className="new-chat-btn" onClick={onNew} title="New chat">

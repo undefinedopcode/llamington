@@ -113,7 +113,7 @@ body {
   gap: 8px;
   margin-bottom: 12px;
 }
-.brand-logo { font-size: 22px; }
+.brand-logo { width: 26px; height: 26px; object-fit: contain; }
 .brand-name {
   font-size: 17px;
   font-weight: 700;

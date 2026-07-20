@@ -1,21 +1,32 @@
-// Sidebar: chat history with new-chat, switch, delete, and theme toggle.
+// Sidebar: chat history (sourced from transcript sessions via session/list,
+// the same store /resume uses) with new-chat, switch, and theme toggle.
 
 import { memo } from 'react';
-import type { Conversation } from '../types';
+import type { SessionSummary } from '../types';
 
 interface Props {
-  conversations: Conversation[];
+  sessions: SessionSummary[];
   activeId: string | null;
   connected: boolean;
   theme: 'dark' | 'light';
   onToggleTheme: () => void;
   onSelect: (id: string) => void;
   onNew: () => void;
-  onDelete: (id: string) => void;
+}
+
+function formatTime(iso: string): string {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '';
+  const now = new Date();
+  const sameDay = d.toDateString() === now.toDateString();
+  const opts: Intl.DateTimeFormatOptions = sameDay
+    ? { hour: '2-digit', minute: '2-digit' }
+    : { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit' };
+  return d.toLocaleString(undefined, opts);
 }
 
 export const Sidebar = memo(function Sidebar({
-  conversations, activeId, connected, theme, onToggleTheme, onSelect, onNew, onDelete,
+  sessions, activeId, connected, theme, onToggleTheme, onSelect, onNew,
 }: Props) {
   return (
     <aside className="sidebar">
@@ -30,23 +41,18 @@ export const Sidebar = memo(function Sidebar({
       </div>
 
       <div className="conv-list">
-        {conversations.length === 0 && (
+        {sessions.length === 0 && (
           <div className="conv-empty">No conversations yet</div>
         )}
-        {conversations.map(c => (
+        {sessions.map(s => (
           <div
-            key={c.id}
-            className={`conv-item ${c.id === activeId ? 'active' : ''}`}
-            onClick={() => onSelect(c.id)}
+            key={s.id}
+            className={`conv-item ${s.id === activeId ? 'active' : ''}`}
+            onClick={() => onSelect(s.id)}
+            title={s.preview || 'New chat'}
           >
-            <span className="conv-title">{c.title || 'New chat'}</span>
-            <button
-              className="conv-delete"
-              title="Delete conversation"
-              onClick={(e) => { e.stopPropagation(); onDelete(c.id); }}
-            >
-              ✕
-            </button>
+            <span className="conv-time">{formatTime(s.startTime)}</span>
+            <span className="conv-title">{s.preview || 'New chat'}</span>
           </div>
         ))}
       </div>

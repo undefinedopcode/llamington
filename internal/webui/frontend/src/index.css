@@ -155,38 +155,30 @@ body {
 
 .conv-item {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 9px 10px;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
   border-radius: var(--radius-sm);
   cursor: pointer;
   color: var(--text-muted);
-  font-size: 14px;
   transition: background 0.12s, color 0.12s;
 }
 .conv-item:hover { background: var(--bg-3); color: var(--text); }
 .conv-item.active { background: var(--bg-4); color: var(--text); }
 
+.conv-time {
+  font-size: 11px;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
 .conv-title {
   flex: 1;
+  font-size: 13px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-
-.conv-delete {
-  opacity: 0;
-  background: none;
-  border: none;
-  color: var(--text-dim);
-  cursor: pointer;
-  font-size: 13px;
-  padding: 2px 4px;
-  border-radius: 4px;
-  transition: opacity 0.12s, color 0.12s, background 0.12s;
-}
-.conv-item:hover .conv-delete { opacity: 1; }
-.conv-delete:hover { color: var(--error); background: color-mix(in srgb, var(--error) 12%, transparent); }
 
 .sidebar-bottom {
   padding: 10px 14px;
@@ -290,19 +282,6 @@ body {
 }
 .msg-row.user { flex-direction: row-reverse; }
 
-.msg-avatar {
-  flex-shrink: 0;
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
-  background: var(--bg-3);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 17px;
-}
-.msg-row.user .msg-avatar { background: var(--accent-dim); }
-
 .msg-main { min-width: 0; flex: 1; }
 .msg-row.user .msg-main { display: flex; flex-direction: column; align-items: flex-end; }
 
@@ -317,10 +296,6 @@ body {
   border-radius: var(--radius);
   padding: 12px 16px;
   word-break: break-word;
-}
-.msg-row.assistant .msg-bubble {
-  background: var(--bg-2);
-  border: 1px solid var(--border);
 }
 .msg-row.user .msg-bubble {
   background: var(--accent-dim);
@@ -366,31 +341,31 @@ body {
 
 .tool-card {
   max-width: 820px;
-  margin: 4px auto;
+  margin: 2px auto;
   padding: 0 24px;
 }
 .tool-header {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 9px 14px;
+  gap: 8px;
+  padding: 5px 10px;
   background: var(--bg-3);
   border: 1px solid var(--border-2);
   border-radius: var(--radius-sm);
   cursor: pointer;
   user-select: none;
-  font-size: 13px;
+  font-size: 11px;
   transition: border-color 0.12s;
 }
 .tool-header:hover { border-color: var(--accent); }
-.tool-icon { font-size: 15px; }
+.tool-icon { font-size: 12px; }
 .tool-name { font-weight: 600; color: var(--accent); flex: 1; }
-.tool-chevron { color: var(--text-dim); font-size: 12px; }
+.tool-chevron { color: var(--text-dim); font-size: 10px; }
 
 .tool-status {
-  font-size: 10px;
+  font-size: 9px;
   font-weight: 600;
-  padding: 2px 8px;
+  padding: 1px 6px;
   border-radius: 999px;
   text-transform: uppercase;
   letter-spacing: 0.03em;
@@ -401,30 +376,30 @@ body {
 .tool-status.failed { background: color-mix(in srgb, var(--error) 18%, transparent); color: var(--error); }
 
 .tool-body {
-  margin-top: 6px;
+  margin-top: 4px;
   background: var(--bg);
   border: 1px solid var(--border-2);
   border-radius: var(--radius-sm);
-  padding: 10px 12px;
+  padding: 6px 9px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 7px;
 }
 .tool-section-label {
-  font-size: 11px;
+  font-size: 10px;
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--text-dim);
-  margin-bottom: 4px;
+  margin-bottom: 2px;
 }
 .tool-pre {
   white-space: pre-wrap;
   word-break: break-word;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 11px;
   color: var(--text);
   background: var(--bg-2);
-  padding: 8px 10px;
+  padding: 6px 8px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   max-height: 320px;

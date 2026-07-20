@@ -213,6 +213,37 @@ func ListSessions(transcriptDir, cwd string) ([]SessionInfo, error) {
 
 	return sessions, nil
 }
+// FindSession locates a transcript file by session ID, searching all project
+// folders under transcriptDir. Returns the full path, or an error if not found.
+// Unlike ListSessions (which is scoped to one project folder), FindSession
+// resolves any session id regardless of which project created it.
+func FindSession(transcriptDir, sessionID string) (string, error) {
+	// Expand ~ in path
+	if len(transcriptDir) >= 2 && transcriptDir[:2] == "~/" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("get home dir: %w", err)
+		}
+		transcriptDir = filepath.Join(home, transcriptDir[2:])
+	}
+
+	entries, err := os.ReadDir(transcriptDir)
+	if err != nil {
+		return "", fmt.Errorf("read transcript dir: %w", err)
+	}
+
+	target := sessionID + ".jsonl"
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		path := filepath.Join(transcriptDir, entry.Name(), target)
+		if _, err := os.Stat(path); err == nil {
+			return path, nil
+		}
+	}
+	return "", fmt.Errorf("session %s not found", sessionID)
+}
 
 // parseSessionInfo extracts summary info from a transcript file.
 func parseSessionInfo(path string) (SessionInfo, error) {

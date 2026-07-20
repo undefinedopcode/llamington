@@ -75,10 +75,8 @@ export const Message = memo(function Message({
     return <div className={`msg-row ${msg.role}`}><div className="msg-bubble">{msg.content}</div></div>;
   }
 
-  const isUser = msg.role === 'user';
   return (
     <div className={`msg-row ${msg.role}`}>
-      <div className="msg-avatar">{isUser ? '🧑' : '🍪'}</div>
       <div className="msg-main">
         <div className="msg-meta">{ROLE_LABEL[msg.role]}</div>
         <div className="msg-bubble">

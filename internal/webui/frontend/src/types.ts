@@ -152,28 +152,6 @@ export interface ChatMessage {
   streaming?: boolean;
 }
 
-/**
- * Persisted form of a message, kept compatible with session/load_context.
- * Tool messages carry the tool name + input/output so the agent can replay
- * the conversation on reconnect.
- */
-export interface PersistedMessage {
-  id: string;
-  role: MessageRole;
-  content: string;
-  timestamp: number;
-  toolCall?: ToolCallState;
-  images?: ImageSource[];
-}
-
-export interface Conversation {
-  id: string;
-  title: string;
-  createdAt: number;
-  updatedAt: number;
-  messages: PersistedMessage[];
-}
-
 // What session/load_context expects, mirrored from acp.ContextMessage.
 export interface ContextMessage {
   role: 'user' | 'assistant' | 'tool';
@@ -181,4 +159,11 @@ export interface ContextMessage {
   toolName?: string;
   toolInput?: string;
   toolOutput?: string;
+}
+
+/** A resumable transcript session, from session/list. */
+export interface SessionSummary {
+  id: string;
+  startTime: string; // ISO timestamp
+  preview: string;
 }

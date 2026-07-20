@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 
 	"github.com/google/uuid"
@@ -12,7 +13,9 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/agent"
 	"github.com/undefinedopcode/ollama-acp/internal/authz"
 	"github.com/undefinedopcode/ollama-acp/internal/bridge"
+	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/internal/session"
+	"github.com/undefinedopcode/ollama-acp/internal/transcript"
 	"github.com/undefinedopcode/ollama-acp/internal/transport"
 )
 
@@ -29,6 +32,8 @@ type server struct {
 func (s *server) register(handler *transport.Handler) {
 	handler.Register(acp.MethodInitialize, s.handleInitialize)
 	handler.Register(acp.MethodSessionNew, s.handleSessionNew)
+	handler.Register(acp.MethodSessionList, s.handleSessionList)
+	handler.Register(acp.MethodSessionLoad, s.handleSessionLoad)
 	handler.Register(acp.MethodSessionLoadContext, s.handleSessionLoadContext)
 	handler.Register(acp.MethodSessionPrompt, s.handleSessionPrompt)
 	handler.Register(acp.MethodSessionCancel, s.handleSessionCancel)
@@ -110,6 +115,16 @@ func (s *server) handleSessionNew(ctx context.Context, params json.RawMessage) (
 	var req acp.NewSessionRequest
 	if err := json.Unmarshal(params, &req); err != nil {
 		return nil, fmt.Errorf("unmarshal session/new request: %w", err)
+	}
+
+	// Default an empty/root CWD to the server's working directory. The web UI
+	// sends cwd "/" because the browser has no real project path; without this
+	// its transcripts would land in an empty/unnamed project folder separate
+	// from the TUI's, so /resume and the web sidebar would disagree.
+	if req.CWD == "" || req.CWD == "/" {
+		if wd, err := os.Getwd(); err == nil {
+			req.CWD = wd
+		}
 	}
 
 	// Create session
@@ -266,6 +281,90 @@ func (s *server) handleSessionLoadContext(ctx context.Context, params json.RawMe
 	return map[string]any{"success": true, "messagesLoaded": len(agentMessages)}, nil
 }
 
+// handleSessionList lists resumable transcript sessions for the caller's
+// project (keyed by the caller session's CWD), excluding the caller's own
+// session. This is the server-side backing for the web UI's chat-history list
+// and mirrors the TUI /resume picker (which uses transcript.ListSessions with
+// the model's cwd).
+func (s *server) handleSessionList(ctx context.Context, params json.RawMessage) (any, error) {
+	var req acp.SessionListRequest
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, fmt.Errorf("unmarshal session/list request: %w", err)
+	}
+
+	cwd := "/"
+	if sess, err := s.engine.sessionMgr.GetSession(req.SessionID); err == nil && sess.CWD != "" {
+		cwd = sess.CWD
+	}
+
+	transcriptDir := s.engine.cfg.TranscriptDir
+	if transcriptDir == "" {
+		transcriptDir = config.DefaultConfig().TranscriptDir
+	}
+
+	sessions, err := transcript.ListSessions(transcriptDir, cwd)
+	if err != nil {
+		return nil, fmt.Errorf("list sessions: %w", err)
+	}
+
+	out := make([]acp.SessionSummary, 0, len(sessions))
+	for _, si := range sessions {
+		if si.ID == req.SessionID {
+			continue // can't resume the session you're in
+		}
+		out = append(out, acp.SessionSummary{
+			ID:        si.ID,
+			StartTime: si.StartTime,
+			Preview:   si.Preview,
+		})
+	}
+	return &acp.SessionListResponse{Sessions: out}, nil
+}
+
+// handleSessionLoad reads a transcript session's full conversation history and
+// returns it as ContextMessages, ready for the client to render and (optionally)
+// feed back via session/load_context. Loading a different session does NOT mutate
+// the caller's live agent context — the client decides when to call
+// session/load_context with the returned messages.
+func (s *server) handleSessionLoad(ctx context.Context, params json.RawMessage) (any, error) {
+	var req acp.SessionGetRequest
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, fmt.Errorf("unmarshal session/load request: %w", err)
+	}
+	if req.SessionID == "" {
+		return nil, fmt.Errorf("sessionId is required")
+	}
+
+	transcriptDir := s.engine.cfg.TranscriptDir
+	if transcriptDir == "" {
+		transcriptDir = config.DefaultConfig().TranscriptDir
+	}
+
+	// Locate the transcript file. ListSessions filters by the caller's project
+	// folder, but session/load should resolve any session id regardless of
+	// project, so search all project folders.
+	path, err := transcript.FindSession(transcriptDir, req.SessionID)
+	if err != nil {
+		return nil, fmt.Errorf("find session %s: %w", req.SessionID, err)
+	}
+
+	msgs, err := transcript.LoadConversation(path)
+	if err != nil {
+		return nil, fmt.Errorf("load conversation: %w", err)
+	}
+
+	out := make([]acp.ContextMessage, 0, len(msgs))
+	for _, m := range msgs {
+		out = append(out, acp.ContextMessage{
+			Role:       m.Role,
+			Content:    m.Content,
+			ToolName:   m.ToolName,
+			ToolInput:  m.ToolInput,
+			ToolOutput: m.ToolOutput,
+		})
+	}
+	return &acp.SessionGetResponse{Messages: out}, nil
+}
 // handleSessionPrompt handles the session/prompt method.
 func (s *server) handleSessionPrompt(ctx context.Context, params json.RawMessage) (any, error) {
 	var req acp.PromptRequest

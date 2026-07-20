@@ -3,6 +3,7 @@ package acp
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 )
 
 // Protocol version supported by this implementation.
@@ -261,6 +262,37 @@ type PromptResponse struct {
 type SessionLoadRequest struct {
 	SessionID string           `json:"sessionId"`
 	Messages  []ContextMessage `json:"messages"`
+}
+
+// SessionListRequest lists resumable sessions for a project. SessionID is the
+// caller's current session; its CWD selects the transcript project folder and
+// is excluded from the results (you can't resume the session you're in).
+type SessionListRequest struct {
+	SessionID string `json:"sessionId"`
+}
+
+// SessionSummary describes a resumable transcript session, mirroring
+// transcript.SessionInfo.
+type SessionSummary struct {
+	ID        string    `json:"id"`
+	StartTime time.Time `json:"startTime"`
+	Preview   string    `json:"preview"`
+}
+
+// SessionListResponse is the result of session/list.
+type SessionListResponse struct {
+	Sessions []SessionSummary `json:"sessions"`
+}
+
+// SessionGetRequest loads the full conversation transcript for a session id.
+type SessionGetRequest struct {
+	SessionID string `json:"sessionId"` // session to load (NOT the caller's)
+}
+
+// SessionGetResponse is the result of session/load. Messages are in
+// transcript.ConversationMessage form, ready to feed to session/load_context.
+type SessionGetResponse struct {
+	Messages []ContextMessage `json:"messages"`
 }
 
 // ContextMessage is a message for context restoration.

@@ -1,15 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useWebSocket } from './useWebSocket';
 import type {
-  ChatMessage, Conversation, ImageSource, PersistedMessage,
+  ChatMessage, ImageSource, SessionSummary,
   RequestPermissionRequest, AskUserQuestionRequest, SlashCommand,
-  SessionUpdate, ToolCallState, InitializeResponse,
+  SessionUpdate, ToolCallState, InitializeResponse, ContextMessage,
 } from './types';
 import { Update } from './types';
-import {
-  listConversations, newConversation, saveConversation,
-  deleteConversation, snapshotMessages, titleFromPrompt,
-} from './storage';
 import { Sidebar } from './components/Sidebar';
 import { Message } from './components/Message';
 import { Composer } from './components/Composer';
@@ -29,19 +25,57 @@ function asString(v: unknown): string {
   try { return JSON.stringify(v); } catch { return String(v); }
 }
 
-/** Rehydrate persisted messages into live ChatMessage[] (tools collapsed). */
-function toChatMessages(pm: PersistedMessage[]): ChatMessage[] {
-  return pm.map(m => ({
-    id: m.id, role: m.role, content: m.content, timestamp: m.timestamp,
-    toolCall: m.toolCall ? { ...m.toolCall, expanded: false } : undefined,
-    images: m.images,
-  }));
+/** localStorage cache for the currently-loaded session's rendered messages, so
+ *  a page refresh shows the chat immediately before the server responds. The
+ *  session *list* itself always comes from session/list (the transcript store). */
+const CACHE_KEY = 'llamington.sessionCache.v1';
+function loadCache(sessionId: string): ChatMessage[] {
+  try {
+    const raw = localStorage.getItem(CACHE_KEY);
+    if (!raw) return [];
+    const map = JSON.parse(raw) as Record<string, ChatMessage[]>;
+    return map[sessionId] ?? [];
+  } catch { return []; }
+}
+function saveCache(sessionId: string, msgs: ChatMessage[]): void {
+  try {
+    const raw = localStorage.getItem(CACHE_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, ChatMessage[]>) : {};
+    map[sessionId] = msgs.filter(m => m.role !== 'command' && m.role !== 'system');
+    localStorage.setItem(CACHE_KEY, JSON.stringify(map));
+  } catch { /* quota / disabled — best effort */ }
 }
 
-/** Build ContextMessage[] for session/load_context from persisted messages. */
-function toContextMessages(pm: PersistedMessage[]): { role: 'user' | 'assistant' | 'tool'; content: string; toolName?: string; toolInput?: string; toolOutput?: string }[] {
-  const out: { role: 'user' | 'assistant' | 'tool'; content: string; toolName?: string; toolInput?: string; toolOutput?: string }[] = [];
-  for (const m of pm) {
+/** Convert ContextMessages (from session/load) into renderable ChatMessages. */
+function contextToChatMessages(msgs: ContextMessage[]): ChatMessage[] {
+  const out: ChatMessage[] = [];
+  for (const m of msgs) {
+    if (m.role === 'user') {
+      out.push({ id: nextId(), role: 'user', content: m.content, timestamp: Date.now() });
+    } else if (m.role === 'assistant') {
+      out.push({ id: nextId(), role: 'assistant', content: m.content, timestamp: Date.now() });
+    } else if (m.role === 'tool') {
+      out.push({
+        id: nextId(), role: 'tool', content: '', timestamp: Date.now(),
+        toolCall: {
+          id: m.toolName ?? '',
+          title: m.toolName ?? '',
+          kind: '',
+          status: 'completed',
+          rawInput: m.toolInput ?? '',
+          rawOutput: m.toolOutput ?? '',
+          expanded: false,
+        },
+      });
+    }
+  }
+  return out;
+}
+
+/** Build ContextMessage[] for session/load_context from rendered ChatMessages. */
+function toContextMessages(msgs: ChatMessage[]): ContextMessage[] {
+  const out: ContextMessage[] = [];
+  for (const m of msgs) {
     if (m.role === 'user') out.push({ role: 'user', content: m.content });
     else if (m.role === 'assistant') out.push({ role: 'assistant', content: m.content });
     else if (m.role === 'tool' && m.toolCall) {
@@ -60,12 +94,9 @@ function toContextMessages(pm: PersistedMessage[]): { role: 'user' | 'assistant'
 export default function App() {
   const ws = useWebSocket();
   const { theme, toggle: toggleTheme } = useTheme();
-  const [conversations, setConversations] = useState<Conversation[]>(() => listConversations());
-  const [activeId, setActiveId] = useState<string | null>(() => conversations[0]?.id ?? null);
-  const [messages, setMessages] = useState<ChatMessage[]>(() => {
-    const first = conversations[0];
-    return first ? toChatMessages(first.messages) : [];
-  });
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [pending, setPending] = useState(false);
   const [pendingImages, setPendingImages] = useState<ImageSource[]>([]);
@@ -85,41 +116,41 @@ export default function App() {
   } | null>(null);
 
   const chatRef = useRef<HTMLDivElement>(null);
-  const activeIdRef = useRef<string | null>(activeId);
+  const activeIdRef = useRef<string | null>(activeSessionId);
   const messagesRef = useRef<ChatMessage[]>(messages);
   const streamingIdRef = useRef<string | null>(null);
   const loadedForSessionRef = useRef<string | null>(null);
+  const loadingSessionRef = useRef<string | null>(null); // session/get in flight
 
-  activeIdRef.current = activeId;
+  activeIdRef.current = activeSessionId;
   messagesRef.current = messages;
 
   // Auto-scroll to bottom on new content.
   const scrollToBottom = useCallback(() => {
     const el = chatRef.current;
     if (!el) return;
-    // Only auto-scroll if the user is already near the bottom.
     const near = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
     if (near) el.scrollTop = el.scrollHeight;
   }, []);
   useEffect(() => { scrollToBottom(); }, [messages, scrollToBottom]);
 
-  // Persist active conversation whenever messages change.
-  const persist = useCallback(() => {
-    const id = activeIdRef.current;
-    if (!id) return;
-    setConversations(prev => {
-      const conv = prev.find(c => c.id === id);
-      if (!conv) return prev;
-      const next = { ...conv, messages: snapshotMessages(messagesRef.current) };
-      saveConversation(next);
-      return prev.map(c => c.id === id ? next : c);
-    });
-  }, []);
-  useEffect(() => { persist(); }, [messages, persist]);
+  // Cache the active session's rendered messages so a refresh restores them.
+  useEffect(() => {
+    if (activeSessionId) saveCache(activeSessionId, messages);
+  }, [messages, activeSessionId]);
+
+  // Refresh the session list from the transcript store (the same source
+  // /resume uses). Called on ready and after each prompt completes.
+  const refreshSessions = useCallback(async () => {
+    if (!ws.sessionId) return;
+    const resp = await ws.call('session/list', { sessionId: ws.sessionId });
+    if (resp.error) return;
+    const list = (resp.result as { sessions?: SessionSummary[] }).sessions ?? [];
+    setSessions(list);
+  }, [ws]);
 
   // ---- Session update handling (streaming, tools, etc.) ----
   const handleUpdate = useCallback((update: SessionUpdate & { __initialize__?: never }) => {
-    // Synthetic initialize payload (from useWebSocket handshake).
     if ((update as { sessionUpdate: string }).sessionUpdate === '__initialize__') {
       const init = update.content as unknown as InitializeResponse;
       if (init?.agentCapabilities?.commands) setCommands(init.agentCapabilities.commands);
@@ -163,12 +194,6 @@ export default function App() {
           rawOutput: asString(update.rawOutput),
           expanded: false,
         };
-        // When a new tool call arrives, close the in-flight streaming assistant
-        // message first. The backend only sends agent_message (the finalize
-        // signal) once at the very end of the whole prompt, so without this the
-        // model's text before AND after tool calls collapses into one assistant
-        // bubble with every tool call dumped below it. Closing here breaks the
-        // reply into sections separated by the tool calls, matching the TUI.
         const streamId = streamingIdRef.current;
         if (streamId) streamingIdRef.current = null;
         setMessages(prev => {
@@ -208,9 +233,6 @@ export default function App() {
     }
   }, []);
 
-  // Register handlers for the component's lifetime. handleUpdate and
-  // handleRequest are stable (useCallback with []), and onMessage/onRequest
-  // return unsubscribers, so this runs once and cleans up on unmount.
   useEffect(() => {
     const offMsg = ws.onMessage(handleUpdate);
     const offReq = ws.onRequest(handleRequest);
@@ -218,62 +240,78 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // When a new session becomes ready, restore the active conversation's
-  // context into the agent so history carries over a reconnect.
+  // On a fresh session (ready), load its cached messages if any, then refresh
+  // the sidebar list. A reconnect creates a new server session, so we don't
+  // auto-load a previous transcript here — the user picks one from the list.
   useEffect(() => {
     if (!ws.sessionId) return;
-    if (loadedForSessionRef.current === ws.sessionId) return;
-    loadedForSessionRef.current = ws.sessionId;
-    const conv = conversations.find(c => c.id === activeId);
-    if (conv && conv.messages.length > 0) {
-      ws.call('session/load_context', {
-        sessionId: ws.sessionId,
-        messages: toContextMessages(conv.messages),
-      }).catch(() => { /* best effort */ });
+    if (loadedForSessionRef.current !== ws.sessionId) {
+      loadedForSessionRef.current = ws.sessionId;
+      setActiveSessionId(ws.sessionId);
+      setMessages(loadCache(ws.sessionId));
     }
+    refreshSessions();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ws.sessionId]);
 
-  // ---- Conversation actions ----
-  const selectConversation = useCallback((id: string) => {
-    setActiveId(id);
-    const conv = conversations.find(c => c.id === id);
-    setMessages(conv ? toChatMessages(conv.messages) : []);
+  // ---- Session actions ----
+  const selectSession = useCallback(async (id: string) => {
+    if (loadingSessionRef.current === id) return;
+    loadingSessionRef.current = id;
+    setActiveSessionId(id);
     streamingIdRef.current = null;
-    // Reload context into the live session.
-    if (ws.sessionId && conv && conv.messages.length > 0) {
-      ws.call('session/load_context', {
-        sessionId: ws.sessionId,
-        messages: toContextMessages(conv.messages),
-      }).catch(() => {});
+
+    // Optimistically show cached messages while we fetch.
+    setMessages(loadCache(id));
+
+    try {
+      const resp = await ws.call('session/load', { sessionId: id });
+      if (resp.error) {
+        setMessages(prev => [...prev, { id: nextId(), role: 'system', content: `Error loading session: ${resp.error!.message}`, timestamp: Date.now() }]);
+        return;
+      }
+      const ctx = (resp.result as { messages?: ContextMessage[] }).messages ?? [];
+      const chat = contextToChatMessages(ctx);
+      setMessages(chat);
+      saveCache(id, chat);
+
+      // Load the transcript into the live agent context, exactly like
+      // selectConversation did before and like /resume does in the TUI.
+      if (ws.sessionId && chat.length > 0) {
+        ws.call('session/load_context', {
+          sessionId: ws.sessionId,
+          messages: toContextMessages(chat),
+        }).catch(() => { /* best effort */ });
+      }
+    } catch (err) {
+      setMessages(prev => [...prev, { id: nextId(), role: 'system', content: `Error: ${String(err)}`, timestamp: Date.now() }]);
+    } finally {
+      loadingSessionRef.current = null;
     }
-  }, [conversations, ws]);
+  }, [ws]);
 
   const startNewChat = useCallback(() => {
-    const conv = newConversation();
-    setConversations(listConversations());
-    setActiveId(conv.id);
+    // A "new chat" means: clear the rendered messages and restore an empty
+    // context into the live agent. The server session stays the same (it's
+    // the one the WebSocket is bound to); the next prompt starts a fresh
+    // turn history on top of the (now empty) restored context.
+    setActiveSessionId(ws.sessionId);
     setMessages([]);
     streamingIdRef.current = null;
-  }, []);
-
-  const removeConversation = useCallback((id: string) => {
-    deleteConversation(id);
-    const next = listConversations();
-    setConversations(next);
-    if (activeId === id) {
-      const fallback = next[0] ?? null;
-      setActiveId(fallback?.id ?? null);
-      setMessages(fallback ? toChatMessages(fallback.messages) : []);
+    if (ws.sessionId) {
+      ws.call('session/load_context', {
+        sessionId: ws.sessionId,
+        messages: [],
+      }).catch(() => {});
+      saveCache(ws.sessionId, []);
     }
-  }, [activeId]);
+  }, [ws]);
 
   // ---- Send ----
   const sendPrompt = useCallback(async () => {
     const text = input.trim();
     if (!text || !ws.sessionId || pending) return;
 
-    // Client-only slash commands (UI housekeeping).
     if (text.startsWith('/')) {
       const [cmd] = text.split(/\s+/);
       if (cmd === '/help') {
@@ -293,8 +331,6 @@ export default function App() {
         setInput('');
         return;
       }
-      // Other slash commands (e.g. /model, /rag) are handled server-side:
-      // fall through and send as a prompt.
     }
 
     const userMsg: ChatMessage = {
@@ -309,20 +345,8 @@ export default function App() {
     for (const img of pendingImages) blocks.push({ type: 'image', source: img });
     setPendingImages([]);
 
-    // Auto-title the conversation from the first user prompt.
-    if (activeId) {
-      setConversations(prev => {
-        const conv = prev.find(c => c.id === activeId);
-        if (!conv || conv.title !== 'New chat' || conv.messages.length > 0) return prev;
-        const titled = { ...conv, title: titleFromPrompt(text) };
-        saveConversation(titled);
-        return prev.map(c => c.id === activeId ? titled : c);
-      });
-    }
-
     try {
       const resp = await ws.call('session/prompt', { sessionId: ws.sessionId, prompt: blocks });
-      // Finalize any still-streaming message if the server didn't send agent_message.
       if (streamingIdRef.current) {
         const sid = streamingIdRef.current;
         streamingIdRef.current = null;
@@ -335,8 +359,10 @@ export default function App() {
       setMessages(prev => [...prev, { id: nextId(), role: 'system', content: `Error: ${String(err)}`, timestamp: Date.now() }]);
     } finally {
       setPending(false);
+      // The transcript now has a new/updated entry — refresh the sidebar.
+      refreshSessions();
     }
-  }, [input, ws, pending, commands, contextTokens, maxTokens, pendingImages, activeId]);
+  }, [input, ws, pending, commands, contextTokens, maxTokens, pendingImages, refreshSessions]);
 
   const toggleTool = useCallback((msgId: string) => {
     setMessages(prev => prev.map(m =>
@@ -358,23 +384,23 @@ export default function App() {
     setQuestionDialog(null);
   }, [questionDialog, ws]);
 
-  const activeConv = conversations.find(c => c.id === activeId);
+  const activeTitle = sessions.find(s => s.id === activeSessionId)?.preview
+    || (activeSessionId === ws.sessionId ? 'New chat' : 'Llamington');
 
   return (
     <div className="app">
       <Sidebar
-        conversations={conversations}
-        activeId={activeId}
+        sessions={sessions}
+        activeId={activeSessionId}
         connected={ws.connected}
         theme={theme}
         onToggleTheme={toggleTheme}
-        onSelect={selectConversation}
+        onSelect={selectSession}
         onNew={startNewChat}
-        onDelete={removeConversation}
       />
       <main className="main">
         <header className="topbar">
-          <div className="topbar-title">{activeConv?.title || 'Llamington'}</div>
+          <div className="topbar-title">{activeTitle}</div>
           <div className="topbar-right">
             {contextTokens > 0 && <span className="ctx-pill" title="Context usage">{contextTokens} / {maxTokens} tok</span>}
           </div>

@@ -6,6 +6,7 @@ const (
 	MethodInitialize         = "initialize"
 	MethodAuthenticate       = "authenticate"
 	MethodSessionNew         = "session/new"
+	MethodSessionList        = "session/list"
 	MethodSessionLoad        = "session/load"
 	MethodSessionLoadContext = "session/load_context"
 	MethodSessionPrompt      = "session/prompt"

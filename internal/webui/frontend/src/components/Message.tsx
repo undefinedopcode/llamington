@@ -1,9 +1,10 @@
 // Message: renders one chat row. Tool calls become collapsible cards; text
 // messages go through the Markdown renderer.
 
-import { memo, useState } from 'react';
+import { memo } from 'react';
 import type { ChatMessage } from '../types';
 import { Markdown } from './Markdown';
+import { ToolDetails } from './ToolDetails';
 
 const ROLE_LABEL: Record<string, string> = {
   user: 'You',
@@ -25,9 +26,6 @@ const ToolMessage = memo(function ToolMessage({
   };
   const icon = kindIcon[tc.kind] || '⚙';
 
-  // Try to render the output as markdown if it looks like text; otherwise pre.
-  const outputIsText = !!tc.rawOutput && !startsWithBraceOrBracket(tc.rawOutput);
-
   return (
     <div className="tool-card">
       <div className="tool-header" onClick={() => onToggle(msg.id)}>
@@ -38,31 +36,12 @@ const ToolMessage = memo(function ToolMessage({
       </div>
       {tc.expanded && (
         <div className="tool-body">
-          {tc.rawInput && (
-            <div className="tool-section">
-              <div className="tool-section-label">Input</div>
-              <pre className="tool-pre">{tc.rawInput}</pre>
-            </div>
-          )}
-          {tc.rawOutput && (
-            <div className="tool-section">
-              <div className="tool-section-label">Output</div>
-              {outputIsText
-                ? <Markdown content={tc.rawOutput} />
-                : <pre className="tool-pre">{tc.rawOutput}</pre>}
-            </div>
-          )}
+          <ToolDetails tc={tc} />
         </div>
       )}
     </div>
   );
 });
-
-function startsWithBraceOrBracket(s: unknown): boolean {
-  if (typeof s !== 'string') return false;
-  const t = s.trimStart();
-  return t.startsWith('{') || t.startsWith('[');
-}
 
 export const Message = memo(function Message({
   msg, onToggle,

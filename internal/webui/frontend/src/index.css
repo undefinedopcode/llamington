@@ -422,6 +422,147 @@ body {
   overflow-y: auto;
 }
 
+/* ---- Terminal block (bash) ---- */
+
+.term-block {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.term-prompt {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  padding: 6px 9px;
+  background: var(--bg-3);
+  border-bottom: 1px solid var(--border);
+}
+.term-prompt-mark { color: var(--accent); font-weight: 700; flex-shrink: 0; }
+.term-cmd {
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font-mono);
+}
+.term-cwd { padding: 2px 9px; color: var(--text-dim); font-size: 10px; background: var(--bg-3); border-bottom: 1px solid var(--border); }
+.term-output {
+  padding: 6px 9px;
+  max-height: 340px;
+  overflow-y: auto;
+  scrollbar-color: var(--scrollbar) transparent;
+  scrollbar-width: thin;
+}
+.term-output::-webkit-scrollbar { width: 8px; }
+.term-output::-webkit-scrollbar-thumb { background: var(--scrollbar); border-radius: 4px; }
+.term-output::-webkit-scrollbar-track { background: transparent; }
+.term-stdout, .term-stderr {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font-mono);
+  color: var(--text);
+}
+.term-stderr { color: var(--error); }
+.term-exit {
+  padding: 3px 9px;
+  font-size: 10px;
+  font-weight: 600;
+  border-top: 1px solid var(--border);
+}
+.term-exit-ok { color: var(--success); }
+.term-exit-fail { color: var(--error); background: color-mix(in srgb, var(--error) 8%, transparent); }
+
+/* ---- Diff / code block ---- */
+
+.diff-block {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.diff-filepath {
+  padding: 4px 9px;
+  font-size: 10px;
+  color: var(--accent);
+  background: var(--bg-3);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.diff-lines {
+  max-height: 380px;
+  overflow-y: auto;
+  scrollbar-color: var(--scrollbar) transparent;
+  scrollbar-width: thin;
+}
+.diff-lines::-webkit-scrollbar { width: 8px; }
+.diff-lines::-webkit-scrollbar-thumb { background: var(--scrollbar); border-radius: 4px; }
+.diff-lines::-webkit-scrollbar-track { background: transparent; }
+.diff-line {
+  display: flex;
+  align-items: flex-start;
+  white-space: pre;
+  font-family: var(--font-mono);
+  line-height: 1.5;
+}
+.diff-line code {
+  font-family: var(--font-mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+  flex: 1;
+  min-width: 0;
+}
+.diff-gutter {
+  flex-shrink: 0;
+  width: 3em;
+  text-align: right;
+  padding-right: 6px;
+  color: var(--text-dim);
+  user-select: none;
+  font-size: 10px;
+}
+.diff-sign {
+  flex-shrink: 0;
+  width: 1.2em;
+  text-align: center;
+  user-select: none;
+  font-weight: 700;
+}
+.diff-equal { color: var(--text); }
+.diff-add { background: color-mix(in srgb, var(--success) 12%, transparent); color: var(--text); }
+.diff-add .diff-sign { color: var(--success); }
+.diff-del { background: color-mix(in srgb, var(--error) 12%, transparent); color: var(--text); }
+.diff-del .diff-sign { color: var(--error); }
+.diff-more { color: var(--text-dim); font-style: italic; }
+
+/* ---- File list (grep/glob/tree) ---- */
+
+.file-list {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  max-height: 300px;
+  overflow-y: auto;
+  scrollbar-color: var(--scrollbar) transparent;
+  scrollbar-width: thin;
+}
+.file-list::-webkit-scrollbar { width: 8px; }
+.file-list::-webkit-scrollbar-thumb { background: var(--scrollbar); border-radius: 4px; }
+.file-list::-webkit-scrollbar-track { background: transparent; }
+.file-list-row {
+  padding: 2px 6px;
+  color: var(--text-muted);
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.file-list-row:hover { color: var(--text); background: var(--bg-3); }
+
 /* ---- Markdown ---- */
 
 .markdown { min-width: 0; }

@@ -12,7 +12,6 @@ import {
 } from './storage';
 import { Sidebar } from './components/Sidebar';
 import { Message } from './components/Message';
-import { AssistantTurn } from './components/AssistantTurn';
 import { Composer } from './components/Composer';
 import { PermissionDialog, QuestionDialog } from './components/Dialogs';
 import { useTheme } from './useTheme';
@@ -56,27 +55,6 @@ function toContextMessages(pm: PersistedMessage[]): { role: 'user' | 'assistant'
     }
   }
   return out;
-}
-
-/** Group consecutive assistant + tool messages into a single assistant turn.
- *  The backend splits an assistant reply into multiple assistant messages
- *  when tool calls interrupt streaming; at render time we re-join them so the
- *  tool cards appear inline within one coherent assistant bubble. */
-function groupMessages(messages: ChatMessage[]): ChatMessage[][] {
-  const groups: ChatMessage[][] = [];
-  for (const msg of messages) {
-    const current = groups[groups.length - 1];
-    const currentFirst = current?.[0];
-    const sameTurn = currentFirst &&
-      ((currentFirst.role === 'assistant' || currentFirst.role === 'tool') &&
-       (msg.role === 'assistant' || msg.role === 'tool'));
-    if (sameTurn) {
-      current!.push(msg);
-    } else {
-      groups.push([msg]);
-    }
-  }
-  return groups;
 }
 
 export default function App() {
@@ -410,13 +388,9 @@ export default function App() {
               <p>Type a message to start chatting with your AI agent.</p>
             </div>
           )}
-          {groupMessages(messages).map(group => {
-            const first = group[0];
-            if (first.role === 'assistant') {
-              return <AssistantTurn key={first.id} messages={group} onToggle={toggleTool} />;
-            }
-            return <Message key={first.id} msg={first} onToggle={toggleTool} />;
-          })}
+          {messages.map(msg => (
+            <Message key={msg.id} msg={msg} onToggle={toggleTool} />
+          ))}
         </div>
 
         <Composer

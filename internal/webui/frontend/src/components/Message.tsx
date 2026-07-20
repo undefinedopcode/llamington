@@ -16,7 +16,7 @@ function StatusBadge({ status }: { status: string }) {
   return <span className={`tool-status ${status}`}>{status.replace('_', ' ')}</span>;
 }
 
-export const ToolCard = memo(function ToolCard({
+const ToolMessage = memo(function ToolMessage({
   msg, onToggle,
 }: { msg: ChatMessage; onToggle: (id: string) => void }) {
   const tc = msg.toolCall!;
@@ -68,7 +68,7 @@ export const Message = memo(function Message({
   msg, onToggle,
 }: { msg: ChatMessage; onToggle: (id: string) => void }) {
   if (msg.role === 'tool') {
-    return <ToolCard msg={msg} onToggle={onToggle} />;
+    return <ToolMessage msg={msg} onToggle={onToggle} />;
   }
 
   if (msg.role === 'system' || msg.role === 'command') {

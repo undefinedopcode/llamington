@@ -251,9 +251,25 @@ body {
   min-height: 0; /* flex child must be allowed to shrink */
 }
 
-.chat::-webkit-scrollbar { width: 10px; }
-.chat::-webkit-scrollbar-thumb { background: var(--scrollbar); border-radius: 5px; }
-.chat::-webkit-scrollbar-track { background: transparent; }
+/* Themed scrollbars for every scrolling region (chat, conversation list,
+   tool output, dialog pre). Firefox uses scrollbar-color; WebKit/Chromium
+   use ::-webkit-scrollbar. Both track the theme via --scrollbar. */
+.chat, .conv-list, .tool-pre, .dialog-pre {
+  scrollbar-color: var(--scrollbar) transparent;
+  scrollbar-width: thin;
+}
+.chat::-webkit-scrollbar,
+.conv-list::-webkit-scrollbar,
+.tool-pre::-webkit-scrollbar,
+.dialog-pre::-webkit-scrollbar { width: 10px; height: 10px; }
+.chat::-webkit-scrollbar-thumb,
+.conv-list::-webkit-scrollbar-thumb,
+.tool-pre::-webkit-scrollbar-thumb,
+.dialog-pre::-webkit-scrollbar-thumb { background: var(--scrollbar); border-radius: 5px; }
+.chat::-webkit-scrollbar-track,
+.conv-list::-webkit-scrollbar-track,
+.tool-pre::-webkit-scrollbar-track,
+.dialog-pre::-webkit-scrollbar-track { background: transparent; }
 
 .empty-state {
   display: flex;

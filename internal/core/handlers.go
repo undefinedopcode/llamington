@@ -127,6 +127,19 @@ func (s *server) handleSessionNew(ctx context.Context, params json.RawMessage) (
 		}
 	}
 
+	// Fall back to the server's config defaults for bash prefixes and auto
+	// mode when the client omits them. The TUI and the MCP registry both
+	// forward these from config, but the web UI's session/new request only
+	// carries cwd — without this fallback every bash call would skip the
+	// allowlist/assessor waterfall and prompt interactively, making the web
+	// UI noticeably chattier than the TUI even with identical config.
+	if req.AllowedBashPrefixes == nil {
+		req.AllowedBashPrefixes = s.engine.cfg.AllowedBashPrefixes
+	}
+	if req.AutoMode == nil {
+		req.AutoMode = s.engine.cfg.AutoMode.ToSessionConfig()
+	}
+
 	// Create session
 	sess, err := s.engine.sessionMgr.NewSession(&req)
 	if err != nil {

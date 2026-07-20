@@ -393,9 +393,6 @@ body {
 
 .tool-body {
   margin-top: 4px;
-  background: var(--bg);
-  border: 1px solid var(--border-2);
-  border-radius: var(--radius-sm);
   padding: 6px 9px;
   display: flex;
   flex-direction: column;

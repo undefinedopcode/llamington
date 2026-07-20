@@ -11,6 +11,7 @@ import { Message } from './components/Message';
 import { Composer } from './components/Composer';
 import { PermissionDialog, QuestionDialog } from './components/Dialogs';
 import { useTheme } from './useTheme';
+import lamingtonLogo from './assets/lamington.svg';
 
 let msgCounter = 0;
 function nextId(): string { return `m-${++msgCounter}-${Date.now().toString(36)}`; }
@@ -409,7 +410,7 @@ export default function App() {
         <div className="chat" ref={chatRef}>
           {messages.length === 0 && (
             <div className="empty-state">
-              <div className="empty-logo">🍪</div>
+              <img className="empty-logo" src={lamingtonLogo} alt="" />
               <h2>{agentName}</h2>
               <p>Type a message to start chatting with your AI agent.</p>
             </div>

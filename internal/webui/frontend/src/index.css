@@ -281,7 +281,7 @@ body {
   gap: 6px;
   padding: 40px;
 }
-.empty-logo { font-size: 48px; margin-bottom: 8px; }
+.empty-logo { width: 72px; height: 72px; object-fit: contain; margin-bottom: 8px; }
 .empty-state h2 {
   font-size: 20px;
   font-weight: 600;

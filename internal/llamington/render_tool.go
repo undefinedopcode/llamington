@@ -880,6 +880,9 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 			}
 		}
 
+	case strings.Contains(name, "subagent"):
+		b.WriteString(m.renderSubagentDetails(tc, indent, wrapWidth))
+
 	default:
 		// Generic output
 		if tc.RawOutput != "" && len(tc.RawOutput) < 500 {
@@ -890,6 +893,186 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 	}
 
 	return b.String()
+}
+
+// renderSubagentDetails renders the structured outcome of a `subagent` tool
+// call as a compact, readable card instead of a raw JSON blob. It parses the
+// tool's RawInput (the request args) and RawOutput (the SubagentResult JSON)
+// and lays out: the request summary line, the child's assistant reply, its
+// tool calls (one line each, with status), and any file edits. Unknown/error
+// results fall back to a small, honest "no structured output" note.
+func (m Model) renderSubagentDetails(tc *ToolCallState, indent string, wrapWidth int) string {
+	var b strings.Builder
+	detailStyle := m.styles.ToolDetailText
+
+	// --- Request summary (model, prompt, depth) from RawInput ---
+	var req struct {
+		Prompt       string   `json:"prompt"`
+		Model        string   `json:"model"`
+		CWD          string   `json:"cwd"`
+		AllowedTools []string `json:"allowed_tools"`
+		MaxTurns     int      `json:"max_turns"`
+	}
+	if tc.RawInput != "" {
+		_ = json.Unmarshal([]byte(tc.RawInput), &req)
+	}
+
+	// Header: the prompt (the user-visible "what was the child asked").
+	if req.Prompt != "" {
+		promptLine := req.Prompt
+		if len(promptLine) > wrapWidth-len(indent) {
+			promptLine = truncateRunes(promptLine, wrapWidth-len(indent)-3) + "..."
+		}
+		b.WriteString(indent)
+		b.WriteString(m.styles.ToolEmphasis.Render("▸ " + promptLine))
+		b.WriteString("\n")
+	}
+
+	// Meta line: model + scope + depth, when present.
+	var meta []string
+	if req.Model != "" {
+		meta = append(meta, "model: "+req.Model)
+	}
+	if len(req.AllowedTools) > 0 {
+		meta = append(meta, "tools: "+strings.Join(req.AllowedTools, ","))
+	} else {
+		meta = append(meta, "tools: all")
+	}
+	if req.MaxTurns > 0 {
+		meta = append(meta, fmt.Sprintf("max turns: %d", req.MaxTurns))
+	}
+	if len(meta) > 0 {
+		b.WriteString(indent)
+		b.WriteString(m.styles.ToolSummary.Render(strings.Join(meta, "  ·  ")))
+		b.WriteString("\n")
+	}
+
+	// --- Structured result from RawOutput ---
+	var res struct {
+		StopReason   string `json:"stopReason"`
+		AssistantText string `json:"assistant_text"`
+		ToolCalls     []struct {
+			Name    string `json:"name"`
+			Status  string `json:"status"`
+			IsError bool   `json:"isError"`
+			Summary string `json:"summary"`
+			Title   string `json:"title"`
+		} `json:"tool_calls"`
+		FileEdits []struct {
+			Tool string `json:"tool"`
+			Path string `json:"path"`
+			Op   string `json:"op"`
+		} `json:"file_edits"`
+		Summary string `json:"summary"`
+		Error   string `json:"error"`
+	}
+	parsed := false
+	if tc.RawOutput != "" {
+		parsed = json.Unmarshal([]byte(tc.RawOutput), &res) == nil
+	}
+
+	if res.Error != "" {
+		b.WriteString(indent)
+		b.WriteString(m.styles.ToolStderr.Render("error: " + res.Error))
+		b.WriteString("\n")
+	}
+
+	// Child's tool calls: one compact line each, with a status glyph.
+	if len(res.ToolCalls) > 0 {
+		b.WriteString(indent)
+		b.WriteString(m.styles.ToolSummary.Render(fmt.Sprintf("child ran %d tool call(s):", len(res.ToolCalls))))
+		b.WriteString("\n")
+		for _, c := range res.ToolCalls {
+			glyph := "✓"
+			glyphStyle := m.styles.ToolDiffAdd
+			if c.IsError {
+				glyph = "✕"
+				glyphStyle = m.styles.ToolStderr
+			} else if c.Status != "completed" && c.Status != "" {
+				glyph = "·"
+				glyphStyle = m.styles.ToolSummary
+			}
+			label := c.Name
+			if label == "" {
+				label = strings.ToLower(c.Title)
+			}
+			line := glyphStyle.Render(glyph) + " " + detailStyle.Render(label)
+			if c.Summary != "" {
+				s := c.Summary
+				if len(s) > wrapWidth-len(indent)-len(label)-4 {
+					s = truncateRunes(s, wrapWidth-len(indent)-len(label)-7) + "..."
+				}
+				line += m.styles.ToolSummary.Render(" — " + s)
+			}
+			b.WriteString(indent)
+			b.WriteString("  ")
+			b.WriteString(line)
+			b.WriteString("\n")
+		}
+	}
+
+	// File edits the child made.
+	if len(res.FileEdits) > 0 {
+		b.WriteString(indent)
+		b.WriteString(m.styles.ToolSummary.Render(fmt.Sprintf("file edits (%d):", len(res.FileEdits))))
+		b.WriteString("\n")
+		for _, fe := range res.FileEdits {
+			op := fe.Op
+			if op == "" {
+				op = fe.Tool
+			}
+			b.WriteString(indent)
+			b.WriteString("  ")
+			b.WriteString(m.styles.ToolEmphasis.Render(op))
+			b.WriteString(" ")
+			b.WriteString(detailStyle.Render(shortPath(fe.Path)))
+			b.WriteString("\n")
+		}
+	}
+
+	// The child's final assistant reply, wrapped. This is the payload the
+	// parent model actually consumes, so show it in full (capped by lines).
+	if res.AssistantText != "" {
+		b.WriteString(indent)
+		b.WriteString(m.styles.ToolSummary.Render("reply:"))
+		b.WriteString("\n")
+		text := strings.TrimSpace(res.AssistantText)
+		lines := strings.Split(text, "\n")
+		maxLines := 12
+		if len(lines) > maxLines {
+			lines = append(lines[:maxLines], fmt.Sprintf("... (%d more lines)", len(lines)-maxLines))
+		}
+		for _, line := range lines {
+			if len(line) > wrapWidth-len(indent) {
+				line = truncateRunes(line, wrapWidth-len(indent)-3) + "..."
+			}
+			b.WriteString(indent)
+			b.WriteString("  ")
+			b.WriteString(detailStyle.Render(line))
+			b.WriteString("\n")
+		}
+	}
+
+	// Fallback when nothing parsed: don't pretend it was structured.
+	if !parsed && tc.RawOutput != "" && res.AssistantText == "" && len(res.ToolCalls) == 0 {
+		b.WriteString(indent)
+		b.WriteString(detailStyle.Render(truncateLines(tc.RawOutput, 5)))
+		b.WriteString("\n")
+	}
+
+	return b.String()
+}
+
+// truncateRunes clamps s to at most n runes.
+func truncateRunes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
 }
 
 // truncateLines limits text to n lines.

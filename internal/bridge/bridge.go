@@ -37,6 +37,18 @@ type BridgeConfig struct {
 	ModelContextSizes map[string]int // per-model overrides
 	ShowAllTools      bool           // disable default demotion of rarely-needed tools
 	Notifier          *notify.Notifier
+
+	// MaxSubagentDepth caps subagent nesting (0 disables the subagent tool
+	// entirely; see config.Config.MaxSubagentDepth). The bridge reads it once at
+	// construction and stamps it onto every subagent tool it builds.
+	MaxSubagentDepth int
+
+	// SubagentRunner drives in-process child agent sessions for the built-in
+	// subagent tool. The composition root (cmd/llamington) constructs the
+	// mcpserver-backed adapter and injects it here, breaking what would
+	// otherwise be an import cycle (bridge → mcpserver → llamington → core →
+	// bridge). Nil disables the subagent tool (it is hidden from the surface).
+	SubagentRunner SubagentRunner
 }
 
 // Bridge connects ACP client capabilities to the Agent.
@@ -67,6 +79,91 @@ type Bridge struct {
 	// every tool result. reminderMu guards the map and its entries.
 	reminderState map[string]*planReminderState
 	reminderMu    sync.Mutex
+
+	// subagentRunner, when non-nil, lets the built-in `subagent` tool spawn and
+	// drive in-process child agent sessions. It is an interface (not a concrete
+	// *mcpserver.SessionRegistry) because the concrete implementation lives in
+	// internal/mcpserver, which transitively imports this package (via
+	// llamington→core→bridge); importing it here would form a cycle. The
+	// composition root (cmd/llamington) constructs the adapter and injects it.
+	// When nil (or maxSubagentDepth==0) the subagent tool is hidden.
+	subagentRunner   SubagentRunner
+	maxSubagentDepth int
+}
+
+// SubagentRunner drives in-process child agent sessions on behalf of the
+// built-in subagent tool. The bridge calls Run for each subagent invocation;
+// the implementation owns engine construction, the prompt loop, recording, and
+// teardown. The interface is defined here (in the bridge package) and
+// implemented in internal/mcpserver so the bridge never imports mcpserver,
+// which would create an import cycle (mcpserver → llamington → core → bridge).
+type SubagentRunner interface {
+	// Run creates a child session from req, runs the prompt to completion, and
+	// returns the structured outcome. ctx governs cancellation/timeout of the
+	// whole invocation. req.Progress, when non-nil, receives incremental events
+	// (assistant chunks, tool-call starts/finishes) as the child runs.
+	Run(ctx context.Context, req SubagentRequest) (*SubagentResult, error)
+}
+
+// SubagentRequest is the bridge-side description of one subagent invocation.
+type SubagentRequest struct {
+	Prompt        string
+	Model         string   // optional model override (name from config.Models)
+	CWD           string   // working directory for the child session
+	AllowedTools  []string // empty = all tools
+	MCPServers    []acp.MCPServer
+	MaxTurns      int
+	SubagentDepth int // nesting depth of the child (parent depth + 1)
+
+	// SystemPrompt, when non-empty, overrides the child's default system prompt.
+	SystemPrompt string
+
+	// Progress, when non-nil, is called with incremental SubagentEvents as the
+	// child session runs (assistant chunks, tool-call starts/finishes).
+	Progress func(SubagentEvent)
+}
+
+// SubagentEvent is one incremental event from a running subagent.
+type SubagentEvent struct {
+	Type       string // "chunk" | "tool_call" | "tool_result"
+	Text       string // for "chunk"
+	ToolCallID string
+	ToolName   string
+	ToolKind   string
+	Status     string
+}
+
+// SubagentResult is the structured outcome of a subagent invocation, mirroring
+// mcpserver.PromptResult. The bridge JSON-marshals this as the tool result.
+type SubagentResult struct {
+	StopReason   string           `json:"stopReason"`
+	AssistantText string           `json:"assistant_text"`
+	ToolCalls     []SubagentToolCall `json:"tool_calls"`
+	FileEdits     []SubagentFileEdit `json:"file_edits"`
+	Summary       string           `json:"summary,omitempty"`
+	Error         string           `json:"error,omitempty"`
+}
+
+// SubagentToolCall is one tool invocation recorded inside the child session.
+type SubagentToolCall struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Kind    string `json:"kind"`
+	Title   string `json:"title"`
+	Args    string `json:"args"`
+	Result  string `json:"result"`
+	Summary string `json:"summary"`
+	IsError bool   `json:"isError"`
+	Status  string `json:"status"`
+}
+
+// SubagentFileEdit is a normalized file mutation from the child session.
+type SubagentFileEdit struct {
+	Tool     string `json:"tool"`
+	Path     string `json:"path"`
+	DestPath string `json:"destPath,omitempty"`
+	Op       string `json:"op"`
+	IsError  bool   `json:"isError,omitempty"`
 }
 
 // planReminderInterval is the cadence for re-appending the plan reminder: the
@@ -103,6 +200,8 @@ func NewBridge(handler *transport.Handler, cfg BridgeConfig) *Bridge {
 		riskAssessors:     make(map[string]authz.Assessor),
 		reminderState:     make(map[string]*planReminderState),
 		planner:           planner.NewPlanner(),
+		subagentRunner:    cfg.SubagentRunner,
+		maxSubagentDepth:  cfg.MaxSubagentDepth,
 	}
 	b.init()
 	return b
@@ -380,6 +479,13 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 	// Add ask_user_question tool
 	tools = append(tools, b.createAskUserQuestionTool(sess.ID))
 
+	// Add the subagent tool only when enabled (runner present and depth cap > 0).
+	// It is appended before the hidden/allowed filtering below so a session's
+	// HiddenTools or AllowedTools can still restrict it.
+	if b.subagentRunner != nil && b.maxSubagentDepth > 0 {
+		tools = append(tools, b.createSubagentTool(sess.ID))
+	}
+
 	// Initialize RAG if configured — client settings override server defaults
 	var ragOpts []agent.Option
 	effectiveRAG := b.ragConfig
@@ -495,6 +601,9 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 		"plan_insert_step": true,
 		"plan_remove_step": true,
 		"plan_move_step":   true,
+		// The subagent tool returns a self-contained structured digest; appending
+		// the parent's plan reminder to it would only confuse the parent model.
+		"subagent": true,
 	}
 	for i, tool := range tools {
 		if planToolNames[tool.Name] {
@@ -1656,101 +1765,172 @@ func (b *Bridge) createAskUserQuestionTool(sessionID string) agent.Tool {
 	}
 }
 
-// toolKinds maps built-in tool names to their ACP kind. The kind drives
-// auto-allow behaviour: read/search tools never prompt, edit/execute/fetch/
-// delete tools require permission. Keep destructive tools (e.g. undo, which
-// runs `git checkout`) out of the read/search set so they stay gated.
+// createSubagentTool creates the built-in `subagent` tool that spawns an
+// in-process child agent session and runs a single prompt to completion,
+// returning the child's structured outcome (assistant text, tool calls, file
+// edits, summary, stop reason). It is the in-process analogue of the stdio MCP
+// `prompt` tool, driven from within a parent session.
 //
-// To add a tool, add one entry here — there is no fall-through guessing beyond
-// the safe default below.
-var toolKinds = map[string]acp.ToolKind{
-	// Read-only inspection
-	"read":       acp.ToolKindRead,
-	"read_files": acp.ToolKindRead,
-	"symbols":    acp.ToolKindRead,
-	"stat":       acp.ToolKindRead,
-	"diff":       acp.ToolKindRead, // `git diff`, read-only — was previously gated by accident
+// The child session is a full Llamington session: its own engine, conversation
+// history, scoped tool surface, CWD, and model. Permissions inside the child are
+// auto-granted (matching the MCP-mode prompt tool); interactive questions are
+// cancelled. Nesting depth is enforced via the parent tool-call context (see
+// agent.SubagentDepth): a parent at depth d may spawn a child at depth d+1 only
+// when d+1 <= b.maxSubagentDepth.
+//
+// The tool is hidden unless b.subagentRunner is non-nil AND b.maxSubagentDepth >
+// 0; SetupSession skips appending it in that case.
+func (b *Bridge) createSubagentTool(sessionID string) agent.Tool {
+	const toolName = "subagent"
+	return agent.Tool{
+		Name: toolName,
+		Description: "Spawn a child Llamington agent session to work on a focused sub-task and block until it completes. " +
+			"The child has its own conversation history, scoped tool surface, CWD, and optional model — isolated from the parent. " +
+			"Returns the child's final assistant text plus a structured digest of its tool calls and file edits. " +
+			"Use this to delegate self-contained sub-tasks (explore a directory, implement one function, run a build) " +
+			"so the parent's context stays clean. Nesting is capped by the server's maxSubagentDepth.",
+		Parameters: []byte(`{
+  "type": "object",
+  "properties": {
+    "prompt": {
+      "type": "string",
+      "description": "The task prompt to send to the subagent. Be specific and self-contained — the child sees only this prompt plus its system prompt, not the parent's history."
+    },
+    "model": {
+      "type": "string",
+      "description": "Optional model name (from the server config's models list) for the child. Omit to use the parent's model. Use a cheaper/smaller model for narrow mechanical sub-tasks."
+    },
+    "cwd": {
+      "type": "string",
+      "description": "Working directory for the child session. Defaults to the parent session's CWD."
+    },
+    "allowed_tools": {
+      "type": "array",
+      "items": {"type": "string"},
+      "description": "Tools the child may use. If non-empty, only these are advertised; empty = all tools. Restrict to the minimum the sub-task needs (e.g. [\"read\",\"grep\",\"bash\"] for exploration) to keep the child focused."
+    },
+    "max_turns": {
+      "type": "integer",
+      "description": "Maximum agent turns for the child (0 = use config default). Cap this for bounded sub-tasks."
+    }
+  },
+  "required": ["prompt"]
+}`),
+		Handler: func(ctx context.Context, args map[string]any) (string, error) {
+			prompt := stringField(args, "prompt")
+			if prompt == "" {
+				return "", &agent.ToolResultError{Text: "subagent requires a non-empty 'prompt' argument"}
+			}
 
-	// Search / discovery
-	"recall":          acp.ToolKindSearch,
-	"memory.recall":   acp.ToolKindSearch, // read-only retrieval from memory store
-	"memory.remember": acp.ToolKindSearch, // writes to local memory store only, no project impact
-	"glob":            acp.ToolKindSearch,
-	"grep":            acp.ToolKindSearch,
-	"tree":            acp.ToolKindSearch,
-	"web_search":      acp.ToolKindSearch,
+			// Enforce nesting depth. The parent's depth is carried on ctx by
+			// session.Prompt (injected via agent.WithSubagentDepth). The child
+			// runs at parent+1; refuse when that exceeds the configured cap.
+			parentDepth := agent.SubagentDepth(ctx)
+			childDepth := parentDepth + 1
+			if b.maxSubagentDepth <= 0 || childDepth > b.maxSubagentDepth {
+				return "", &agent.ToolResultError{Text: fmt.Sprintf(
+					"subagent nesting depth %d exceeds the configured maximum (%d); the parent session (depth %d) cannot spawn another subagent.",
+					childDepth, b.maxSubagentDepth, parentDepth)}
+			}
 
-	// File mutations
-	"edit":               acp.ToolKindEdit,
-	"insert":             acp.ToolKindEdit,
-	"replace_lines":      acp.ToolKindEdit,
-	"write":              acp.ToolKindEdit,
-	"move":               acp.ToolKindEdit,
-	"copy":               acp.ToolKindEdit,
-	"str_replace_editor": acp.ToolKindEdit, // command-dispatched editor (view/create/str_replace/insert) — gate as edit, not fall through to execute
-	"undo_edit":          acp.ToolKindEdit, // reverts the last edit (journal-first); classified as edit — see note below
-	"memory.forget":      acp.ToolKindEdit, // destructive delete — keep gated
-	"memory.update":      acp.ToolKindEdit, // mutates stored content — gated for review
+			req := SubagentRequest{
+				Prompt:        prompt,
+				Model:         stringField(args, "model"),
+				CWD:           stringField(args, "cwd"),
+				AllowedTools:  stringSliceField(args, "allowed_tools"),
+				MaxTurns:      intField(args, "max_turns"),
+				SubagentDepth: childDepth,
+			}
 
-	// Deletion — destructive, always gated
-	"delete": acp.ToolKindDelete,
-	// undo_edit is classified ToolKindEdit rather than ToolKindDelete: its primary,
-	// default path is the safe journal restore, which reverts only the agent's own
-	// most recent edit (a pure edit-revert, the same risk class as edit — so "Allow
-	// all edits" naturally covers it, matching the user's mental model). The former
-	// git-only `undo` tool was ToolKindDelete because `git checkout HEAD -- <file>`
-	// discards ALL uncommitted work; that data-loss path now only triggers as a
-	// fallback for a single named file when no journal snapshot exists. Classifying
-	// as edit is strictly safer than leaving it unclassified (which SEC-3 showed
-	// falls through to ToolKindExecute and gets silently approved by "Allow all
-	// bash"). The legacy "undo" name is kept below as a defensive mapping only.
-	"undo": acp.ToolKindDelete, // legacy name (tool merged into undo_edit); mapped defensively should it ever appear
+			// Forward child progress to the parent's display-only side channel so
+			// the TUI/webui can show the child's chunks and tool calls live, inside
+			// the parent's subagent tool-call card, without consuming parent model
+			// context. setToolDisplayOutput is a no-op when no sink is installed.
+			req.Progress = func(ev SubagentEvent) {
+				switch ev.Type {
+				case "chunk":
+					if ev.Text != "" {
+						agent.SetToolDisplayOutput(ctx, ev.Text)
+					}
+				case "tool_call":
+					agent.SetToolDisplayOutput(ctx, fmt.Sprintf("[subagent → %s: %s]\n", ev.ToolName, ev.Status))
+				case "tool_result":
+					agent.SetToolDisplayOutput(ctx, fmt.Sprintf("[subagent %s done: %s]\n", ev.ToolName, ev.Status))
+				}
+			}
 
-	// Execution / side effects
-	"bash": acp.ToolKindExecute,
-
-	// Network fetch
-	"web_fetch": acp.ToolKindFetch,
-
-	// Task management — read vs execute
-	"task_list":    acp.ToolKindRead,
-	"task_logs":    acp.ToolKindRead,
-	"task_read":    acp.ToolKindRead,
-	"task_start":   acp.ToolKindExecute,
-	"task_stop":    acp.ToolKindExecute,
-	"task_release": acp.ToolKindExecute,
-	"task_input":   acp.ToolKindExecute,
-
-	// Plan tools — internal state, auto-allow
-	"plan":             acp.ToolKindRead,
-	"plan_update":      acp.ToolKindRead,
-	"plan_status":      acp.ToolKindRead,
-	"plan_insert_step": acp.ToolKindRead,
-	"plan_remove_step": acp.ToolKindRead,
-	"plan_move_step":   acp.ToolKindRead,
-
-	// Interactive — user always sees the dialog, so it's safe to auto-allow
-	"ask_user_question": acp.ToolKindRead,
-
-	// Kate editor MCP tools
-	"kate__katecode_read":      acp.ToolKindRead,
-	"kate__katecode_documents": acp.ToolKindRead,
-	"kate__kate_test":          acp.ToolKindRead,
-	"kate__katecode_write":     acp.ToolKindEdit,
-	"kate__katecode_edit":      acp.ToolKindEdit,
+			res, err := b.subagentRunner.Run(ctx, req)
+			if err != nil {
+				return "", fmt.Errorf("subagent: %w", err)
+			}
+			out, mErr := json.Marshal(res)
+			if mErr != nil {
+				return "", fmt.Errorf("subagent: marshal result: %w", mErr)
+			}
+			return string(out), nil
+		},
+	}
 }
 
-// GetToolKindFromName determines the tool kind based on the tool name.
-func GetToolKindFromName(name string) acp.ToolKind {
-	if kind, ok := toolKinds[name]; ok {
-		return kind
+// stringField returns the string value of args[key], or "" when absent/not a
+// string. A small local helper so createSubagentTool does not depend on the
+// mcpserver arg helpers.
+func stringField(args map[string]any, key string) string {
+	if v, ok := args[key].(string); ok {
+		return strings.TrimSpace(v)
 	}
-	// Default to "other" for unknown tools. This still requires permission
-	// (only read/search auto-allow), but — unlike execute — it is NOT covered
-	// by a blanket "Allow all bash" (execute) rule, so an unrecognised tool can
-	// never be silently approved by an unrelated blanket. It gets its own
-	// generic permission dialog instead.
-	return acp.ToolKindOther
+	return ""
+}
+
+// stringSliceField returns args[key] as a []string, trimming and dropping
+// empties. Returns nil when the key is absent or not a JSON array.
+func stringSliceField(args map[string]any, key string) []string {
+	v, ok := args[key]
+	if !ok || v == nil {
+		return nil
+	}
+	arr, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(arr))
+	for _, e := range arr {
+		if s, ok := e.(string); ok {
+			s = strings.TrimSpace(s)
+			if s != "" {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}
+
+// intField returns args[key] as an int, handling the JSON float64 shape. 0 when
+// absent.
+func intField(args map[string]any, key string) int {
+	switch v := args[key].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	}
+	return 0
+}
+
+// Close releases bridge-wide resources. It is a no-op for the fields the bridge
+// does not own (sessions live in session.Manager; the handler in transport). The
+// subagent runner, when it owns long-lived resources, is responsible for its own
+// teardown and is not closed here to avoid a bridge→mcpserver dependency.
+func (b *Bridge) Close() {}
+
+// GetToolKindFromName delegates to agent.GetToolKindFromName. The tool-kind
+// table now lives in the agent package so the mcpserver recorder (and the
+// subagent tool) can classify tools without importing the bridge — which would
+// create an import cycle now that the bridge imports mcpserver to build the
+// in-process subagent tool. This thin wrapper keeps the existing
+// bridge.GetToolKindFromName call sites (core/handlers.go, bridge tests) stable.
+func GetToolKindFromName(name string) acp.ToolKind {
+	return agent.GetToolKindFromName(name)
 }
 
 // effectiveProviderURL returns the provider base URL the bridge would use for

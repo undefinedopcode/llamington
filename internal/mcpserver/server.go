@@ -39,8 +39,9 @@ func NewServer(cfg *config.Config) *Server {
 	if active := cfg.ActiveModel(); active.Model != "" && active.Model != cfg.Model {
 		effective = cfg.ForModel(active)
 	}
+	registry := NewSessionRegistry(effective)
 	s := &Server{
-		registry: NewSessionRegistry(effective),
+		registry: registry,
 		mcp: server.NewMCPServer(
 			"llamington",
 			version.Version,
@@ -48,6 +49,16 @@ func NewServer(cfg *config.Config) *Server {
 		),
 	}
 	s.registerTools()
+
+	// Enable the built-in subagent tool inside MCP-host-driven sessions too,
+	// unless disabled by config. Self-injecting the adapter lets subagents nest
+	// up to MaxSubagentDepth. The runner wraps this server's own registry, so a
+	// subagent spawned from an MCP-managed session runs as another managed
+	// session on the same registry.
+	if effective.MaxSubagentDepth > 0 {
+		runner := NewSubagentRunner(registry)
+		registry.SetSubagentRunner(runner)
+	}
 	return s
 }
 

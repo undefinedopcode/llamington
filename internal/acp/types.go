@@ -199,6 +199,15 @@ type NewSessionRequest struct {
 	RAG                   *SessionRAGConfig      `json:"rag,omitempty"`
 	AllowedBashPrefixes   []string               `json:"allowedBashPrefixes,omitempty"`
 	AutoMode              *SessionAutoModeConfig `json:"autoMode,omitempty"`
+
+	// SubagentDepth is the nesting depth of this session as a subagent: 0 for a
+	// top-level session, 1 for a subagent spawned by the top level, 2 for a
+	// subagent spawned by that subagent, and so on. The bridge's subagent tool
+	// sets it so the child session's own subagent tool can enforce MaxSubagentDepth.
+	// It is carried here (rather than a Go context value) because the child session
+	// may live behind a JSON-RPC boundary (in-process pipe or external process)
+	// that does not propagate context values.
+	SubagentDepth int `json:"subagentDepth,omitempty"`
 }
 
 // NewSessionResponse returns the created session.

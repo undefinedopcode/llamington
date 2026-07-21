@@ -183,3 +183,33 @@ export function isRead(name: string): boolean {
 }
 export function isReplaceLines(name: string): boolean { return name.toLowerCase().includes('replace_lines'); }
 export function isInsert(name: string): boolean { return name.toLowerCase().includes('insert'); }
+
+// shortenToolName mirrors the TUI's shortenToolName so the web UI shows friendly
+// tool names ("Subagent", "Bash", ...) instead of the raw tool identifier.
+export function shortenToolName(title: string): string {
+  const name = title.toLowerCase();
+  switch (true) {
+    case name.includes('bash'): return 'Bash';
+    case name.includes('edit'): return 'Edit';
+    case name.includes('write') || name.includes('fs_write'): return 'Write';
+    case name.includes('read') || name.includes('fs_read'): return 'Read';
+    case name.includes('glob'): return 'Glob';
+    case name.includes('grep'): return 'Grep';
+    case name.includes('replace_lines'): return 'ReplaceLines';
+    case name.includes('insert'): return 'Insert';
+    case name.includes('symbols'): return 'Symbols';
+    case name.includes('recall'): return 'Recall';
+    case name.startsWith('plan'): return 'Plan';
+    case name.includes('web_fetch'): return 'WebFetch';
+    case name.includes('web_search'): return 'WebSearch';
+    case name.includes('ask_user_question'): return 'Question';
+    case name.includes('tree'): return 'Tree';
+    case name.includes('stat'): return 'Stat';
+    case name.includes('diff'): return 'Diff';
+    case name.includes('task_'): return 'Task';
+    case name.includes('subagent'): return 'Subagent';
+    default:
+      if (name.includes('__')) return title.slice(title.lastIndexOf('__') + 2);
+      return title;
+  }
+}

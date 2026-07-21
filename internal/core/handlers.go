@@ -472,7 +472,7 @@ func (s *server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 						s.bridge.SendToolCallUpdate(ctx, sess.ID, acp.ToolCallUpdate{
 							ToolCallID: id,
 							Title:      toolName,
-							Kind:       bridge.GetToolKindFromName(toolName),
+							Kind:       agent.GetToolKindFromName(toolName),
 							Status:     acp.ToolStatusFailed,
 							RawInput:   json.RawMessage(toolArgs),
 						})
@@ -490,7 +490,7 @@ func (s *server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 			s.bridge.SendToolCallUpdate(ctx, sess.ID, acp.ToolCallUpdate{
 				ToolCallID: id,
 				Title:      toolName,
-				Kind:       bridge.GetToolKindFromName(toolName),
+				Kind:       agent.GetToolKindFromName(toolName),
 				Status:     acp.ToolStatusPending,
 				RawInput:   json.RawMessage(toolArgs),
 			})
@@ -501,7 +501,7 @@ func (s *server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 			s.bridge.SendToolCallUpdate(ctx, sess.ID, acp.ToolCallUpdate{
 				ToolCallID: id,
 				Title:      name,
-				Kind:       bridge.GetToolKindFromName(name),
+				Kind:       agent.GetToolKindFromName(name),
 				Status:     acp.ToolStatusInProgress,
 				RawInput:   json.RawMessage(args),
 			})
@@ -597,7 +597,7 @@ func (s *server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 			s.bridge.SendToolCallUpdate(ctx, sess.ID, acp.ToolCallUpdate{
 				ToolCallID: id,
 				Title:      name,
-				Kind:       bridge.GetToolKindFromName(name),
+				Kind:       agent.GetToolKindFromName(name),
 				Status:     status,
 				RawInput:   json.RawMessage(args),
 				RawOutput:  rawOutput,

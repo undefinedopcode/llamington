@@ -21,11 +21,17 @@ func withDisplaySink(ctx context.Context) (context.Context, *displaySink) {
 	return context.WithValue(ctx, displaySinkKey{}, s), s
 }
 
-// setToolDisplayOutput records a display-only payload for the tool call whose
+// SetToolDisplayOutput records a display-only payload for the tool call whose
 // context this is. It is a no-op when no sink is installed, so handlers can call
-// it unconditionally.
-func setToolDisplayOutput(ctx context.Context, payload string) {
+// it unconditionally. It is exported so bridge-side built-in tools (e.g. the
+// subagent tool) can report display-only output from outside the agent package.
+func SetToolDisplayOutput(ctx context.Context, payload string) {
 	if s, ok := ctx.Value(displaySinkKey{}).(*displaySink); ok && s != nil {
 		s.payload = payload
 	}
+}
+
+// setToolDisplayOutput is the unexported alias used inside the agent package.
+func setToolDisplayOutput(ctx context.Context, payload string) {
+	SetToolDisplayOutput(ctx, payload)
 }

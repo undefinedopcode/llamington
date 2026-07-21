@@ -6,10 +6,22 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/undefinedopcode/ollama-acp/internal/bridge"
 	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/internal/core"
 	"github.com/undefinedopcode/ollama-acp/internal/transport"
 )
+
+// InProcessOption configures an in-process client built by NewInProcessClient.
+type InProcessOption func(*core.Engine)
+
+// WithSubagentRunner injects a subagent runner into the in-process engine so
+// the bridge's built-in `subagent` tool is enabled. Pass nil (or omit the
+// option) to leave the subagent tool disabled. The engine does not own the
+// runner; the caller is responsible for its lifecycle.
+func WithSubagentRunner(r bridge.SubagentRunner) InProcessOption {
+	return func(e *core.Engine) { e.SetSubagentRunner(r) }
+}
 
 // NewInProcessClient constructs a Client backed by an in-process core.Engine.
 // It follows the ARCH-1 in-process seam recipe: two io.Pipe pairs connect a
@@ -18,11 +30,15 @@ import (
 // binary is spawned and the API key never leaves this address space.
 //
 // The returned Client owns the engine; Close stops both dispatch loops and
-// releases the engine.
-func NewInProcessClient(cfg *config.Config, teaChan chan tea.Msg) (*Client, error) {
+// releases the engine. opts may inject a subagent runner (WithSubagentRunner)
+// to enable the built-in subagent tool.
+func NewInProcessClient(cfg *config.Config, teaChan chan tea.Msg, opts ...InProcessOption) (*Client, error) {
 	engine, err := core.New(cfg)
 	if err != nil {
 		return nil, err
+	}
+	for _, opt := range opts {
+		opt(engine)
 	}
 
 	// c2s: client -> server, s2c: server -> client.

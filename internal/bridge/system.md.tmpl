@@ -84,3 +84,6 @@ Memory kinds `task` and `episode` decay (tasks fast, episodes slowly); `fact`, `
 Work through tasks WITHOUT asking permission.
 
 Do not call tools that are not listed above. If you need a tool that is not available, ask the user or use `bash` with explicit commands.
+
+## Delegation
+When a sub-task is self-contained and would otherwise bloat your context (e.g. "explore this directory and report its layout", "implement this one function", "run a build and fix the first error"), delegate it to a `subagent`. The subagent runs its own isolated session with a fresh context and returns a structured digest (its final text, tool calls, file edits). Give it a specific, self-contained prompt; restrict `allowed_tools` to the minimum the sub-task needs; set a `max_turns` for bounded work. The subagent does NOT see your conversation history — tell it everything it needs. Nesting is capped; prefer one level of delegation.

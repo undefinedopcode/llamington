@@ -144,6 +144,8 @@ func shortenToolName(title string) string {
 		return "Stat"
 	case strings.Contains(name, "diff"):
 		return "Diff"
+	case strings.Contains(name, "subagent"):
+		return "Subagent"
 	case strings.Contains(name, "task_"):
 		return "Task"
 	default:
@@ -311,6 +313,15 @@ func getToolSummary(tc *ToolCallState) string {
 				}
 				return fmt.Sprintf("%d files", files)
 			}
+		}
+	case strings.Contains(name, "subagent"):
+		// Show the subagent's prompt as the summary (truncated), so the card
+		// tells the user what the child is working on.
+		if p := extractJSONField(input, "prompt"); p != "" {
+			if len(p) > 60 {
+				p = p[:57] + "..."
+			}
+			return p
 		}
 	}
 	return ""

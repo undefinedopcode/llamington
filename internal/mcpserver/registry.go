@@ -9,6 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/bridge"
 	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/internal/llamington"
 )
@@ -44,6 +45,7 @@ type CreateSessionRequest struct {
 	MCPServers          []acp.MCPServer
 	AllowedBashPrefixes []string
 	AutoMode            *acp.SessionAutoModeConfig
+	SubagentDepth       int // nesting depth of this session as a subagent (0 = top level)
 }
 
 // PromptResult is the structured outcome of a prompt turn.
@@ -64,6 +66,13 @@ type SessionRegistry struct {
 	sessions    map[string]*managedSession
 	defaultCfg  *config.Config
 	defaultClient *defaultClient
+
+	// subagentRunner, when set, is injected into every child in-process engine so
+	// the built-in subagent tool is available inside subagents (enabling real
+	// nesting up to MaxSubagentDepth). It is set via SetSubagentRunner after the
+	// registry and its adapter are constructed, breaking the construction-cycle
+	// that would arise if the registry built its own adapter eagerly.
+	subagentRunner bridge.SubagentRunner
 }
 
 type defaultClient struct {
@@ -87,6 +96,26 @@ func NewSessionRegistry(defaultCfg *config.Config) *SessionRegistry {
 	}
 }
 
+// SetSubagentRunner injects a subagent runner into the registry so child
+// in-process engines built for subagent sessions also advertise the subagent
+// tool, enabling real nesting up to the configured MaxSubagentDepth. It must be
+// called after NewSessionRegistry and before any subagent session is created.
+// The runner typically wraps this same registry (via NewSubagentRunner), which
+// is safe because the runner is only invoked at prompt time, not construction.
+func (r *SessionRegistry) SetSubagentRunner(runner bridge.SubagentRunner) {
+	r.subagentRunner = runner
+}
+
+// subagentOpts returns the InProcessOption slice to pass when building a child
+// in-process engine, injecting the subagent runner when one is configured. It
+// keeps the NewInProcessClient call sites free of nil checks.
+func (r *SessionRegistry) subagentOpts() []llamington.InProcessOption {
+	if r.subagentRunner == nil {
+		return nil
+	}
+	return []llamington.InProcessOption{llamington.WithSubagentRunner(r.subagentRunner)}
+}
+
 // DefaultTeaChan returns the tea channel for the shared default client, so a
 // pump can be started for it before any session exists. Notifications for
 // sessions using the default client are demuxed here.
@@ -99,7 +128,7 @@ func (r *SessionRegistry) DefaultTeaChan() chan tea.Msg {
 func (r *SessionRegistry) ensureDefaultClient() (*llamington.Client, *llamington.Handlers, error) {
 	dc := r.defaultClient
 	dc.once.Do(func() {
-		client, err := llamington.NewInProcessClient(r.defaultCfg, dc.teaChan)
+		client, err := llamington.NewInProcessClient(r.defaultCfg, dc.teaChan, r.subagentOpts()...)
 		if err != nil {
 			dc.err = fmt.Errorf("failed to start in-process engine: %w", err)
 			return
@@ -154,7 +183,7 @@ func (r *SessionRegistry) Create(ctx context.Context, id string, req CreateSessi
 		// Per-session model: build a dedicated in-process client.
 		serverCfg := r.defaultCfg.ForModel(m)
 		ch := make(chan tea.Msg, 256)
-		c, err := llamington.NewInProcessClient(serverCfg, ch)
+		c, err := llamington.NewInProcessClient(serverCfg, ch, r.subagentOpts()...)
 		if err != nil {
 			return nil, fmt.Errorf("failed to start in-process engine for model %q: %w", req.Model, err)
 		}
@@ -216,7 +245,7 @@ func (r *SessionRegistry) Create(ctx context.Context, id string, req CreateSessi
 		mcpServers = r.defaultCfg.MCPServers
 	}
 
-	acpID, err := client.NewSession(ctx, cwd, mcpServers, r.defaultCfg.HiddenTools, req.AllowedTools, maxTurns, ragCfg, bashPrefixes, autoMode)
+	acpID, err := client.NewSession(ctx, cwd, mcpServers, r.defaultCfg.HiddenTools, req.AllowedTools, maxTurns, ragCfg, bashPrefixes, autoMode, req.SubagentDepth)
 	if err != nil {
 		if ownsClient {
 			client.Close()

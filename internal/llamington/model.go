@@ -282,7 +282,7 @@ func (m Model) initializeConnection() tea.Cmd {
 
 		// Forward RAG config from llamington settings to the server
 		ragCfg := m.config.RAG.ToSession()
-		sessionID, err := m.client.NewSession(ctx, m.cwd, m.config.MCPServers, m.config.HiddenTools, nil, m.config.MaxTurns, ragCfg, m.config.AllowedBashPrefixes, m.config.AutoMode.ToSessionConfig())
+		sessionID, err := m.client.NewSession(ctx, m.cwd, m.config.MCPServers, m.config.HiddenTools, nil, m.config.MaxTurns, ragCfg, m.config.AllowedBashPrefixes, m.config.AutoMode.ToSessionConfig(), 0)
 		if err != nil {
 			return ErrorMsg{Err: err}
 		}
@@ -1101,7 +1101,7 @@ func (m *Model) switchModel(modelIndex int) tea.Cmd {
 			return ModelSwitchErrorMsg{Err: fmt.Errorf("failed to initialize: %w", err)}
 		}
 
-		sessionID, err := newClient.NewSession(ctx, cwd, mcpServers, hiddenTools, nil, maxTurns, switchRagCfg, allowedPrefixes, autoMode)
+		sessionID, err := newClient.NewSession(ctx, cwd, mcpServers, hiddenTools, nil, maxTurns, switchRagCfg, allowedPrefixes, autoMode, 0)
 		if err != nil {
 			newClient.Close()
 			return ModelSwitchErrorMsg{Err: fmt.Errorf("failed to create session: %w", err)}
@@ -1181,6 +1181,11 @@ func (m *Model) handleSessionUpdate(update acp.SessionUpdate) bool {
 			tc.Expanded = true
 		}
 		if strings.HasPrefix(strings.ToLower(update.Title), "plan") {
+			tc.Expanded = true
+		}
+		// Auto-expand the subagent tool call so the user can see the child's
+		// progress/output inline under the parent's tool card.
+		if strings.Contains(strings.ToLower(update.Title), "subagent") {
 			tc.Expanded = true
 		}
 

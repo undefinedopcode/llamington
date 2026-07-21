@@ -41,6 +41,14 @@ type Engine struct {
 	sessionMgr *session.Manager
 	notifier   *notify.Notifier
 
+	// subagentRunner, when set before Bind, is injected into the bridge so the
+	// built-in `subagent` tool can spawn in-process child sessions. It is a
+	// bridge.SubagentRunner (interface) so core never imports the concrete
+	// mcpserver adapter — which would form a cycle (mcpserver → llamington →
+	// core). The composition root (cmd/llamington, cmd/ollama-acp) constructs
+	// the adapter and calls SetSubagentRunner before Bind/Serve.
+	subagentRunner bridge.SubagentRunner
+
 	// bridge is created lazily in Bind because it needs the transport.Handler
 	// for the client-callback direction. Only one Bind per Engine is expected.
 	bridge *bridge.Bridge
@@ -81,6 +89,12 @@ func (e *Engine) SessionManager() *session.Manager { return e.sessionMgr }
 // disabled; the bridge treats a nil notifier as a no-op.
 func (e *Engine) Notifier() *notify.Notifier { return e.notifier }
 
+// SetSubagentRunner injects the in-process subagent runner into the engine so
+// the bridge's built-in subagent tool can spawn child sessions. It must be
+// called before Bind/Serve. Pass nil to disable the subagent tool. The engine
+// does not own the runner; the caller is responsible for its lifecycle.
+func (e *Engine) SetSubagentRunner(r bridge.SubagentRunner) { e.subagentRunner = r }
+
 // Bind constructs the bridge over the given handler and registers all ACP
 // method handlers onto it. The handler may be backed by ANY transport — the
 // process stdio or an in-memory io.Pipe pair — which is the seam ARCH-2 uses
@@ -95,6 +109,8 @@ func (e *Engine) Bind(handler *transport.Handler) {
 		ModelContextSizes: e.cfg.ModelContextSizes,
 		ShowAllTools:      e.cfg.ShowAllTools,
 		Notifier:          e.notifier,
+		MaxSubagentDepth:  e.cfg.MaxSubagentDepth,
+		SubagentRunner:    e.subagentRunner,
 	})
 
 	// Configure RAG if enabled.

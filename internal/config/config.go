@@ -225,6 +225,13 @@ type Config struct {
 	// MaxTurns is the maximum number of agent turns per prompt (default: 300).
 	MaxTurns int `json:"maxTurns,omitempty" yaml:"maxTurns"`
 
+	// MaxSubagentDepth caps how deeply the built-in `subagent` tool may nest
+	// (a subagent spawning a subagent). 0 disables the subagent tool entirely;
+	// a positive value allows that many levels of nesting below the top-level
+	// session (1 = the agent may spawn one subagent, but that subagent may not
+	// spawn its own). The default is 3. See internal/bridge createSubagentTool.
+	MaxSubagentDepth int `json:"maxSubagentDepth,omitempty" yaml:"maxSubagentDepth"`
+
 	// RAG holds retrieval-augmented generation settings.
 	RAG *RAGConfig `json:"rag,omitempty" yaml:"rag"`
 
@@ -291,6 +298,7 @@ func DefaultConfig() *Config {
 			AskQuestion:       true,
 			PermissionRequest: true,
 		},
+		MaxSubagentDepth: 3,
 	}
 }
 

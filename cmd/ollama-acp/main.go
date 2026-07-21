@@ -11,6 +11,7 @@ import (
 
 	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/internal/core"
+	"github.com/undefinedopcode/ollama-acp/internal/mcpserver"
 	"github.com/undefinedopcode/ollama-acp/internal/transport"
 )
 
@@ -70,6 +71,17 @@ func main() {
 		os.Exit(1)
 	}
 	defer engine.Close()
+
+	// Enable the built-in subagent tool by injecting an in-process runner,
+	// unless the config disables it (MaxSubagentDepth == 0). The runner wraps a
+	// SessionRegistry over the same config; self-injection lets subagents nest
+	// up to the configured depth.
+	if cfg.MaxSubagentDepth > 0 {
+		registry := mcpserver.NewSessionRegistry(cfg)
+		runner := mcpserver.NewSubagentRunner(registry)
+		registry.SetSubagentRunner(runner)
+		engine.SetSubagentRunner(runner)
+	}
 
 	// Setup context with cancellation
 	ctx, cancel := context.WithCancel(context.Background())

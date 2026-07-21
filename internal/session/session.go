@@ -27,6 +27,11 @@ type Session struct {
 	AutoMode            *acp.SessionAutoModeConfig // LLM risk-assessment config for bash
 	CreatedAt           time.Time
 
+	// SubagentDepth is the nesting depth of this session as a subagent (0 for a
+	// top-level session). It is injected into the prompt context so the session's
+	// subagent tool can read and enforce MaxSubagentDepth.
+	SubagentDepth int
+
 	// Agent instance for this session
 	agent      *agent.Agent
 	mcpManager *agent.MCPManager
@@ -48,7 +53,7 @@ type Session struct {
 }
 
 // NewSession creates a new session.
-func NewSession(id string, cwd string, mcpServers []acp.MCPServer, clientCaps *acp.ClientCapabilities, hiddenTools []string, maxTurns int, allowedBashPrefixes []string, autoMode *acp.SessionAutoModeConfig) *Session {
+func NewSession(id string, cwd string, mcpServers []acp.MCPServer, clientCaps *acp.ClientCapabilities, hiddenTools []string, maxTurns int, allowedBashPrefixes []string, autoMode *acp.SessionAutoModeConfig, subagentDepth int) *Session {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Session{
 		ID:                  id,
@@ -59,6 +64,7 @@ func NewSession(id string, cwd string, mcpServers []acp.MCPServer, clientCaps *a
 		MaxTurns:            maxTurns,
 		AllowedBashPrefixes: allowedBashPrefixes,
 		AutoMode:            autoMode,
+		SubagentDepth:       subagentDepth,
 		CreatedAt:           time.Now(),
 		ctx:                 ctx,
 		cancel:              cancel,
@@ -176,6 +182,11 @@ func (s *Session) Prompt(ctx context.Context, text string, images []agent.ImageC
 	// Create cancellable context for this prompt
 	promptCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	// Stamp the session's subagent nesting depth onto the prompt context so
+	// the subagent tool (which runs under this ctx) can read and enforce
+	// MaxSubagentDepth. Top-level sessions have depth 0 (no value set), which
+	// agent.SubagentDepth treats as 0.
+	promptCtx = agent.WithSubagentDepth(promptCtx, s.SubagentDepth)
 
 	// Store cancel function so Cancel() can abort this prompt
 	s.mu.Lock()

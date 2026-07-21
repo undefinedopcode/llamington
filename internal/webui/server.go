@@ -22,6 +22,7 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/clientops"
 	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/internal/core"
+	"github.com/undefinedopcode/ollama-acp/internal/mcpserver"
 	"github.com/undefinedopcode/ollama-acp/internal/transport"
 	"github.com/undefinedopcode/ollama-acp/pkg/jsonrpc"
 )
@@ -209,6 +210,17 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer engine.Close()
+
+	// Enable the built-in subagent tool for this connection's engine, unless
+	// disabled by config. Each connection gets its own registry so subagent
+	// sessions are scoped to the tab; self-injection lets them nest up to the
+	// configured depth.
+	if s.cfg.MaxSubagentDepth > 0 {
+		registry := mcpserver.NewSessionRegistry(s.cfg)
+		runner := mcpserver.NewSubagentRunner(registry)
+		registry.SetSubagentRunner(runner)
+		engine.SetSubagentRunner(runner)
+	}
 
 	// Set up the transport: two io.Pipe pairs connecting the engine to our
 	// WebSocket bridge. The engine writes to s2cWriter (which we read and

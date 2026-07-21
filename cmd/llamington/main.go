@@ -154,7 +154,20 @@ func buildClient(cfg *llamington.Config, activeModel llamington.ModelConfig, ext
 	// environment) and link the engine directly. All other sections (RAG,
 	// memory, transcripts, bash prefixes, auto-mode) come from the same file.
 	serverCfg := cfg.ForModel(activeModel)
-	client, err := llamington.NewInProcessClient(serverCfg, teaChan)
+
+	// Build the subagent runner: a SessionRegistry over the server config,
+	// wrapped in the mcpserver adapter. Self-injecting the adapter lets child
+	// sessions nest (capped by config.MaxSubagentDepth). Disabled entirely when
+	// MaxSubagentDepth is 0.
+	var subagentOpts []llamington.InProcessOption
+	if serverCfg.MaxSubagentDepth > 0 {
+		registry := mcpserver.NewSessionRegistry(serverCfg)
+		runner := mcpserver.NewSubagentRunner(registry)
+		registry.SetSubagentRunner(runner)
+		subagentOpts = append(subagentOpts, llamington.WithSubagentRunner(runner))
+	}
+
+	client, err := llamington.NewInProcessClient(serverCfg, teaChan, subagentOpts...)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to start in-process engine: %w", err)
 	}
@@ -212,6 +225,7 @@ func runOneShot(prompt, allowedToolsRaw string, maxTurns int, cfg *llamington.Co
 		ragCfg,
 		cfg.AllowedBashPrefixes,
 		cfg.AutoMode.ToSessionConfig(),
+		0,
 	)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to create session: %v\n", err)

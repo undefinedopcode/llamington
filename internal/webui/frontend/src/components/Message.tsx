@@ -5,6 +5,7 @@ import { memo } from 'react';
 import type { ChatMessage } from '../types';
 import { Markdown } from './Markdown';
 import { ToolDetails } from './ToolDetails';
+import { shortenToolName } from '../toolRender';
 
 const ROLE_LABEL: Record<string, string> = {
   user: 'You',
@@ -30,7 +31,7 @@ const ToolMessage = memo(function ToolMessage({
     <div className="tool-card">
       <div className="tool-header" onClick={() => onToggle(msg.id)}>
         <span className="tool-icon">{icon}</span>
-        <span className="tool-name">{tc.title || tc.kind}</span>
+        <span className="tool-name">{shortenToolName(tc.title || tc.kind)}</span>
         <StatusBadge status={tc.status} />
         <span className="tool-chevron">{tc.expanded ? '▾' : '▸'}</span>
       </div>

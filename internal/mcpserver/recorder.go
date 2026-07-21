@@ -16,7 +16,6 @@ import (
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
 	"github.com/undefinedopcode/ollama-acp/internal/agent"
-	"github.com/undefinedopcode/ollama-acp/internal/bridge"
 )
 
 // maxRawResultLen caps the raw tool output stored on a ToolCallRecord so a
@@ -160,9 +159,9 @@ func (r *SessionRecorder) upsertToolCall(u acp.SessionUpdate) {
 			Kind:  string(u.Kind),
 		}
 		// Title often encodes the tool name ("Edit file_path"), so prefer the
-		// kind classification from the bridge when the update lacks Kind.
+		// kind classification from the agent table when the update lacks Kind.
 		if rec.Kind == "" {
-			rec.Kind = string(bridge.GetToolKindFromName(rec.Name))
+			rec.Kind = string(agent.GetToolKindFromName(rec.Name))
 		}
 		r.toolCalls = append(r.toolCalls, rec)
 		idx = len(r.toolCalls) - 1

@@ -9,7 +9,7 @@ import type { ToolCallState } from '../types';
 import {
   extractJSONField, extractJSONNumber, extractMCPText, tryParseObject,
   shortPath, diffLines, langFromPath, langFromShebang,
-  isBash, isEdit, isWrite, isRead, isReplaceLines, isInsert,
+  isBash, isEdit, isWrite, isRead, isReplaceLines, isInsert, isSubagent,
 } from '../toolRender';
 
 // Highlight a single line of code in a language. Returns HTML string.
@@ -180,6 +180,112 @@ const PlainView = memo(function PlainView({ tc }: { tc: ToolCallState }) {
   return <pre className="tool-pre">{text}</pre>;
 });
 
+// ---- Subagent view ----
+
+// Shape of the SubagentResult JSON the bridge returns (see bridge.go
+// SubagentResult). Only the fields we render.
+interface ChildToolCall {
+  name?: string;
+  title?: string;
+  status?: string;
+  isError?: boolean;
+  summary?: string;
+}
+interface ChildFileEdit {
+  tool?: string;
+  path?: string;
+  op?: string;
+}
+interface SubagentResult {
+  stopReason?: string;
+  assistant_text?: string;
+  tool_calls?: ChildToolCall[];
+  file_edits?: ChildFileEdit[];
+  summary?: string;
+  error?: string;
+}
+
+const SubagentView = memo(function SubagentView({ tc }: { tc: ToolCallState }) {
+  const req = useMemo(() => {
+    if (!tc.rawInput) return null;
+    try { return JSON.parse(tc.rawInput) as { prompt?: string; model?: string; cwd?: string; allowed_tools?: string[]; max_turns?: number }; }
+    catch { return null; }
+  }, [tc.rawInput]);
+  const res = useMemo<SubagentResult | null>(() => {
+    if (!tc.rawOutput) return null;
+    try { return JSON.parse(tc.rawOutput) as SubagentResult; }
+    catch { return null; }
+  }, [tc.rawOutput]);
+
+  const prompt = req?.prompt ?? '';
+  const model = req?.model ?? '';
+  const allowedTools = req?.allowed_tools ?? [];
+  const maxTurns = req?.max_turns ?? 0;
+
+  return (
+    <div className="subagent-view">
+      {prompt && <div className="subagent-prompt">▸ {prompt}</div>}
+
+      {(model || allowedTools.length || maxTurns) && (
+        <div className="subagent-meta">
+          {model && <span>model: {model}</span>}
+          <span>tools: {allowedTools.length ? allowedTools.join(', ') : 'all'}</span>
+          {maxTurns > 0 && <span>max turns: {maxTurns}</span>}
+        </div>
+      )}
+
+      {res?.error && <div className="subagent-error">error: {res.error}</div>}
+
+      {res && res.tool_calls && res.tool_calls.length > 0 && (
+        <div className="subagent-section">
+          <div className="tool-section-label">child ran {res.tool_calls.length} tool call(s)</div>
+          <div className="subagent-calls">
+            {res.tool_calls.map((c, i) => {
+              const glyph = c.isError ? '✕' : (c.status && c.status !== 'completed') ? '·' : '✓';
+              const cls = c.isError ? 'subagent-call-fail' : (c.status && c.status !== 'completed') ? 'subagent-call-pending' : 'subagent-call-ok';
+              const label = c.name || (c.title ? c.title.toLowerCase() : 'tool');
+              return (
+                <div key={i} className={`subagent-call ${cls}`}>
+                  <span className="subagent-glyph">{glyph}</span>
+                  <span className="subagent-call-name">{label}</span>
+                  {c.summary && <span className="subagent-call-summary"> — {c.summary}</span>}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {res && res.file_edits && res.file_edits.length > 0 && (
+        <div className="subagent-section">
+          <div className="tool-section-label">file edits ({res.file_edits.length})</div>
+          <div className="subagent-edits">
+            {res.file_edits.map((fe, i) => {
+              const op = fe.op || fe.tool || 'edit';
+              return (
+                <div key={i} className="subagent-edit">
+                  <span className="subagent-edit-op">{op}</span>{' '}
+                  <span className="subagent-edit-path">{shortPath(fe.path || '')}</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {res && res.assistant_text && (
+        <div className="subagent-section">
+          <div className="tool-section-label">reply</div>
+          <pre className="subagent-reply">{res.assistant_text}</pre>
+        </div>
+      )}
+
+      {/* Fallback when nothing parsed: show raw output trimmed. */}
+      {!res && tc.rawOutput && <pre className="tool-pre">{tc.rawOutput}</pre>}
+    </div>
+  );
+});
+
 // ---- Dispatch ----
 
 export const ToolDetails = memo(function ToolDetails({ tc }: { tc: ToolCallState }) {
@@ -247,6 +353,11 @@ export const ToolDetails = memo(function ToolDetails({ tc }: { tc: ToolCallState
   const lower = name.toLowerCase();
   if (lower.includes('grep') || lower.includes('glob') || lower.includes('tree')) {
     return <FileListView tc={tc} />;
+  }
+
+  // subagent → structured card (prompt, child tool calls, file edits, reply).
+  if (isSubagent(name)) {
+    return <SubagentView tc={tc} />;
   }
 
   return <PlainView tc={tc} />;

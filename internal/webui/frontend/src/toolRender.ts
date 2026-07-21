@@ -183,6 +183,7 @@ export function isRead(name: string): boolean {
 }
 export function isReplaceLines(name: string): boolean { return name.toLowerCase().includes('replace_lines'); }
 export function isInsert(name: string): boolean { return name.toLowerCase().includes('insert'); }
+export function isSubagent(name: string): boolean { return name.toLowerCase().includes('subagent'); }
 
 // shortenToolName mirrors the TUI's shortenToolName so the web UI shows friendly
 // tool names ("Subagent", "Bash", ...) instead of the raw tool identifier.

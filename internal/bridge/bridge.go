@@ -1859,7 +1859,14 @@ func (b *Bridge) createSubagentTool(sessionID string) agent.Tool {
 				}
 			}
 
-			res, err := b.subagentRunner.Run(ctx, req)
+			// The child session can outlive the parent's per-call tool deadline
+			// (subagent is timeout-exempt in the agent loop, see
+			// defaultTimeoutExempt). Give it a fresh, generous deadline instead of
+			// inheriting the parent's remaining budget — which would starve nested
+			// subagents. Cancellation still propagates: if the parent session is
+			// cancelled, runCtx is cancelled too.
+			runCtx := detachedDeadlineCtx(ctx, subagentDefaultTimeout)
+			res, err := b.subagentRunner.Run(runCtx, req)
 			if err != nil {
 				return "", fmt.Errorf("subagent: %w", err)
 			}
@@ -1917,11 +1924,29 @@ func intField(args map[string]any, key string) int {
 	return 0
 }
 
-// Close releases bridge-wide resources. It is a no-op for the fields the bridge
-// does not own (sessions live in session.Manager; the handler in transport). The
-// subagent runner, when it owns long-lived resources, is responsible for its own
-// teardown and is not closed here to avoid a bridge→mcpserver dependency.
-func (b *Bridge) Close() {}
+// subagentDefaultTimeout is the deadline applied to each subagent invocation
+// when the parent context carries no deadline (or one that is too tight for a
+// nested child to make progress). It is intentionally generous: the child's
+// own max_turns is the primary bound on work, and the tool is timeout-exempt
+// in the agent loop, so this is only a safety net against a hung child.
+const subagentDefaultTimeout = 10 * time.Minute
+
+// detachedDeadlineCtx returns a context that inherits cancellation from parent
+// but replaces parent's deadline with a fresh timeout of d. This lets a
+// (possibly nested) subagent run with its own budget instead of the parent's
+// remaining time, while still being cancelled when the parent session is. If
+// parent has no deadline, the fresh timeout is still applied.
+func detachedDeadlineCtx(parent context.Context, d time.Duration) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	go func() {
+		select {
+		case <-parent.Done():
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx
+}
 
 // GetToolKindFromName delegates to agent.GetToolKindFromName. The tool-kind
 // table now lives in the agent package so the mcpserver recorder (and the

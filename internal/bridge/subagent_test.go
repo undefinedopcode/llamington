@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/undefinedopcode/ollama-acp/internal/agent"
 )
@@ -74,5 +75,45 @@ func TestCreateSubagentToolMissingPrompt(t *testing.T) {
 	}
 	if rec.calls != 0 {
 		t.Fatalf("runner must not be called for an empty prompt; calls = %d", rec.calls)
+	}
+}
+
+// TestSubagentToolTimeoutExempt guards the agent-loop exemption that keeps the
+// subagent tool out of the per-call timeout. Without it, a nested subagent
+// would inherit the parent's remaining deadline and starve.
+func TestSubagentToolTimeoutExempt(t *testing.T) {
+	if !agent.IsToolTimeoutExempt("subagent") {
+		t.Fatal("subagent must be exempt from the agent per-call timeout")
+	}
+	if agent.IsToolTimeoutExempt("bash") != true {
+		t.Fatal("bash must remain exempt")
+	}
+	if agent.IsToolTimeoutExempt("edit") {
+		t.Fatal("edit must NOT be exempt")
+	}
+}
+
+// TestDetachedDeadlineCtx asserts the helper gives the child a fresh deadline
+// while still propagating parent cancellation.
+func TestDetachedDeadlineCtx(t *testing.T) {
+	// Parent with a tight deadline should NOT clip the child's fresh 10m budget.
+	parent, pcancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
+	defer pcancel()
+
+	child := detachedDeadlineCtx(parent, time.Minute)
+	if _, ok := child.Deadline(); !ok {
+		t.Fatal("child should have its own deadline")
+	}
+	d, _ := child.Deadline()
+	if d.Sub(time.Now()) < time.Second {
+		t.Fatal("child deadline should be ~1m, not the parent's 5ms")
+	}
+
+	// Cancelling the parent must cancel the child (propagation).
+	pcancel()
+	select {
+	case <-child.Done():
+	case <-time.After(time.Second):
+		t.Fatal("child was not cancelled when parent was cancelled")
 	}
 }

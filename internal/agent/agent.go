@@ -35,8 +35,18 @@ func (e *ToolResultError) Error() string { return e.Text }
 // may legitimately run for many minutes, so a fixed agent-side cap would kill
 // legitimate long-running work.
 func defaultTimeoutExempt(name string) bool {
-	return name == "bash" || strings.Contains(name, "terminal")
+	// bash/terminal manage their own timeout via a timeout_ms argument. The
+	// subagent tool runs a full child agent session whose duration is governed by
+	// the child's max_turns and prompt; subjecting it to the parent's per-call
+	// deadline would starve nested subagents, whose budget is the parent's
+	// remaining time. It manages its own execution time.
+	return name == "bash" || strings.Contains(name, "terminal") || name == "subagent"
 }
+
+// IsToolTimeoutExempt reports whether name is exempt from the agent's per-call
+// tool timeout by the default predicate. It is exported for tests asserting the
+// subagent tool's exemption.
+func IsToolTimeoutExempt(name string) bool { return defaultTimeoutExempt(name) }
 
 // ErrMaxTurnsExceeded is returned (wrapped) by Run/RunStreaming when the agent
 // loop hits the configured turn limit before the model finished. Callers can

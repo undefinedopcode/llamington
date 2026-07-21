@@ -21,6 +21,7 @@ import (
 
 	"github.com/undefinedopcode/ollama-acp/internal/bridge"
 	"github.com/undefinedopcode/ollama-acp/internal/config"
+	"github.com/undefinedopcode/ollama-acp/internal/notify"
 	"github.com/undefinedopcode/ollama-acp/internal/session"
 	"github.com/undefinedopcode/ollama-acp/internal/transcript"
 	"github.com/undefinedopcode/ollama-acp/internal/transport"
@@ -38,6 +39,7 @@ type Engine struct {
 	cfg        *config.Config
 	logger     *transcript.Logger
 	sessionMgr *session.Manager
+	notifier   *notify.Notifier
 
 	// bridge is created lazily in Bind because it needs the transport.Handler
 	// for the client-callback direction. Only one Bind per Engine is expected.
@@ -52,10 +54,15 @@ func New(cfg *config.Config) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
+	var n *notify.Notifier
+	if cfg.Notifications != nil {
+		n = notify.New(cfg.Notifications.ToNotify())
+	}
 	return &Engine{
 		cfg:        cfg,
 		logger:     logger,
 		sessionMgr: session.NewManager(),
+		notifier:   n,
 	}, nil
 }
 
@@ -70,6 +77,10 @@ func (e *Engine) Bridge() *bridge.Bridge { return e.bridge }
 // SessionManager returns the session manager.
 func (e *Engine) SessionManager() *session.Manager { return e.sessionMgr }
 
+// Notifier returns the desktop notifier. May be nil when notifications are
+// disabled; the bridge treats a nil notifier as a no-op.
+func (e *Engine) Notifier() *notify.Notifier { return e.notifier }
+
 // Bind constructs the bridge over the given handler and registers all ACP
 // method handlers onto it. The handler may be backed by ANY transport — the
 // process stdio or an in-memory io.Pipe pair — which is the seam ARCH-2 uses
@@ -83,6 +94,7 @@ func (e *Engine) Bind(handler *transport.Handler) {
 		ContextSize:       e.cfg.ContextSize,
 		ModelContextSizes: e.cfg.ModelContextSizes,
 		ShowAllTools:      e.cfg.ShowAllTools,
+		Notifier:          e.notifier,
 	})
 
 	// Configure RAG if enabled.

@@ -631,8 +631,10 @@ func (s *server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 		// decode failure) must reach the caller so a headless client can tell a
 		// broken backend apart from a genuine model refusal.
 		if stopReason == acp.StopReasonCancelled {
+			// Cancellation is user-initiated and expected — no notification.
 			return &acp.PromptResponse{StopReason: stopReason}, nil
 		}
+		s.bridge.NotifyTurnEnd(stopReason, err)
 		return nil, fmt.Errorf("prompt failed: %w", err)
 	}
 
@@ -644,6 +646,8 @@ func (s *server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 		info := a.ContextInfo()
 		s.bridge.SendContextInfo(ctx, sess.ID, info.EstimatedTokens, info.MaxTokens)
 	}
+
+	s.bridge.NotifyTurnEnd(stopReason, nil)
 
 	resp := &acp.PromptResponse{
 		StopReason: stopReason,

@@ -21,6 +21,7 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/authz"
 	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/internal/memory"
+	"github.com/undefinedopcode/ollama-acp/internal/notify"
 	"github.com/undefinedopcode/ollama-acp/internal/planner"
 	"github.com/undefinedopcode/ollama-acp/internal/rag"
 	"github.com/undefinedopcode/ollama-acp/internal/session"
@@ -35,6 +36,7 @@ type BridgeConfig struct {
 	ContextSize       int            // 0 = auto-detect
 	ModelContextSizes map[string]int // per-model overrides
 	ShowAllTools      bool           // disable default demotion of rarely-needed tools
+	Notifier          *notify.Notifier
 }
 
 // Bridge connects ACP client capabilities to the Agent.
@@ -50,6 +52,7 @@ type Bridge struct {
 	ragConfig         *rag.Config
 	memoryConfig      *memory.Config
 	planner           *planner.Planner
+	notifier          *notify.Notifier
 
 	// riskAssessors holds per-session LLM risk assessors for auto mode.
 	// A nil entry (or absent key) means auto mode is off for that session;
@@ -78,9 +81,16 @@ type planReminderState struct {
 	lastBrief string // plan brief text at the last appended reminder
 }
 
+// init wires per-manager callbacks that need bridge state. It is split out of
+// NewBridge so the callback closures can reference the fully-constructed
+// Bridge (and its notifier) rather than a half-built one.
+func (b *Bridge) init() {
+	b.permManager.onRequestPermission = b.NotifyPermissionRequest
+}
+
 // NewBridge creates a new bridge.
 func NewBridge(handler *transport.Handler, cfg BridgeConfig) *Bridge {
-	return &Bridge{
+	b := &Bridge{
 		handler:           handler,
 		permManager:       NewPermissionManager(handler),
 		model:             cfg.Model,
@@ -89,10 +99,13 @@ func NewBridge(handler *transport.Handler, cfg BridgeConfig) *Bridge {
 		contextSize:       cfg.ContextSize,
 		modelContextSizes: cfg.ModelContextSizes,
 		showAllTools:      cfg.ShowAllTools,
+		notifier:          cfg.Notifier,
 		riskAssessors:     make(map[string]authz.Assessor),
 		reminderState:     make(map[string]*planReminderState),
 		planner:           planner.NewPlanner(),
 	}
+	b.init()
+	return b
 }
 
 // SetRAGConfig sets the RAG configuration for new sessions.
@@ -103,6 +116,54 @@ func (b *Bridge) SetRAGConfig(cfg *rag.Config) {
 // SetMemoryConfig sets the memory configuration for new sessions.
 func (b *Bridge) SetMemoryConfig(cfg *memory.Config) {
 	b.memoryConfig = cfg
+}
+
+// Notifier returns the desktop notifier wired into the bridge. May be nil when
+// notifications are disabled; callers should treat a nil Notifier as a no-op
+// (its methods are nil-safe).
+func (b *Bridge) Notifier() *notify.Notifier { return b.notifier }
+
+// NotifyTurnEnd fires a desktop notification for the end of an agent turn.
+// err is non-nil only on the error path; a nil err with a refusal stop reason
+// still notifies (a refusal is a "the agent stopped, come back" signal). The
+// caller must NOT invoke this for a user-cancelled turn.
+func (b *Bridge) NotifyTurnEnd(stopReason acp.StopReason, err error) {
+	if b.notifier == nil {
+		return
+	}
+	var detail string
+	switch {
+	case err != nil:
+		detail = "Turn ended with an error: " + err.Error()
+	case stopReason == acp.StopReasonRefusal:
+		detail = "The agent refused the request."
+	case stopReason == acp.StopReasonMaxTurnRequests:
+		detail = "The agent hit its turn limit."
+	case stopReason == acp.StopReasonMaxTokens:
+		detail = "The agent hit the token limit."
+	default:
+		detail = "The agent finished its response."
+	}
+	b.notifier.Notify(notify.EventTurnEnd, detail)
+}
+
+// NotifyAskQuestion fires a desktop notification when the agent asks the user
+// a structured question via the ask_user_question tool.
+func (b *Bridge) NotifyAskQuestion() {
+	if b.notifier == nil {
+		return
+	}
+	b.notifier.Notify(notify.EventAskQuestion, "")
+}
+
+// NotifyPermissionRequest fires a desktop notification when the agent needs an
+// interactive permission decision. title identifies the pending call (e.g.
+// the tool name) so the user knows what to act on.
+func (b *Bridge) NotifyPermissionRequest(title string) {
+	if b.notifier == nil {
+		return
+	}
+	b.notifier.Notify(notify.EventPermissionRequest, title)
 }
 
 // defaultSystemPromptTemplate is the embedded fallback system prompt.
@@ -1560,6 +1621,12 @@ func (b *Bridge) createAskUserQuestionTool(sessionID string) agent.Tool {
 				SessionID: sessionID,
 				Questions: questions,
 			}
+
+			// The agent is about to block waiting for the user's answer —
+			// this is exactly when a desktop notification is most useful, so
+			// the user is pulled back to the window even if they've switched
+			// away. Fire before the blocking Call.
+			b.NotifyAskQuestion()
 
 			resp, err := b.handler.Call(ctx, acp.MethodSessionAskUserQuestion, req)
 			if err != nil {

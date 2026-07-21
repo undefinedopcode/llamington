@@ -22,6 +22,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/notify"
 )
 
 // RAGConfig holds retrieval-augmented generation settings. It is shared by the
@@ -116,6 +117,37 @@ type AutoModeConfig struct {
 	DenyPatterns             []string `json:"denyPatterns,omitempty" yaml:"denyPatterns"`
 }
 
+// NotificationsConfig controls OS-level desktop notifications. Each toggle
+// gates one event; Enabled is the master switch (false disables all). A nil
+// config falls back to the defaults via finalizeDefaults.
+type NotificationsConfig struct {
+	// Enabled is the master switch. When false no notifications fire at all.
+	Enabled bool `json:"enabled" yaml:"enabled"`
+
+	// TurnEnd fires when an agent turn finishes — success, refusal, or error.
+	// User cancellation is treated as an expected outcome and is skipped.
+	TurnEnd bool `json:"turnEnd,omitempty" yaml:"turnEnd"`
+
+	// AskQuestion fires when the ask_user_question tool is invoked.
+	AskQuestion bool `json:"askQuestion,omitempty" yaml:"askQuestion"`
+
+	// PermissionRequest fires when the agent needs an interactive permission
+	// decision it could not auto-resolve.
+	PermissionRequest bool `json:"permissionRequest,omitempty" yaml:"permissionRequest"`
+}
+
+// ToNotify converts the config to the internal/notify.Config the Notifier
+// consumes. Callers should invoke the nil-safe DefaultNotificationsConfig
+// first so an unset (nil) config still resolves to the enabled-by-defaults.
+func (n *NotificationsConfig) ToNotify() notify.Config {
+	return notify.Config{
+		Enabled:           n.Enabled,
+		TurnEnd:           n.TurnEnd,
+		AskQuestion:       n.AskQuestion,
+		PermissionRequest: n.PermissionRequest,
+	}
+}
+
 // ModelConfig defines a selectable model with an optional provider URL and key.
 type ModelConfig struct {
 	// Name is a short display name for selection (e.g., "granite", "llama3").
@@ -202,6 +234,13 @@ type Config struct {
 	// AutoMode configures the LLM risk-assessment auto-approval mode.
 	AutoMode *AutoModeConfig `json:"autoMode,omitempty" yaml:"autoMode"`
 
+	// Notifications configures desktop (OS-level) notifications. When enabled
+	// the agent fires a toast at the end of a turn, when it asks a question,
+	// and when it requests permission — useful when the user has switched
+	// away from the TUI/web window mid-turn. Nil falls back to the defaults
+	// (enabled for all events). See internal/notify.
+	Notifications *NotificationsConfig `json:"notifications,omitempty" yaml:"notifications"`
+
 	// ---- TUI settings ----
 
 	// Theme is the UI color theme name.
@@ -245,6 +284,12 @@ func DefaultConfig() *Config {
 			TaskHalfLifeDays: 2,
 			DedupSimilarity:  0.85,
 			MaxEntries:       1000,
+		},
+		Notifications: &NotificationsConfig{
+			Enabled:           true,
+			TurnEnd:           true,
+			AskQuestion:       true,
+			PermissionRequest: true,
 		},
 	}
 }
@@ -311,6 +356,31 @@ func finalizeDefaults(cfg *Config) {
 		}
 		if cfg.Memory.MaxEntries == 0 {
 			cfg.Memory.MaxEntries = d.MaxEntries
+		}
+	}
+
+	// Notifications default to enabled for all events; a nil entry or a config
+	// that only flips the master switch still gets the per-event defaults.
+	if cfg.Notifications == nil {
+		cfg.Notifications = defaults.Notifications
+	} else if d := defaults.Notifications; d != nil {
+		// Only honour the master switch if the user set Enabled explicitly
+		// (false); an absent Enabled with per-event toggles set should still
+		// enable. Because Enabled defaults to false in a zero-value struct,
+		// we treat a fully-zero NotificationsConfig as "use defaults" so a
+		// user who writes `notifications: {}` still gets toast notifications.
+		if !cfg.Notifications.Enabled && !cfg.Notifications.TurnEnd && !cfg.Notifications.AskQuestion && !cfg.Notifications.PermissionRequest {
+			cfg.Notifications = d
+		} else {
+			if !cfg.Notifications.TurnEnd {
+				cfg.Notifications.TurnEnd = d.TurnEnd
+			}
+			if !cfg.Notifications.AskQuestion {
+				cfg.Notifications.AskQuestion = d.AskQuestion
+			}
+			if !cfg.Notifications.PermissionRequest {
+				cfg.Notifications.PermissionRequest = d.PermissionRequest
+			}
 		}
 	}
 }

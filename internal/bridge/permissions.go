@@ -44,6 +44,13 @@ type PermissionManager struct {
 	// Used to normalize commands that prefix with "cd {cwd} && "
 	sessionCWD   map[string]string
 	sessionCWDMu sync.RWMutex
+
+	// onRequestPermission, if set, is invoked immediately before the blocking
+	// client permission request. The Bridge wires it to fire a desktop
+	// notification so a user who has switched away knows to come back. It is
+	// only reached when no cached rule resolves the call, i.e. when the user
+	// genuinely needs to act.
+	onRequestPermission func(title string)
 }
 
 // NewPermissionManager creates a new permission manager.
@@ -340,6 +347,17 @@ func (pm *PermissionManager) requestPermission(ctx context.Context, sessionID st
 	pm.sessionCWDMu.RLock()
 	cwd := pm.sessionCWD[sessionID]
 	pm.sessionCWDMu.RUnlock()
+
+	// Notify the user (if wired) that an interactive decision is pending. The
+	// agent blocks on the Call below until the user responds, so this is the
+	// moment a desktop toast is most useful.
+	if pm.onRequestPermission != nil {
+		title := toolCall.Title
+		if title == "" {
+			title = toolCall.Name
+		}
+		pm.onRequestPermission(title)
+	}
 
 	req := &acp.RequestPermissionRequest{
 		SessionID: sessionID,

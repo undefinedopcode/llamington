@@ -28,8 +28,9 @@
 
   --radius: 10px;
   --radius-sm: 6px;
-  --font-mono: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', ui-monospace, monospace;
+  --font-mono: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
   --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Inter, sans-serif;
+  --font-serif: 'Source Serif 4', 'Source Serif Pro', Georgia, Cambria, 'Times New Roman', serif;
   --sidebar-w: 264px;
   --topbar-h: 52px;
 }
@@ -630,7 +631,7 @@ body {
 
 /* ---- Markdown ---- */
 
-.markdown { min-width: 0; }
+.markdown { min-width: 0; font-family: var(--font-serif); font-size: 16px; line-height: 1.65; }
 .markdown > *:first-child { margin-top: 0; }
 .markdown > *:last-child { margin-bottom: 0; }
 .markdown p { margin: 0 0 12px; }
@@ -639,6 +640,7 @@ body {
   font-weight: 600;
   color: var(--text);
   line-height: 1.3;
+  font-family: var(--font-sans);
 }
 .markdown h1 { font-size: 1.5em; }
 .markdown h2 { font-size: 1.3em; }

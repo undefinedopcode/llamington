@@ -611,6 +611,12 @@ func (s *server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 				RawOutput:  rawOutput,
 				Content:    content,
 			})
+
+			// After a planner tool mutates the plan, emit a plan_update so a
+			// UI can render the live plan state without parsing tool text.
+			if s.bridge.IsPlannerTool(name) {
+				s.bridge.SendPlanUpdate(ctx, sess.ID, s.bridge.Plan(sess.ID))
+			}
 		},
 		OnChunk: func(chunk string) {
 			s.bridge.SendMessageChunk(ctx, sess.ID, chunk)

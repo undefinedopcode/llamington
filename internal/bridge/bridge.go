@@ -1050,6 +1050,49 @@ func (b *Bridge) SendToolCallUpdate(ctx context.Context, sessionID string, toolU
 	return b.SendUpdate(ctx, sessionID, update)
 }
 
+// SendPlanUpdate emits a plan_update notification carrying the current plan
+// for the session. A nil plan signals that the plan was cleared (the client
+// should hide its plan panel). It is called after any planner tool mutates
+// the plan so a UI can render the live plan state without parsing tool text.
+func (b *Bridge) SendPlanUpdate(ctx context.Context, sessionID string, plan *planner.Plan) error {
+	pu := acp.PlanUpdate{}
+	if plan != nil {
+		pu.Title = plan.Title
+		pu.Steps = make([]acp.PlanUpdateStep, 0, len(plan.Steps))
+		for _, s := range plan.Steps {
+			pu.Steps = append(pu.Steps, acp.PlanUpdateStep{
+				ID:          s.ID,
+				Title:       s.Title,
+				Description: s.Description,
+				Status:      string(s.Status),
+			})
+		}
+	}
+	return b.SendUpdate(ctx, sessionID, acp.SessionUpdate{
+		SessionUpdate: acp.UpdateTypePlanUpdate,
+		Content:       pu,
+	})
+}
+
+// IsPlannerTool reports whether name is one of the built-in planner tools
+// whose result mutates the session's plan. The caller (core/handlers) uses
+// this to decide whether to emit a follow-up plan_update notification so a
+// UI can render the live plan state.
+func (b *Bridge) IsPlannerTool(name string) bool {
+	switch name {
+	case "plan", "plan_update", "plan_status", "plan_insert_step", "plan_remove_step", "plan_move_step":
+		return true
+	}
+	return false
+}
+
+// Plan returns the current plan for the session, or nil if there is none.
+// Used by core/handlers to emit plan_update notifications after planner
+// tool calls.
+func (b *Bridge) Plan(sessionID string) *planner.Plan {
+	return b.planner.GetPlan(sessionID)
+}
+
 // SendMessageChunk sends a streaming message chunk to the client.
 func (b *Bridge) SendMessageChunk(ctx context.Context, sessionID string, chunk string) error {
 	return b.SendUpdate(ctx, sessionID, acp.SessionUpdate{

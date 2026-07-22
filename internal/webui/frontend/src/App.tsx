@@ -4,12 +4,14 @@ import type {
   ChatMessage, ImageSource, SessionSummary,
   RequestPermissionRequest, AskUserQuestionRequest, SlashCommand,
   SessionUpdate, ToolCallState, InitializeResponse, ContextMessage,
+  PlanState,
 } from './types';
 import { Update } from './types';
 import { Sidebar } from './components/Sidebar';
 import { Message } from './components/Message';
 import { Composer } from './components/Composer';
 import { PermissionDialog, QuestionDialog } from './components/Dialogs';
+import { PlanPanel } from './components/PlanPanel';
 import { useTheme } from './useTheme';
 import lamingtonLogo from './assets/lamington.svg';
 
@@ -105,6 +107,8 @@ export default function App() {
   const [agentName, setAgentName] = useState('Llamington');
   const [contextTokens, setContextTokens] = useState(0);
   const [maxTokens, setMaxTokens] = useState(0);
+  const [plan, setPlan] = useState<PlanState | null>(null);
+  const [planCollapsed, setPlanCollapsed] = useState(false);
   const [permissionDialog, setPermissionDialog] = useState<{
     id: number | string | null;
     toolName: string;
@@ -219,6 +223,17 @@ export default function App() {
       case Update.ContextInfo: {
         if (update.estimatedTokens) setContextTokens(update.estimatedTokens);
         if (update.maxTokens) setMaxTokens(update.maxTokens);
+        break;
+      }
+      case Update.PlanUpdate: {
+        const pu = update.content as PlanState | undefined;
+        if (pu && pu.title && pu.steps && pu.steps.length > 0) {
+          setPlan(pu);
+          // Auto-open the panel when a plan first appears.
+          setPlanCollapsed(false);
+        } else {
+          setPlan(null);
+        }
         break;
       }
     }
@@ -431,6 +446,14 @@ export default function App() {
           onClearImages={() => setPendingImages([])}
         />
       </main>
+
+      {plan && (
+        <PlanPanel
+          plan={plan}
+          collapsed={planCollapsed}
+          onToggle={() => setPlanCollapsed(c => !c)}
+        />
+      )}
 
       {permissionDialog && (
         <PermissionDialog

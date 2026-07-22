@@ -404,7 +404,25 @@ const (
 	UpdateTypeAgentMessageChunk = "agent_message_chunk"
 	UpdateTypeCommandOutput     = "command_output"
 	UpdateTypeContextInfo       = "context_info"
+	UpdateTypePlanUpdate        = "plan_update"
 )
+
+// PlanUpdate is the payload carried in SessionUpdate.Content for a
+// "plan_update" update. It mirrors the planner.Plan shape so a client can
+// render the active plan without parsing tool output text. A nil/empty plan
+// (Title == "" and no steps) signals that the plan was cleared.
+type PlanUpdate struct {
+	Title string             `json:"title"`
+	Steps []PlanUpdateStep   `json:"steps"`
+}
+
+// PlanUpdateStep is one step in a PlanUpdate.
+type PlanUpdateStep struct {
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"`
+	Status      string `json:"status"`
+}
 
 // ToolCallUpdate sent when a tool is called.
 type ToolCallUpdate struct {

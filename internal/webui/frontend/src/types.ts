@@ -67,7 +67,24 @@ export const Update = {
   AgentMessageChunk: 'agent_message_chunk',
   CommandOutput: 'command_output',
   ContextInfo: 'context_info',
+  PlanUpdate: 'plan_update',
 } as const;
+
+// ---- Plan (mirrors acp.PlanUpdate) ----
+
+export type PlanStepStatus = 'pending' | 'in_progress' | 'completed' | 'skipped';
+
+export interface PlanStep {
+  id: string;
+  title: string;
+  description?: string;
+  status: PlanStepStatus;
+}
+
+export interface PlanState {
+  title: string;
+  steps: PlanStep[];
+}
 
 // ---- Permission / question requests ----
 

@@ -463,6 +463,15 @@ func (pm *PermissionManager) getSessionCWD(sessionID string) string {
 	return pm.sessionCWD[sessionID]
 }
 
+// SessionCWD returns the working directory recorded for a session, or "" if
+// none is set. Safe for concurrent use; used by the subagent tool to default
+// the child's CWD to the parent's.
+func (pm *PermissionManager) SessionCWD(sessionID string) string {
+	pm.sessionCWDMu.RLock()
+	defer pm.sessionCWDMu.RUnlock()
+	return pm.sessionCWD[sessionID]
+}
+
 // FindMatchingRejectRule returns the first cached rule that matches the tool
 // call AND denies it, or nil if none. It's a read-only probe used to attach a
 // reason to non-interactive denials (so the agent gets told *why* a saved rule

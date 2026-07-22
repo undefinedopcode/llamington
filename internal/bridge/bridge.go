@@ -1924,10 +1924,21 @@ func (b *Bridge) createSubagentTool(sessionID string) agent.Tool {
 					childDepth, b.maxSubagentDepth, parentDepth)}
 			}
 
+			// Default the child's CWD to the parent session's CWD so the
+			// subagent operates in the same project. Without this the registry
+			// falls back to config.TranscriptDir — a literal "~/.ollama-acp/"
+			// string that is neither expanded nor a real working directory,
+			// which silently rooted the child's memory store under a bogus
+			// "~" directory. An explicit cwd from the model still wins.
+			childCWD := stringField(args, "cwd")
+			if childCWD == "" {
+				childCWD = b.permManager.SessionCWD(sessionID)
+			}
+
 			req := SubagentRequest{
 				Prompt:        prompt,
 				Model:         stringField(args, "model"),
-				CWD:           stringField(args, "cwd"),
+				CWD:           childCWD,
 				AllowedTools:  stringSliceField(args, "allowed_tools"),
 				MaxTurns:      intField(args, "max_turns"),
 				SubagentDepth: childDepth,

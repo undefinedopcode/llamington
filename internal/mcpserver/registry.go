@@ -3,6 +3,8 @@ package mcpserver
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -224,7 +226,16 @@ func (r *SessionRegistry) Create(ctx context.Context, id string, req CreateSessi
 
 	cwd := req.CWD
 	if cwd == "" {
-		cwd = r.defaultCfg.TranscriptDir // placeholder; server sets a real default
+		// A subagent with no explicit cwd should land in the user's home dir,
+		// not the (literal, unexpanded) transcriptDir default — which would
+		// root the child's memory store under a bogus "~/" directory. The
+		// parent's CWD is preferred and supplied by the subagent tool; this
+		// is the last-resort fallback for other callers.
+		if home, err := os.UserHomeDir(); err == nil {
+			cwd = home
+		} else {
+			cwd = filepath.Clean(".")
+		}
 	}
 
 	bashPrefixes := req.AllowedBashPrefixes

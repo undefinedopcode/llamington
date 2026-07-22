@@ -402,6 +402,39 @@ func (s *server) slashResult(ctx context.Context, sess *session.Session, text st
 			}
 		}
 
+	case "vision":
+		// Toggle image-captioning proxy at runtime.
+		//   /vision        - show current status
+		//   /vision on     - enable (requires visionProxy.captionModel in config)
+		//   /vision off    - disable (images pass through to the main model)
+		cfg := sess.VisionProxy
+		if len(args) == 0 {
+			if s.bridge.VisionCaptioner(sess.ID) != nil {
+				result = fmt.Sprintf("Vision proxy: ON (captioner %s)", visionProxyModel(cfg))
+			} else if cfg != nil && cfg.CaptionModel != "" {
+				result = fmt.Sprintf("Vision proxy: OFF (captioner %s configured — /vision on)", cfg.CaptionModel)
+			} else {
+				result = "Vision proxy: OFF (no captionModel configured — set visionProxy.captionModel in config)"
+			}
+		} else {
+			switch args[0] {
+			case "on":
+				if err := s.bridge.SetVisionProxy(sess.ID, cfg, true); err != nil {
+					result = fmt.Sprintf("Could not enable vision proxy: %v", err)
+				} else {
+					result = fmt.Sprintf("Vision proxy enabled (captioner %s). Images will be captioned to text.", visionProxyModel(cfg))
+				}
+			case "off":
+				if err := s.bridge.SetVisionProxy(sess.ID, cfg, false); err != nil {
+					result = fmt.Sprintf("Could not disable vision proxy: %v", err)
+				} else {
+					result = "Vision proxy disabled. Images pass through to the main model."
+				}
+			default:
+				result = "Usage: /vision [on|off]"
+			}
+		}
+
 	default:
 		result = fmt.Sprintf("Unknown command: /%s\nType /help for available commands.", cmd)
 	}
@@ -416,6 +449,15 @@ func autoModeModel(cfg *acp.SessionAutoModeConfig) string {
 		return "(unconfigured)"
 	}
 	return cfg.AssessorModel
+}
+
+// visionProxyModel returns the captioner model name from a session vision-proxy
+// config, or a placeholder if the config or model is unset.
+func visionProxyModel(cfg *acp.SessionVisionProxyConfig) string {
+	if cfg == nil || cfg.CaptionModel == "" {
+		return "(unconfigured)"
+	}
+	return cfg.CaptionModel
 }
 
 // unloadOllamaModel unloads a model from memory to free VRAM.

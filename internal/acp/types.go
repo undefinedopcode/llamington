@@ -189,16 +189,30 @@ type SessionAutoModeConfig struct {
 	DenyPatterns             []string `json:"denyPatterns,omitempty"`
 }
 
+// SessionVisionProxyConfig holds vision-proxy settings forwarded from the
+// client. When the active model lacks vision and Enabled is true, image
+// attachments are captioned to text by CaptionModel before the main chat call.
+type SessionVisionProxyConfig struct {
+	Enabled            bool   `json:"enabled"`
+	CaptionModel       string `json:"captionModel,omitempty"`
+	CaptionProviderURL string `json:"captionProviderUrl,omitempty"`
+	CaptionAPIKey      string `json:"captionApiKey,omitempty"`
+	Prompt             string `json:"prompt,omitempty"`
+	MaxImages          int    `json:"maxImages,omitempty"`
+	AlwaysProxy        bool   `json:"alwaysProxy,omitempty"`
+}
+
 // NewSessionRequest creates a new session.
 type NewSessionRequest struct {
-	CWD                   string                 `json:"cwd"`
-	MCPServers            []MCPServer            `json:"mcpServers,omitempty"`
-	HiddenTools           []string               `json:"hiddenTools,omitempty"`
-	AllowedTools          []string               `json:"allowedTools,omitempty"` // If non-empty, only these tools are advertised.
-	MaxTurns              int                    `json:"maxTurns,omitempty"`
-	RAG                   *SessionRAGConfig      `json:"rag,omitempty"`
-	AllowedBashPrefixes   []string               `json:"allowedBashPrefixes,omitempty"`
-	AutoMode              *SessionAutoModeConfig `json:"autoMode,omitempty"`
+	CWD                   string                   `json:"cwd"`
+	MCPServers            []MCPServer              `json:"mcpServers,omitempty"`
+	HiddenTools           []string                 `json:"hiddenTools,omitempty"`
+	AllowedTools          []string                 `json:"allowedTools,omitempty"` // If non-empty, only these tools are advertised.
+	MaxTurns              int                      `json:"maxTurns,omitempty"`
+	RAG                   *SessionRAGConfig        `json:"rag,omitempty"`
+	AllowedBashPrefixes   []string                 `json:"allowedBashPrefixes,omitempty"`
+	AutoMode              *SessionAutoModeConfig   `json:"autoMode,omitempty"`
+	VisionProxy           *SessionVisionProxyConfig `json:"visionProxy,omitempty"`
 
 	// SubagentDepth is the nesting depth of this session as a subagent: 0 for a
 	// top-level session, 1 for a subagent spawned by the top level, 2 for a

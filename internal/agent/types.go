@@ -52,6 +52,25 @@ type ImageContent struct {
 	Data      string `json:"data"`       // base64-encoded image bytes
 }
 
+// ImageDescription is the textual result of captioning one image.
+type ImageDescription struct {
+	Index   int    // position in the original images slice
+	Caption string // textual description / transcription
+}
+
+// VisionCaptioner describes images as text. It is the seam between the agent
+// loop and a second provider (the "vision proxy" model). The bridge constructs
+// one per session from SessionVisionProxyConfig, analogous to how it builds an
+// authz.Assessor for auto mode. When installed, image attachments are captioned
+// to text before the user message enters history, so a non-vision model can
+// still reason about image content.
+type VisionCaptioner interface {
+	// Describe captions the given images. The returned descriptions are ordered
+	// to match the input slice. Implementations may batch all images into one
+	// provider call or caption them individually.
+	Describe(ctx context.Context, images []ImageContent) ([]ImageDescription, error)
+}
+
 // ToolCall represents a tool invocation requested by the model.
 type ToolCall struct {
 	ID   string          `json:"id"`

@@ -24,7 +24,7 @@ func (fakeProvider) ChatStream(ctx context.Context, req *agent.ChatRequest, cb a
 
 // newTestSession builds a session with no MCP servers or client capabilities.
 func newTestSession() *session.Session {
-	return session.NewSession("test-session", "/tmp", nil, nil, nil, 0, nil, nil, 0)
+	return session.NewSession("test-session", "/tmp", nil, nil, nil, 0, nil, nil, nil, 0)
 }
 
 func TestSlashHelp(t *testing.T) {

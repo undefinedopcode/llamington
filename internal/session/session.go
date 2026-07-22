@@ -24,7 +24,8 @@ type Session struct {
 	AllowedTools        []string                   // If non-empty, only these tools are advertised
 	MaxTurns            int                        // Maximum agent turns per prompt
 	AllowedBashPrefixes []string                   // Bash command prefixes to auto-approve
-	AutoMode            *acp.SessionAutoModeConfig // LLM risk-assessment config for bash
+	AutoMode            *acp.SessionAutoModeConfig   // LLM risk-assessment config for bash
+	VisionProxy         *acp.SessionVisionProxyConfig // Image-captioning fallback config
 	CreatedAt           time.Time
 
 	// SubagentDepth is the nesting depth of this session as a subagent (0 for a
@@ -53,7 +54,7 @@ type Session struct {
 }
 
 // NewSession creates a new session.
-func NewSession(id string, cwd string, mcpServers []acp.MCPServer, clientCaps *acp.ClientCapabilities, hiddenTools []string, maxTurns int, allowedBashPrefixes []string, autoMode *acp.SessionAutoModeConfig, subagentDepth int) *Session {
+func NewSession(id string, cwd string, mcpServers []acp.MCPServer, clientCaps *acp.ClientCapabilities, hiddenTools []string, maxTurns int, allowedBashPrefixes []string, autoMode *acp.SessionAutoModeConfig, visionProxy *acp.SessionVisionProxyConfig, subagentDepth int) *Session {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Session{
 		ID:                  id,
@@ -64,6 +65,7 @@ func NewSession(id string, cwd string, mcpServers []acp.MCPServer, clientCaps *a
 		MaxTurns:            maxTurns,
 		AllowedBashPrefixes: allowedBashPrefixes,
 		AutoMode:            autoMode,
+		VisionProxy:         visionProxy,
 		SubagentDepth:       subagentDepth,
 		CreatedAt:           time.Now(),
 		ctx:                 ctx,

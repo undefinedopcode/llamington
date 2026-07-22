@@ -45,6 +45,7 @@ type CreateSessionRequest struct {
 	MCPServers          []acp.MCPServer
 	AllowedBashPrefixes []string
 	AutoMode            *acp.SessionAutoModeConfig
+	VisionProxy         *acp.SessionVisionProxyConfig
 	SubagentDepth       int // nesting depth of this session as a subagent (0 = top level)
 }
 
@@ -234,6 +235,10 @@ func (r *SessionRegistry) Create(ctx context.Context, id string, req CreateSessi
 	if autoMode == nil {
 		autoMode = r.defaultCfg.AutoMode.ToSessionConfig()
 	}
+	visionProxy := req.VisionProxy
+	if visionProxy == nil {
+		visionProxy = r.defaultCfg.VisionProxy.ToSessionConfig()
+	}
 
 	// MCP servers: caller-supplied (non-nil, possibly empty) wins; nil means
 	// "not specified" so the config default applies. An explicit empty array
@@ -245,7 +250,7 @@ func (r *SessionRegistry) Create(ctx context.Context, id string, req CreateSessi
 		mcpServers = r.defaultCfg.MCPServers
 	}
 
-	acpID, err := client.NewSession(ctx, cwd, mcpServers, r.defaultCfg.HiddenTools, req.AllowedTools, maxTurns, ragCfg, bashPrefixes, autoMode, req.SubagentDepth)
+	acpID, err := client.NewSession(ctx, cwd, mcpServers, r.defaultCfg.HiddenTools, req.AllowedTools, maxTurns, ragCfg, bashPrefixes, autoMode, visionProxy, req.SubagentDepth)
 	if err != nil {
 		if ownsClient {
 			client.Close()

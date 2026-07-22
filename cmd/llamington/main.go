@@ -225,6 +225,7 @@ func runOneShot(prompt, allowedToolsRaw string, maxTurns int, cfg *llamington.Co
 		ragCfg,
 		cfg.AllowedBashPrefixes,
 		cfg.AutoMode.ToSessionConfig(),
+		cfg.VisionProxy.ToSessionConfig(),
 		0,
 	)
 	if err != nil {

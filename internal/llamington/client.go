@@ -322,7 +322,7 @@ func (c *Client) Commands() []acp.SlashCommand {
 }
 
 // NewSession creates a new session.
-func (c *Client) NewSession(ctx context.Context, cwd string, mcpServers []acp.MCPServer, hiddenTools []string, allowedTools []string, maxTurns int, ragConfig *acp.SessionRAGConfig, allowedBashPrefixes []string, autoMode *acp.SessionAutoModeConfig, subagentDepth int) (string, error) {
+func (c *Client) NewSession(ctx context.Context, cwd string, mcpServers []acp.MCPServer, hiddenTools []string, allowedTools []string, maxTurns int, ragConfig *acp.SessionRAGConfig, allowedBashPrefixes []string, autoMode *acp.SessionAutoModeConfig, visionProxy *acp.SessionVisionProxyConfig, subagentDepth int) (string, error) {
 	req := &acp.NewSessionRequest{
 		CWD:                 cwd,
 		MCPServers:          mcpServers,
@@ -332,6 +332,7 @@ func (c *Client) NewSession(ctx context.Context, cwd string, mcpServers []acp.MC
 		RAG:                 ragConfig,
 		AllowedBashPrefixes: allowedBashPrefixes,
 		AutoMode:            autoMode,
+		VisionProxy:         visionProxy,
 		SubagentDepth:       subagentDepth,
 	}
 

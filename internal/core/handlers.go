@@ -98,6 +98,7 @@ func (s *server) handleInitialize(ctx context.Context, params json.RawMessage) (
 				{Name: "rag", Description: "Show RAG status or manage knowledge", Args: "[reload|search <query>]"},
 				{Name: "memory", Description: "Show memory status or list entries", Args: "[list|search <query>|decay|autorecall [on|off]]"},
 				{Name: "auto", Description: "Show or toggle LLM auto-approval mode for bash", Args: "[on|off]"},
+				{Name: "vision", Description: "Show or toggle image-captioning proxy for non-vision models", Args: "[on|off]"},
 			},
 		},
 		AgentInfo: &acp.Implementation{
@@ -138,6 +139,13 @@ func (s *server) handleSessionNew(ctx context.Context, params json.RawMessage) (
 	}
 	if req.AutoMode == nil {
 		req.AutoMode = s.engine.cfg.AutoMode.ToSessionConfig()
+	}
+	// Same fallback for the vision proxy: the TUI and MCP registry forward
+	// this from config, but the web UI's session/new request only carries cwd.
+	// Without it, image attachments to a non-vision main model flow straight
+	// through to the provider, which returns "model does not support images".
+	if req.VisionProxy == nil {
+		req.VisionProxy = s.engine.cfg.VisionProxy.ToSessionConfig()
 	}
 
 	// Create session

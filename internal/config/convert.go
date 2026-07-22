@@ -78,3 +78,23 @@ func (c *AutoModeConfig) ToSessionConfig() *acp.SessionAutoModeConfig {
 		DenyPatterns:             c.DenyPatterns,
 	}
 }
+
+// ToSessionConfig converts the vision-proxy settings into the wire
+// SessionVisionProxyConfig. It forwards the config (with Enabled reflecting
+// c.Enabled) even when the proxy is disabled, so the /vision slash command can
+// enable it at runtime without re-supplying the captioner settings. Returns nil
+// only when no visionProxy block was configured at all.
+func (c *VisionProxyConfig) ToSessionConfig() *acp.SessionVisionProxyConfig {
+	if c == nil {
+		return nil
+	}
+	return &acp.SessionVisionProxyConfig{
+		Enabled:            c.Enabled,
+		CaptionModel:       c.CaptionModel,
+		CaptionProviderURL: c.CaptionProviderURL,
+		CaptionAPIKey:      c.CaptionAPIKey,
+		Prompt:             c.Prompt,
+		MaxImages:          c.MaxImages,
+		AlwaysProxy:        c.AlwaysProxy,
+	}
+}

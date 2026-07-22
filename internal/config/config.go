@@ -117,6 +117,44 @@ type AutoModeConfig struct {
 	DenyPatterns             []string `json:"denyPatterns,omitempty" yaml:"denyPatterns"`
 }
 
+// VisionProxyConfig configures a fallback captioning model used when the active
+// model does not support vision. When enabled and the active model lacks vision
+// (or AlwaysProxy is set), image attachments are sent to CaptionModel first; the
+// resulting textual description replaces the image bytes in the user message so a
+// text-only model can still reason about image content.
+//
+// Mirrors AutoModeConfig's "second model" pattern: a separate provider URL/key
+// may be supplied, falling back to the main provider when empty.
+type VisionProxyConfig struct {
+	// Enabled controls whether the proxy is active.
+	Enabled bool `json:"enabled" yaml:"enabled"`
+
+	// CaptionModel is the model used to describe images (e.g.
+	// "ollama:glm-ocr:latest" for document/text-heavy images, or
+	// "ollama:kimi-k2.7-code:cloud" for general scene understanding).
+	CaptionModel string `json:"captionModel,omitempty" yaml:"captionModel"`
+
+	// CaptionProviderURL is the base URL for the captioning model's provider.
+	// Empty falls back to the main ProviderURL.
+	CaptionProviderURL string `json:"captionProviderUrl,omitempty" yaml:"captionProviderUrl"`
+
+	// CaptionAPIKey is the API key for the captioning model's provider. Empty
+	// falls back to the main APIKey.
+	CaptionAPIKey string `json:"captionApiKey,omitempty" yaml:"captionApiKey"`
+
+	// Prompt overrides the captioning instruction. Empty uses a default that
+	// asks for a thorough description including any visible text.
+	Prompt string `json:"prompt,omitempty" yaml:"prompt"`
+
+	// MaxImages caps the number of images captioned per turn (0 = unlimited).
+	MaxImages int `json:"maxImages,omitempty" yaml:"maxImages"`
+
+	// AlwaysProxy forces captioning even when the active model supports vision.
+	// Useful when you want a cheaper/dedicated OCR model to pre-process images
+	// regardless of the main model's native vision ability.
+	AlwaysProxy bool `json:"alwaysProxy,omitempty" yaml:"alwaysProxy"`
+}
+
 // NotificationsConfig controls OS-level desktop notifications. Each toggle
 // gates one event; Enabled is the master switch (false disables all). A nil
 // config falls back to the defaults via finalizeDefaults.
@@ -165,6 +203,12 @@ type ModelConfig struct {
 	// ContextSize overrides the model's context window size (in tokens). If 0,
 	// auto-detected from the provider (Ollama) or defaults to 32768.
 	ContextSize int `json:"contextSize,omitempty" yaml:"contextSize"`
+
+	// Vision indicates the model accepts image inputs. When false and a
+	// VisionProxy is configured, image attachments are captioned to text by the
+	// proxy model before reaching this one. Auto-detected for Ollama when unset
+	// (nil); explicit true/false overrides detection.
+	Vision *bool `json:"vision,omitempty" yaml:"vision"`
 }
 
 // ResolveAPIKey returns the API key to use for this model, falling back to the
@@ -240,6 +284,9 @@ type Config struct {
 
 	// AutoMode configures the LLM risk-assessment auto-approval mode.
 	AutoMode *AutoModeConfig `json:"autoMode,omitempty" yaml:"autoMode"`
+
+	// VisionProxy configures the image-captioning fallback for non-vision models.
+	VisionProxy *VisionProxyConfig `json:"visionProxy,omitempty" yaml:"visionProxy"`
 
 	// Notifications configures desktop (OS-level) notifications. When enabled
 	// the agent fires a toast at the end of a turn, when it asks a question,

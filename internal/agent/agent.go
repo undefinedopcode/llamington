@@ -78,6 +78,7 @@ type Agent struct {
 	memoryRecall        MemoryRecallFunc  // Optional auto memory recall function
 	memoryMaxK          int               // Max memories for auto recall
 	memoryRecallEnabled bool              // Whether auto recall is active (toggleable at runtime)
+	visionCaptioner     VisionCaptioner   // Optional image→text captioner for non-vision models
 	cacheStats          CacheStats        // Cache performance metrics (Anthropic only)
 	toolCallTimeout     time.Duration     // Per-tool-call timeout (0 = disabled)
 	timeoutExempt       func(string) bool // Tools exempt from the per-call timeout
@@ -166,6 +167,17 @@ func WithMemory(recallFunc MemoryRecallFunc, maxK int) Option {
 	}
 }
 
+// WithVisionCaptioner installs a captioner that converts image attachments to
+// text for models without native vision support. The captioner runs once per
+// prompt, before the user message is appended to history, replacing image bytes
+// with a textual description block so a text-only model can still use image
+// context. The result is baked into the stored user message (like the RAG/memory
+// prefix) so it survives truncation/compaction and stays stable across loop
+// iterations.
+func WithVisionCaptioner(c VisionCaptioner) Option {
+	return func(a *Agent) { a.visionCaptioner = c }
+}
+
 // SetAutoRecallEnabled toggles auto memory recall on or off at runtime without
 // rebuilding the agent. When disabled, RunStreaming skips the per-turn recall
 // query; the memory.recall tool remains available for explicit lookups. Calling
@@ -249,8 +261,44 @@ func (a *Agent) RunStreaming(ctx context.Context, prompt string, images []ImageC
 		prefix += "<memories>\n" + memoryContext + "\n</memories>\n\n"
 	}
 
-	// Add user message (enriched with any RAG/memory prefix).
-	a.messages = append(a.messages, Message{Role: RoleUser, Content: prefix + prompt, Images: images})
+	// Vision proxy: if images are present and a captioner is configured, replace
+	// the image bytes with textual descriptions so a non-vision model can still
+	// use image context. This mirrors the RAG/memory prefix enrichment above: the
+	// description is baked into the stored user message once, so it survives
+	// truncation/compaction and stays stable across loop iterations (preserving
+	// prompt caching). The original image bytes are dropped from history.
+	//
+	// A captioning failure is surfaced as an error to the caller rather than
+	// silently falling back to passing the raw images through: the proxy is only
+	// installed when the main model cannot handle images, so pass-through would
+	// guarantee a downstream "model does not support image input" 400 that masks
+	// the real (captioner) failure. Failing loud gives the user an actionable
+	// message ("vision proxy captioning failed: ...") instead.
+	var effectiveImages []ImageContent
+	if len(images) > 0 && a.visionCaptioner != nil {
+		descs, err := a.visionCaptioner.Describe(ctx, images)
+		if err != nil {
+			slog.Error("vision proxy captioning failed; aborting prompt", "error", err)
+			return "", fmt.Errorf("vision proxy captioning failed: %w", err)
+		}
+		if len(descs) > 0 {
+			var b strings.Builder
+			b.WriteString("<image_descriptions>\n")
+			for _, d := range descs {
+				fmt.Fprintf(&b, "[image %d]\n%s\n\n", d.Index+1, d.Caption)
+			}
+			b.WriteString("</image_descriptions>\n\n")
+			prefix = b.String() + prefix
+			effectiveImages = nil // bytes replaced by text
+		} else {
+			effectiveImages = images // nothing captioned; pass through
+		}
+	} else {
+		effectiveImages = images
+	}
+
+	// Add user message (enriched with any RAG/memory/vision prefix).
+	a.messages = append(a.messages, Message{Role: RoleUser, Content: prefix + prompt, Images: effectiveImages})
 
 	var finalContent string
 	turns := 0

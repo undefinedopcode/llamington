@@ -74,6 +74,14 @@ type Bridge struct {
 	riskAssessors map[string]authz.Assessor
 	riskMu        sync.RWMutex
 
+	// visionCaptioners holds per-session image→text captioners for the vision
+	// proxy. A nil entry (or absent key) means the proxy is off for that session;
+	// image attachments pass through to the main model untouched. visionMu guards
+	// the map; it can be mutated at runtime by the /vision command while a prompt
+	// concurrently reads it. Mirrors riskAssessors/riskMu.
+	visionCaptioners map[string]agent.VisionCaptioner
+	visionMu         sync.RWMutex
+
 	// reminderState tracks per-session plan-reminder cadence so the reminder
 	// is appended sparingly (see maybeAppendPlanReminder) instead of after
 	// every tool result. reminderMu guards the map and its entries.
@@ -198,7 +206,8 @@ func NewBridge(handler *transport.Handler, cfg BridgeConfig) *Bridge {
 		showAllTools:      cfg.ShowAllTools,
 		notifier:          cfg.Notifier,
 		riskAssessors:     make(map[string]authz.Assessor),
-		reminderState:     make(map[string]*planReminderState),
+		visionCaptioners: make(map[string]agent.VisionCaptioner),
+		reminderState:    make(map[string]*planReminderState),
 		planner:           planner.NewPlanner(),
 		subagentRunner:    cfg.SubagentRunner,
 		maxSubagentDepth:  cfg.MaxSubagentDepth,
@@ -366,6 +375,9 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 
 	// Configure the LLM risk assessor for auto mode (no-op if disabled).
 	b.setupRiskAssessor(sess)
+
+	// Configure the vision-proxy captioner for this session (no-op if disabled).
+	b.setupVisionProxy(sess)
 
 	// Create MCP manager and connect to servers
 	mcpMgr := agent.NewMCPManager()
@@ -655,6 +667,9 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 	}
 	opts = append(opts, ragOpts...)
 	opts = append(opts, memOpts...)
+	if cap := b.VisionCaptioner(sess.ID); cap != nil {
+		opts = append(opts, agent.WithVisionCaptioner(cap))
+	}
 	a := agent.New(provider, opts...)
 
 	sess.SetAgent(a, mcpMgr)
@@ -906,6 +921,82 @@ func (b *Bridge) storeAssessor(sessionID string, cfg *acp.SessionAutoModeConfig)
 		opts...,
 	)
 	b.riskMu.Unlock()
+}
+
+// newCaptionerProvider builds an agent.Provider for the vision-proxy captioning
+// model, with the same URL/key precedence as the assessor: explicit caption URL,
+// then the bridge's main provider URL, then the factory default (via
+// agent.NewProvider). Key precedence: explicit caption key, then the bridge's
+// main key. NewProvider only errors on an empty model spec; setupVisionProxy
+// and SetVisionProxy both require a non-empty CaptionModel before reaching here.
+func (b *Bridge) newCaptionerProvider(cfg *acp.SessionVisionProxyConfig) agent.Provider {
+	url := cfg.CaptionProviderURL
+	if url == "" {
+		url = b.providerURL
+	}
+	key := cfg.CaptionAPIKey
+	if key == "" {
+		key = b.apiKey
+	}
+	provider, _ := agent.NewProvider(cfg.CaptionModel, url, key)
+	return provider
+}
+
+// setupVisionProxy builds and stores a captioner for the session if vision
+// proxy is enabled and a caption model is configured. No-op otherwise, which
+// means images pass through to the main model untouched.
+func (b *Bridge) setupVisionProxy(sess *session.Session) {
+	cfg := sess.VisionProxy
+	if cfg == nil || !cfg.Enabled || cfg.CaptionModel == "" {
+		return
+	}
+	b.storeCaptioner(sess.ID, cfg)
+	slog.Info("vision proxy enabled", "session", sess.ID, "caption_model", cfg.CaptionModel)
+}
+
+// storeCaptioner builds a captioner from cfg and stores it under sessionID.
+// Caller must have validated cfg has a CaptionModel.
+func (b *Bridge) storeCaptioner(sessionID string, cfg *acp.SessionVisionProxyConfig) {
+	c := &llmCaptioner{
+		provider:  b.newCaptionerProvider(cfg),
+		model:     cfg.CaptionModel,
+		prompt:    cfg.Prompt,
+		maxImages: cfg.MaxImages,
+	}
+	b.visionMu.Lock()
+	b.visionCaptioners[sessionID] = c
+	b.visionMu.Unlock()
+}
+
+// SetVisionProxy enables or disables the proxy at runtime (the /vision slash
+// command). enable=true builds and stores a captioner from cfg (requires a
+// configured CaptionModel); enable=false removes any stored captioner so images
+// pass through to the main model untouched. The cfg argument is required so an
+// enable can construct the captioner even if the session was created with the
+// proxy off (config forwarded but disabled); pass the session's current
+// sess.VisionProxy.
+func (b *Bridge) SetVisionProxy(sessionID string, cfg *acp.SessionVisionProxyConfig, enable bool) error {
+	if enable {
+		if cfg == nil || cfg.CaptionModel == "" {
+			return fmt.Errorf("vision proxy requires a captionModel (set visionProxy.captionModel in config)")
+		}
+		b.storeCaptioner(sessionID, cfg)
+		slog.Info("vision proxy enabled", "session", sessionID, "caption_model", cfg.CaptionModel)
+		return nil
+	}
+	b.visionMu.Lock()
+	delete(b.visionCaptioners, sessionID)
+	b.visionMu.Unlock()
+	slog.Info("vision proxy disabled", "session", sessionID)
+	return nil
+}
+
+// VisionCaptioner returns the captioner for a session, or nil if none is
+// configured (the /vision status command and agent construction use this).
+func (b *Bridge) VisionCaptioner(sessionID string) agent.VisionCaptioner {
+	b.visionMu.RLock()
+	defer b.visionMu.RUnlock()
+	return b.visionCaptioners[sessionID]
 }
 
 // SetAutoRecall toggles auto memory recall for a session at runtime (the

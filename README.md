@@ -1,22 +1,109 @@
-# Llamington Ollama Frontend
+# Llamington
 
-## Overview
-
-This project provides a TUI (Terminal User Interface) frontend called **Llamington** for interacting with the Ollama ACP system. Llamington is designed to provide a user-friendly interface for managing and interacting with AI models and configurations.
+An agent frontend for Ollama ACP. Llamington turns an Ollama-backed ACP
+server into a coding agent with tool use, a RAG knowledge base,
+persistent memory, slash commands, and subagent delegation — usable from
+either a terminal TUI or a browser-based web UI.
 
 ## Features
 
-- **Interactive TUI**: A terminal-based interface for easy navigation and interaction.
-- **Configuration Management**: Manage server and TUI configurations separately.
-- **API Key Management**: Securely store and manage API keys for various AI services.
-- **RAG System**: Retrieve and manage knowledge fragments for AI interactions.
+- **TUI and Web UI**: Run interactively in the terminal (`./llamington`)
+  or as a web server (`./llamington -webui`) with a browser frontend
+  (Vite/TypeScript, embeddable into the binary).
+- **Tool-using agent**: The agent can read/edit/write files, search with
+  `grep`/`glob`, run shell commands, inspect project structure, and
+  more, with the server-side authorization pipeline gating each call.
+- **Subagent delegation**: A built-in `subagent` tool lets the agent
+  spawn isolated child sessions to work on focused sub-tasks, keeping
+  the parent's context clean. Nesting depth is capped by
+  `maxSubagentDepth` (default 3; 0 disables).
+- **Vision proxy**: Non-vision models still "see" images — a captioning
+  model describes image content as text. Configurable via
+  `visionProxy` in the server config.
+- **RAG system**: Retrieve project knowledge fragments from
+  `LLAMINGTON.md` and `~/.llamington/knowledge/`, embedded with
+  `nomic-embed-text` by default. Project fragments get a 1.20x boost.
+- **Persistent memory**: The agent remembers facts, decisions, and
+  preferences across sessions via `internal/memory`, so reusable
+  knowledge survives compaction and restarts.
+- **Desktop notifications**: OS-level notifications on turn-end,
+  questions, and permission requests (`internal/notify`).
+- **Slash commands**: `/help`, `/clear`, `/compact`, `/context`,
+  `/cache`, `/model`, `/models`, `/time`, `/rag [reload|search]`, plus
+  user-defined custom commands from `~/.llamington/commands/*.md`.
+- **MCP server mode**: Run Llamington as a stdio MCP server exposing
+  agent-session tools (`./llamington -mcp`).
+- **Transcript logging**: Per-session JSONL transcripts under
+  `TranscriptDir` (default `~/.ollama-acp/transcripts`).
+- **Configuration management**: Separate server and TUI configs with
+  environment files for API keys.
+
+## Building
+
+`make build` produces three binaries and the embedded web UI frontend
+(the frontend requires `npm`):
+
+```bash
+make build      # builds ollama-acp, ollama-acp-tools, llamington + web UI
+make            # alias for `make build`
+make webui      # build only the web UI frontend
+make test       # go test ./...
+make fmt-check  # gofmt check
+make lint       # golangci-lint run
+make check      # fmt-check + test + lint
+make install    # install all three binaries to GOPATH/bin
+```
+
+Binaries produced:
+
+1. **ollama-acp** — the ACP server.
+2. **ollama-acp-tools** — standalone tool surface / validation tools.
+3. **llamington** — the TUI / web UI / MCP frontend.
+
+## Usage
+
+### TUI
+
+```bash
+./llamington
+```
+
+### Web UI
+
+```bash
+./llamington -webui                       # random port on localhost
+./llamington -webui -webui-addr 127.0.0.1:8080   # fixed address
+./llamington -webui -webui-dev ./internal/webui/frontend/dist  # dev frontend
+```
+
+### One-shot (non-interactive)
+
+```bash
+./llamington -p "Summarize this project" [-max-turns N] [-allowed-tools "read,grep"]
+```
+
+### MCP server
+
+```bash
+./llamington -mcp
+```
+
+### External server
+
+By default the ACP server runs in-process. To run it as a separate
+process instead:
+
+```bash
+./llamington -external            # uses PATH to find ollama-acp
+./llamington -external -acp /path/to/ollama-acp
+```
 
 ## Configuration Files
 
 ### Server Configuration
 - **Location**: `~/.ollama-acp/config.yaml`
 - **Purpose**: Configuration for the Ollama ACP server.
-- **Code Reference**: `internal/config/config.go`
+- **Code reference**: `internal/config/config.go`
 
 ### Server Environment
 - **Location**: `~/.ollama-acp/.env`
@@ -24,18 +111,26 @@ This project provides a TUI (Terminal User Interface) frontend called **Llamingt
 
 ### TUI Configuration
 - **Location**: `~/.llamington/settings.json`
-- **Purpose**: Configuration for the Llamington TUI.
-- **Code Reference**: `internal/llamington/config.go`
+- **Purpose**: Configuration for the Llamington frontend.
+- **Code reference**: `internal/llamington/config.go`
 
 ### TUI Environment
 - **Location**: `~/.llamington/.env`
-- **Purpose**: Store API keys for the TUI.
+- **Purpose**: Store API keys for the frontend.
 
 ### RAG Knowledge
-- **Location**: `LLAMINGTON.md` in the project root or `~/.llamington/knowledge/default.md`
-- **Purpose**: Store knowledge fragments for the RAG system.
+- **Location**: `LLAMINGTON.md` in the project root, or `~/.llamington/knowledge/default.md`
+- **Purpose**: Store knowledge fragments for the RAG system (delimited by `##` headers).
 
-### Bash Auto-Approval (`AllowedBashPrefixes`)
+### Notable server config fields (`~/.ollama-acp/config.yaml`)
+
+- `transcriptDir` — directory for session transcripts (default `~/.ollama-acp/transcripts`).
+- `maxSubagentDepth` — max nesting depth of the `subagent` tool (default 3; 0 disables).
+- `visionProxy` — image-captioning fallback for non-vision models.
+- `notifications` — desktop notification toggles (turn-end, questions, permission requests).
+
+## Bash Auto-Approval (`allowedBashPrefixes`)
+
 - **Purpose**: A list of command-prefix stems whose bash commands are
   auto-approved without prompting (see `internal/authz`).
 - **Matching**: A prefix matches only at a token boundary, and any command
@@ -57,63 +152,44 @@ This project provides a TUI (Terminal User Interface) frontend called **Llamingt
 - **Fragments**: Loaded from `LLAMINGTON.md` (delimited by `##` headers).
 - **Embeddings**: Generated via Ollama using the `nomic-embed-text` model by default.
 - **Boosting**: Project fragments receive a 1.20x boost over built-in fragments.
-- **Similarity Threshold**: Minimum similarity threshold is 0.4.
+- **Similarity threshold**: Minimum similarity threshold is 0.4.
 
 ### RAG Commands
+
 - `/rag`: Display RAG system information.
 - `/rag reload`: Reload RAG fragments.
-- `/rag search`: Search RAG fragments for debugging.
-
-## Building the Project
-
-To build the project, use `make`. This will generate three binaries:
-
-1. **ollama-acp**: The main server binary.
-2. **ollama-acp-tools**: Additional tools for managing the system.
-3. **llamington**: The TUI frontend binary.
-
-### Build Command
-
-```bash
-make
-```
-
-## Usage
-
-### Starting the TUI
-
-To start the Llamington TUI, run the following command:
-
-```bash
-./llamington
-```
-
-### Configuration
-
-Ensure that the configuration files are set up correctly before starting the TUI. Refer to the configuration file locations mentioned above.
-
-### Managing API Keys
-
-API keys for various services can be managed in the `.env` files located in the respective directories:
-
-- Server API keys: `~/.ollama-acp/.env`
-- TUI API keys: `~/.llamington/.env`
+- `/rag search <query>`: Search RAG fragments for debugging.
 
 ## Development
 
 ### Project Structure
 
-- `internal/config/`: Server configuration management.
-- `internal/llamington/`: TUI frontend code.
-- `LLAMINGTON.md`: RAG knowledge fragments.
+- `cmd/` — entry points: `ollama-acp` (server), `ollama-acp-tools`, `llamington` (frontend).
+- `internal/acp/` — ACP protocol / message handling.
+- `internal/agent/` — agent loop, subagent depth tracking, vision proxy.
+- `internal/authz/` — server-side bash authorization pipeline.
+- `internal/bridge/` — tool surface construction, subagent runner, vision proxy wiring.
+- `internal/config/` — server configuration management.
+- `internal/llamington/` — TUI frontend code.
+- `internal/memory/` — persistent cross-session memory store.
+- `internal/notify/` — desktop notifications.
+- `internal/rag/`, `internal/embedstore/` — RAG retrieval and embedding storage.
+- `internal/webui/` — web UI server and embedded frontend (Vite/TS in `frontend/`).
+- `internal/mcpserver/` — MCP server mode.
+- `internal/session/`, `internal/transcript/` — session state and JSONL transcripts.
+- `internal/transport/`, `pkg/jsonrpc/` — transport / JSON-RPC plumbing.
+- `internal/vterm/`, `internal/symbolextractor/`, `internal/planner/` — supporting tooling.
+- `LLAMINGTON.md` — RAG knowledge fragments.
 
 ### Adding Knowledge Fragments
 
-To add knowledge fragments for the RAG system, edit the `LLAMINGTON.md` file in the project root or the `default.md` file in the `~/.llamington/knowledge/` directory. Use `##` headers to delimit fragments.
+To add knowledge fragments for the RAG system, edit `LLAMINGTON.md` in the
+project root or `~/.llamington/knowledge/default.md`. Use `##` headers to
+delimit fragments.
 
 ### Debugging RAG
 
-Use the following commands within the TUI to debug the RAG system:
+Use these commands within the TUI to debug the RAG system:
 
 - `/rag`: Display RAG system information.
 - `/rag reload`: Reload RAG fragments.

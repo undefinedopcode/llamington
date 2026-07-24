@@ -23,6 +23,15 @@ func WithSubagentRunner(r bridge.SubagentRunner) InProcessOption {
 	return func(e *core.Engine) { e.SetSubagentRunner(r) }
 }
 
+// WithArtifactStore injects a shared artifact store into the in-process engine
+// so the bridge's built-in artifact.* tools are enabled. Pass nil (or omit the
+// option) to leave the artifact tools disabled. The engine does not own the
+// store; the caller is responsible for its lifecycle (the same instance should
+// back the web UI's /artifact/<uuid> route when running in webui mode).
+func WithArtifactStore(s bridge.ArtifactStore) InProcessOption {
+	return func(e *core.Engine) { e.SetArtifactStore(s) }
+}
+
 // NewInProcessClient constructs a Client backed by an in-process core.Engine.
 // It follows the ARCH-1 in-process seam recipe: two io.Pipe pairs connect a
 // server-side transport.Handler (onto which the engine binds its ACP methods)

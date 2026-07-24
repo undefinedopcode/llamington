@@ -18,6 +18,16 @@ import lamingtonLogo from './assets/lamington.svg';
 let msgCounter = 0;
 function nextId(): string { return `m-${++msgCounter}-${Date.now().toString(36)}`; }
 
+// Starter prompts shown on the empty screen. Clicking one fills the composer
+// (rather than sending) so it can be edited first. Phrased as things you'd
+// actually ask a coding agent working in your repo.
+const SUGGESTIONS = [
+  'Explain what this project does and how it is structured',
+  'Find and fix a bug in this codebase',
+  'Summarize the changes in the last commit',
+  'Write tests for a function I point you to',
+];
+
 /** Coerce a server-provided raw value to a string.
  *  The backend sends rawInput/rawOutput as json.RawMessage, so the value can be
  *  a number, boolean, object, array, or null rather than a string. JSON-stringify
@@ -105,6 +115,7 @@ export default function App() {
   const [pendingImages, setPendingImages] = useState<ImageSource[]>([]);
   const [commands, setCommands] = useState<SlashCommand[]>([]);
   const [agentName, setAgentName] = useState('Llamington');
+  const [model, setModel] = useState('');
   const [contextTokens, setContextTokens] = useState(0);
   const [maxTokens, setMaxTokens] = useState(0);
   const [plan, setPlan] = useState<PlanState | null>(null);
@@ -160,6 +171,7 @@ export default function App() {
       const init = update.content as unknown as InitializeResponse;
       if (init?.agentCapabilities?.commands) setCommands(init.agentCapabilities.commands);
       if (init?.agentInfo?.name) setAgentName(init.agentInfo.name);
+      if (init?.model) setModel(init.model);
       return;
     }
 
@@ -223,6 +235,7 @@ export default function App() {
       case Update.ContextInfo: {
         if (update.estimatedTokens) setContextTokens(update.estimatedTokens);
         if (update.maxTokens) setMaxTokens(update.maxTokens);
+        if (update.model) setModel(update.model);
         break;
       }
       case Update.PlanUpdate: {
@@ -369,7 +382,13 @@ export default function App() {
         setMessages(prev => prev.map(m => m.id === sid ? { ...m, streaming: false } : m));
       }
       if (resp.error) {
-        setMessages(prev => [...prev, { id: nextId(), role: 'system', content: `Error: ${resp.error!.message}`, timestamp: Date.now() }]);
+        // The session/prompt RPC has a 2-minute client-side timeout, but the
+        // model often keeps streaming past it via session/update notifications.
+        // A 'timeout' here is not a real failure — the turn still completes
+        // normally — so don't surface a confusing "Error: timeout" message.
+        if (resp.error.message !== 'timeout') {
+          setMessages(prev => [...prev, { id: nextId(), role: 'system', content: `Error: ${resp.error!.message}`, timestamp: Date.now() }]);
+        }
       }
     } catch (err) {
       setMessages(prev => [...prev, { id: nextId(), role: 'system', content: `Error: ${String(err)}`, timestamp: Date.now() }]);
@@ -379,6 +398,14 @@ export default function App() {
       refreshSessions();
     }
   }, [input, ws, pending, commands, contextTokens, maxTokens, pendingImages, refreshSessions]);
+
+  // Interrupt the running turn. session/cancel is an ACP notification; the
+  // agent stops the turn, session/prompt returns with stopReason "cancelled"
+  // (not an error), and the finally-block in sendPrompt clears `pending`.
+  const cancelPrompt = useCallback(() => {
+    if (!ws.sessionId || !pending) return;
+    ws.notify('session/cancel', { sessionId: ws.sessionId });
+  }, [ws, pending]);
 
   const toggleTool = useCallback((msgId: string) => {
     setMessages(prev => prev.map(m =>
@@ -418,6 +445,7 @@ export default function App() {
         <header className="topbar">
           <div className="topbar-title">{activeTitle}</div>
           <div className="topbar-right">
+            {model && <span className="model-pill" title="Active model">{model}</span>}
             {contextTokens > 0 && <span className="ctx-pill" title="Context usage">{contextTokens} / {maxTokens} tok</span>}
           </div>
         </header>
@@ -427,11 +455,16 @@ export default function App() {
             <div className="empty-state">
               <img className="empty-logo" src={lamingtonLogo} alt="" />
               <h2>{agentName}</h2>
-              <p>Type a message to start chatting with your AI agent.</p>
+              <p>Your local coding agent. Ask about the codebase, run commands, or edit files — it works right here in your project.</p>
+              <div className="suggestions">
+                {SUGGESTIONS.map(s => (
+                  <button key={s} className="suggestion" onClick={() => setInput(s)}>{s}</button>
+                ))}
+              </div>
             </div>
           )}
-          {messages.map(msg => (
-            <Message key={msg.id} msg={msg} onToggle={toggleTool} />
+          {messages.map((msg, i) => (
+            <Message key={msg.id} msg={msg} prevRole={messages[i - 1]?.role} onToggle={toggleTool} />
           ))}
         </div>
 
@@ -439,8 +472,10 @@ export default function App() {
           value={input}
           onChange={setInput}
           onSend={sendPrompt}
+          onStop={cancelPrompt}
           disabled={pending || !ws.connected}
           pending={pending}
+          commands={commands}
           pendingImages={pendingImages}
           onAttachImage={(img) => setPendingImages(prev => [...prev, img])}
           onClearImages={() => setPendingImages([])}

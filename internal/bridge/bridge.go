@@ -18,6 +18,7 @@ import (
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
 	"github.com/undefinedopcode/ollama-acp/internal/agent"
+	"github.com/undefinedopcode/ollama-acp/internal/artifacts"
 	"github.com/undefinedopcode/ollama-acp/internal/authz"
 	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/internal/memory"
@@ -49,6 +50,13 @@ type BridgeConfig struct {
 	// otherwise be an import cycle (bridge → mcpserver → llamington → core →
 	// bridge). Nil disables the subagent tool (it is hidden from the surface).
 	SubagentRunner SubagentRunner
+
+	// ArtifactStore, when non-nil, enables the built-in artifact.* tools that
+	// publish self-contained HTML documents served at /artifact/<uuid> by the
+	// web UI. The composition root constructs the shared *artifacts.Manager
+	// and injects it here (and into the web UI server) so artifacts are
+	// visible process-wide. Nil hides the artifact tools.
+	ArtifactStore ArtifactStore
 }
 
 // Bridge connects ACP client capabilities to the Agent.
@@ -97,6 +105,14 @@ type Bridge struct {
 	// When nil (or maxSubagentDepth==0) the subagent tool is hidden.
 	subagentRunner   SubagentRunner
 	maxSubagentDepth int
+
+	// artifactStore, when non-nil, backs the built-in artifact.* tools that
+	// publish self-contained HTML documents served at /artifact/<uuid> by the
+	// web UI. It is a shared instance (one per process) injected by the
+	// composition root via BridgeConfig.ArtifactStore so artifacts created in
+	// one session are visible to the HTTP route and to other sessions. Nil
+	// hides the artifact tools.
+	artifactStore ArtifactStore
 }
 
 // SubagentRunner drives in-process child agent sessions on behalf of the
@@ -144,12 +160,12 @@ type SubagentEvent struct {
 // SubagentResult is the structured outcome of a subagent invocation, mirroring
 // mcpserver.PromptResult. The bridge JSON-marshals this as the tool result.
 type SubagentResult struct {
-	StopReason   string           `json:"stopReason"`
-	AssistantText string           `json:"assistant_text"`
+	StopReason    string             `json:"stopReason"`
+	AssistantText string             `json:"assistant_text"`
 	ToolCalls     []SubagentToolCall `json:"tool_calls"`
 	FileEdits     []SubagentFileEdit `json:"file_edits"`
-	Summary       string           `json:"summary,omitempty"`
-	Error         string           `json:"error,omitempty"`
+	Summary       string             `json:"summary,omitempty"`
+	Error         string             `json:"error,omitempty"`
 }
 
 // SubagentToolCall is one tool invocation recorded inside the child session.
@@ -172,6 +188,31 @@ type SubagentFileEdit struct {
 	DestPath string `json:"destPath,omitempty"`
 	Op       string `json:"op"`
 	IsError  bool   `json:"isError,omitempty"`
+}
+
+// ArtifactStore is the bridge-side interface for the artifact store. It is
+// satisfied by *artifacts.Manager; the interface lives here (in the bridge
+// package) so the core engine can hold and inject it without importing
+// internal/artifacts — mirroring the SubagentRunner seam. The bridge uses it
+// to build the artifact.* tools; the web UI uses the concrete manager
+// directly to serve /artifact/<uuid>.
+type ArtifactStore interface {
+	// Open initializes the store against a project directory. Called once
+	// per session with the session's CWD (project-local scoping). A shared
+	// store opened by the composition root may already be open; Open must be
+	// idempotent (a no-op when already open for an equivalent dir).
+	Open(ctx context.Context, projectDir string) error
+	// Enabled reports whether the store is usable.
+	Enabled() bool
+	// Status returns a short diagnostic string.
+	Status() string
+	// CRUD + resolve, mirroring *artifacts.Manager.
+	Create(ctx context.Context, args artifacts.CreateArgs) (*artifacts.Artifact, error)
+	Read(ctx context.Context, uuid string) (string, error)
+	List(ctx context.Context, args artifacts.ListArgs) ([]*artifacts.Artifact, error)
+	Update(ctx context.Context, args artifacts.UpdateArgs) (*artifacts.Artifact, error)
+	Delete(ctx context.Context, uuid string) error
+	Resolve(uuid string) (filePath string, ok bool)
 }
 
 // planReminderInterval is the cadence for re-appending the plan reminder: the
@@ -206,11 +247,12 @@ func NewBridge(handler *transport.Handler, cfg BridgeConfig) *Bridge {
 		showAllTools:      cfg.ShowAllTools,
 		notifier:          cfg.Notifier,
 		riskAssessors:     make(map[string]authz.Assessor),
-		visionCaptioners: make(map[string]agent.VisionCaptioner),
-		reminderState:    make(map[string]*planReminderState),
+		visionCaptioners:  make(map[string]agent.VisionCaptioner),
+		reminderState:     make(map[string]*planReminderState),
 		planner:           planner.NewPlanner(),
 		subagentRunner:    cfg.SubagentRunner,
 		maxSubagentDepth:  cfg.MaxSubagentDepth,
+		artifactStore:     cfg.ArtifactStore,
 	}
 	b.init()
 	return b
@@ -579,6 +621,27 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 		} else {
 			s := memMgr.Status()
 			slog.Warn("memory not functional", "error", s.Error)
+		}
+	}
+
+	// Initialize artifacts (self-contained HTML document store) if a shared
+	// store was injected. The store is shared process-wide (one manager per
+	// process), so Open is idempotent; we call it per session to ensure the
+	// project-local directory for this session's CWD is seeded. The HTTP
+	// route in the web UI resolves UUIDs through the same instance.
+	if b.artifactStore != nil && b.artifactStore.Enabled() {
+		if err := b.artifactStore.Open(ctx, sess.CWD); err != nil {
+			slog.Warn("artifacts initialization failed", "error", err)
+		}
+		if b.artifactStore.Enabled() {
+			slog.Debug("artifacts enabled for session", "session", sess.ID, "status", b.artifactStore.Status())
+			tools = append(tools,
+				b.createArtifactCreateTool(b.artifactStore, sess.CWD),
+				b.createArtifactReadTool(b.artifactStore),
+				b.createArtifactListTool(b.artifactStore),
+				b.createArtifactUpdateTool(b.artifactStore),
+				b.createArtifactDeleteTool(b.artifactStore),
+			)
 		}
 	}
 
@@ -1112,12 +1175,15 @@ func (b *Bridge) SendMessage(ctx context.Context, sessionID string) error {
 	})
 }
 
-// SendContextInfo sends context usage information to the client.
-func (b *Bridge) SendContextInfo(ctx context.Context, sessionID string, estimatedTokens, maxTokens int) error {
+// SendContextInfo sends context usage information to the client. model is the
+// active model name (may be empty); it lets a UI show which model produced the
+// turn and reflect mid-session /model switches.
+func (b *Bridge) SendContextInfo(ctx context.Context, sessionID string, estimatedTokens, maxTokens int, model string) error {
 	return b.SendUpdate(ctx, sessionID, acp.SessionUpdate{
 		SessionUpdate:   acp.UpdateTypeContextInfo,
 		EstimatedTokens: estimatedTokens,
 		MaxTokens:       maxTokens,
+		Model:           model,
 	})
 }
 

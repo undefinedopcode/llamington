@@ -57,6 +57,7 @@ export interface SessionUpdate {
   rawOutput?: string;
   estimatedTokens?: number;
   maxTokens?: number;
+  model?: string;
 }
 
 // Update type constants (mirror acp.UpdateType*).
@@ -139,6 +140,7 @@ export interface InitializeResponse {
   };
   agentInfo?: { name: string; version: string };
   authMethods: { id: string; description?: string }[];
+  model?: string;
 }
 
 // ---- Chat model (frontend-only) ----

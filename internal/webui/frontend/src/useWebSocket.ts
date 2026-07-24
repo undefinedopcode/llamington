@@ -19,6 +19,7 @@ interface Client {
   connect(): void;
   disconnect(): void;
   call(method: string, params?: unknown): Promise<JSONRPCResponse>;
+  notify(method: string, params?: unknown): void;
   sendResponse(id: number | string | null, result: unknown): void;
   onMessage(h: MessageHandler): () => void;
   onRequest(h: RequestHandler): () => void;
@@ -195,6 +196,9 @@ const client: Client = {
     ws = null;
   },
   call: rpcCall,
+  // notify sends a JSON-RPC notification (no id, no response expected) —
+  // used for session/cancel, which the agent handles as a fire-and-forget.
+  notify(method, params) { send({ jsonrpc: '2.0', method, params }); },
   sendResponse(id, result) {
     if (id === null) return;
     send({ jsonrpc: '2.0', id, result });
@@ -221,6 +225,7 @@ export function useWebSocket() {
   }, []);
 
   const call = useCallback((m: string, p?: unknown) => client.call(m, p), []);
+  const notify = useCallback((m: string, p?: unknown) => client.notify(m, p), []);
   const sendResponse = useCallback((id: number | string | null, r: unknown) => client.sendResponse(id, r), []);
   // Expose the raw client subscribers so callers can actually unsubscribe.
   const onMessage = useCallback((h: MessageHandler) => client.onMessage(h), []);
@@ -230,6 +235,7 @@ export function useWebSocket() {
     connected: isConnected,
     sessionId: sess,
     call,
+    notify,
     sendResponse,
     onMessage,
     onRequest,

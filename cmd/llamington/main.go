@@ -17,6 +17,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/artifacts"
 	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/internal/llamington"
 	"github.com/undefinedopcode/ollama-acp/internal/mcpserver"
@@ -127,6 +128,28 @@ func main() {
 	}
 }
 
+// buildArtifactStore constructs a shared artifact store from the server config
+// when artifacts are enabled. The returned manager is opened against the
+// current working directory (project-local scoping) so the TUI path has a
+// usable store; in webui mode the same helper is called and the store is
+// additionally injected into the HTTP server. Returns nil when artifacts are
+// disabled or unconfigured.
+func buildArtifactStore(cfg *config.Config) *artifacts.Manager {
+	if cfg.Artifacts == nil || !cfg.Artifacts.Enabled {
+		return nil
+	}
+	store := artifacts.NewManager(cfg.Artifacts.ToArtifacts())
+	cwd, err := os.Getwd()
+	if err != nil {
+		cwd = ""
+	}
+	if err := store.Open(context.Background(), cwd); err != nil {
+		slog.Warn("artifacts store open failed", "error", err)
+		return nil
+	}
+	return store
+}
+
 // buildClient constructs an ACP client (external or in-process) for the active
 // model. It returns the client, the external binary path (empty in-process), and
 // any construction error.
@@ -165,6 +188,14 @@ func buildClient(cfg *llamington.Config, activeModel llamington.ModelConfig, ext
 		runner := mcpserver.NewSubagentRunner(registry)
 		registry.SetSubagentRunner(runner)
 		subagentOpts = append(subagentOpts, llamington.WithSubagentRunner(runner))
+	}
+
+	// Build a shared artifact store when artifacts are enabled. In the TUI
+	// path there is no HTTP server, so the store is only used by the agent's
+	// artifact.* tools (create returns a file path + relative URL). In webui
+	// mode the store is also injected into the HTTP server.
+	if store := buildArtifactStore(serverCfg); store != nil {
+		subagentOpts = append(subagentOpts, llamington.WithArtifactStore(store))
 	}
 
 	client, err := llamington.NewInProcessClient(serverCfg, teaChan, subagentOpts...)
@@ -371,6 +402,14 @@ func runWebUI(cfg *llamington.Config, addr, devDir string) int {
 	serverCfg := cfg.ForModel(activeModel)
 
 	srv := webui.New(serverCfg, addr, devDir)
+
+	// Build the shared artifact store and inject it into the HTTP server so
+	// /artifact/<uuid> is served. The same instance is injected into each
+	// per-connection engine inside the webui server's handleWebSocket.
+	if store := buildArtifactStore(serverCfg); store != nil {
+		srv.SetArtifactStore(store)
+	}
+
 	actualAddr, err := srv.Listen()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to start web UI server: %v\n", err)

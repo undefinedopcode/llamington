@@ -91,6 +91,15 @@ var defaultToolKinds = map[string]acp.ToolKind{
 	// Interactive — user always sees the dialog, so it's safe to auto-allow
 	"ask_user_question": acp.ToolKindRead,
 
+	// Artifact tools — publish/read/manage self-contained HTML documents.
+	// create/update mutate the artifact store (write files), read/list are
+	// auto-allow, delete is destructive and gated.
+	"artifact.read":   acp.ToolKindRead,
+	"artifact.list":   acp.ToolKindRead,
+	"artifact.create": acp.ToolKindEdit,
+	"artifact.update": acp.ToolKindEdit,
+	"artifact.delete": acp.ToolKindDelete,
+
 	// Subagent — spawns a child agent session. Classified as read so it does not
 	// require permission gating at the parent: the child session enforces its own
 	// permissions on the tools it actually runs. Nesting depth is capped in the

@@ -117,6 +117,10 @@ type InitializeResponse struct {
 	AgentCapabilities *AgentCapabilities `json:"agentCapabilities,omitempty"`
 	AgentInfo         *Implementation    `json:"agentInfo,omitempty"`
 	AuthMethods       []AuthMethod       `json:"authMethods"`
+	// Model is the active model name at startup, surfaced so a UI can show
+	// which model it is talking to before the first turn. Non-standard ACP
+	// extension; standard clients ignore it.
+	Model string `json:"model,omitempty"`
 }
 
 // ClientCapabilities declares what the client can do.
@@ -386,8 +390,9 @@ type SessionUpdate struct {
 	RawInput   json.RawMessage `json:"rawInput,omitempty"`
 	RawOutput  json.RawMessage `json:"rawOutput,omitempty"`
 	// Context info fields (for context_info updates)
-	EstimatedTokens int `json:"estimatedTokens,omitempty"`
-	MaxTokens       int `json:"maxTokens,omitempty"`
+	EstimatedTokens int    `json:"estimatedTokens,omitempty"`
+	MaxTokens       int    `json:"maxTokens,omitempty"`
+	Model           string `json:"model,omitempty"`
 }
 
 // ToolCallContent wraps content for tool call updates.

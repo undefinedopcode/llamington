@@ -144,8 +144,8 @@ func TestInitializeResponseShape(t *testing.T) {
 	if out.ProtocolVersion != acp.ProtocolVersion {
 		t.Errorf("protocolVersion = %q, want %q", out.ProtocolVersion, acp.ProtocolVersion)
 	}
-	if out.AgentInfo == nil || out.AgentInfo.Name != agentName {
-		t.Errorf("agentInfo = %+v, want name %q", out.AgentInfo, agentName)
+	if out.AgentInfo == nil || out.AgentInfo.Name != "Llamington" {
+		t.Errorf("agentInfo = %+v, want name %q", out.AgentInfo, "Llamington")
 	}
 	if out.AgentCapabilities == nil || out.AgentCapabilities.PromptCapabilities == nil ||
 		!out.AgentCapabilities.PromptCapabilities.Text {

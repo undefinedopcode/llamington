@@ -14,11 +14,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
 
+	"github.com/undefinedopcode/ollama-acp/internal/artifacts"
 	"github.com/undefinedopcode/ollama-acp/internal/clientops"
 	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/internal/core"
@@ -32,14 +34,15 @@ var embeddedFrontend embed.FS
 
 // Server serves the web UI over HTTP.
 type Server struct {
-	cfg       *config.Config
-	devDir    string // non-empty = serve from disk (dev mode)
-	addr      string
-	listener  net.Listener
-	httpSrv   *http.Server
-	upgrader  websocket.Upgrader
-	mu        sync.Mutex
-	closed    bool
+	cfg           *config.Config
+	devDir        string // non-empty = serve from disk (dev mode)
+	addr          string
+	listener      net.Listener
+	httpSrv       *http.Server
+	upgrader      websocket.Upgrader
+	artifactStore *artifacts.Manager // shared; serves /artifact/<uuid>
+	mu            sync.Mutex
+	closed        bool
 }
 
 // New creates a new web UI server. If devDir is non-empty, static files are
@@ -56,7 +59,14 @@ func New(cfg *config.Config, addr, devDir string) *Server {
 	}
 }
 
-// Listen starts the HTTP server on the configured address. If addr is empty,
+// SetArtifactStore injects the shared artifact store. When set, the server
+// serves artifact documents at /artifact/<uuid>. Must be called before
+// Listen. The same instance must be injected into each engine via
+// engine.SetArtifactStore so artifacts are visible process-wide.
+func (s *Server) SetArtifactStore(store *artifacts.Manager) {
+	s.artifactStore = store
+}
+
 // it binds to a random available port on localhost. Returns the actual address
 // the server is listening on.
 func (s *Server) Listen() (string, error) {
@@ -73,6 +83,9 @@ func (s *Server) Listen() (string, error) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", s.handleWebSocket)
+	if s.artifactStore != nil {
+		mux.HandleFunc("/artifact/", s.handleArtifact)
+	}
 	mux.HandleFunc("/", s.handleStatic)
 
 	s.httpSrv = &http.Server{
@@ -191,6 +204,38 @@ func (s *Server) serveEmbedded(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// handleArtifact serves a self-contained HTML artifact by UUID at
+// handleArtifact serves a self-contained HTML artifact by UUID at
+// /artifact/<uuid>. The UUID is the filename stem of the artifact's HTML
+// file; the store resolves it to an absolute path. No SPA fallback: a missing
+// or malformed UUID yields a 404. The response is always text/html with a
+// short cache (artifacts are immutable per UUID; updates rewrite the file but
+// the content is self-contained so a stale short cache is harmless).
+func (s *Server) handleArtifact(w http.ResponseWriter, r *http.Request) {
+	if s.artifactStore == nil || !s.artifactStore.Enabled() {
+		http.NotFound(w, r)
+		return
+	}
+	// Path is "/artifact/<uuid>"; strip the prefix and any trailing slash/query.
+	rest := strings.TrimPrefix(r.URL.Path, "/artifact/")
+	rest = strings.TrimSuffix(rest, "/")
+	if rest == "" {
+		http.NotFound(w, r)
+		return
+	}
+	uuid := rest
+	filePath, ok := s.artifactStore.Resolve(uuid)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "private, max-age=10")
+	http.ServeFile(w, r, filePath)
+}
+
+// handleWebSocket upgrades an HTTP connection to a WebSocket and bridges it to
+
 // handleWebSocket upgrades an HTTP connection to a WebSocket and bridges it to
 // an in-process ACP engine. Each WebSocket connection gets its own engine
 // instance, so multiple browser tabs are independent sessions.
@@ -220,6 +265,14 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		runner := mcpserver.NewSubagentRunner(registry)
 		registry.SetSubagentRunner(runner)
 		engine.SetSubagentRunner(runner)
+	}
+
+	// Inject the shared artifact store so this connection's agent gets the
+	// artifact.* tools. The store is shared across all connections (and with
+	// the /artifact/<uuid> HTTP route), so artifacts created in one tab are
+	// visible to the others.
+	if s.artifactStore != nil {
+		engine.SetArtifactStore(s.artifactStore)
 	}
 
 	// Set up the transport: two io.Pipe pairs connecting the engine to our

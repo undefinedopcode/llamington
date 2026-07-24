@@ -1,0 +1,421 @@
+/*
+ * Llamington artifacts — default theme.
+ * Injected into the <head> of artifacts created with style="default".
+ * Self-contained: no external imports, no web fonts, no external assets.
+ * Designed to read well on both light and dark (dark by default) and to
+ * stay legible when printed.
+ *
+ * In addition to base typography, this stylesheet ships a small "editorial"
+ * component library so agents can publish crafted, richly laid-out documents
+ * (hero headers, tables of contents, numbered sections, accent cards, callout
+ * boxes, pull quotes, grids, and footers) without writing inline <style>.
+ * The component class names are advertised to the model in the system prompt's
+ * "## Artifacts" section.
+ */
+:root {
+  --bg: #0b0f1a;
+  --bg-panel: #131a2b;
+  --text: #e6ebf5;
+  --text-muted: #9aa6c0;
+  --accent: #6ea8ff;
+  --accent-2: #b07cff;
+  --rule: #2a3450;
+  --gold: #e8c46a;
+  --crimson: #e0566f;
+  --code-bg: #0f1626;
+  /* semantic callout accents */
+  --info: #6ea8ff;
+  --tip: #5cc98a;
+  --warn: #e8c46a;
+  --danger: #e0566f;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #fbfbfd;
+    --bg-panel: #f2f4f8;
+    --text: #1c2333;
+    --text-muted: #5b6680;
+    --accent: #2b6cb0;
+    --accent-2: #6b46c1;
+    --rule: #d8dde8;
+    --gold: #946706;
+    --crimson: #c53050;
+    --code-bg: #eef1f6;
+    --info: #2b6cb0;
+    --tip: #2f855a;
+    --warn: #946706;
+    --danger: #c53050;
+  }
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background:
+    radial-gradient(1200px 600px at 80% -10%, rgba(110,168,255,0.10), transparent 60%),
+    radial-gradient(900px 500px at 10% 110%, rgba(176,124,255,0.10), transparent 60%),
+    var(--bg);
+  color: var(--text);
+  font-family: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Palatino, Georgia, serif;
+  line-height: 1.7;
+  font-size: 18px;
+}
+.page { max-width: 820px; margin: 0 auto; padding: 0 24px 96px; }
+
+/* ------------------------------------------------------------------ *
+ * Hero header
+ * ------------------------------------------------------------------ */
+header.hero {
+  padding: 72px 0 40px;
+  text-align: center;
+  border-bottom: 1px solid var(--rule);
+}
+header.hero h1 {
+  font-size: clamp(34px, 6vw, 56px);
+  line-height: 1.08;
+  margin: 0 0 14px;
+  letter-spacing: -0.01em;
+  background: linear-gradient(180deg, var(--text), var(--text-muted));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.eyebrow {
+  display: inline-block;
+  font-family: "SF Mono", "Fira Code", ui-monospace, monospace;
+  font-size: 12px;
+  letter-spacing: 0.28em;
+  text-transform: uppercase;
+  color: var(--accent);
+  margin-bottom: 18px;
+}
+.subtitle {
+  color: var(--text-muted);
+  font-size: 17px;
+  margin: 0 auto;
+  max-width: 560px;
+}
+.meta {
+  margin-top: 22px;
+  font-family: "SF Mono", "Fira Code", ui-monospace, monospace;
+  font-size: 12px;
+  color: var(--text-muted);
+  letter-spacing: 0.06em;
+}
+.meta span + span::before { content: " · "; color: var(--rule); }
+
+/* ------------------------------------------------------------------ *
+ * Table of contents
+ * ------------------------------------------------------------------ */
+nav.toc {
+  margin: 32px 0 8px;
+  padding: 18px 22px;
+  background: var(--bg-panel);
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+}
+nav.toc h2 {
+  font-family: "SF Mono", "Fira Code", ui-monospace, monospace;
+  font-size: 11px;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: var(--accent);
+  margin: 0 0 12px;
+  padding: 0;
+  border: none;
+}
+nav.toc ol,
+nav.toc ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  columns: 2;
+  column-gap: 24px;
+}
+nav.toc li { break-inside: avoid; margin: 4px 0; }
+nav.toc a {
+  color: var(--text);
+  text-decoration: none;
+  font-size: 15px;
+  border-bottom: 1px solid transparent;
+  transition: color .15s, border-color .15s;
+}
+nav.toc a:hover { color: var(--accent); border-color: var(--accent); }
+
+/* ------------------------------------------------------------------ *
+ * Sections & headings
+ * ------------------------------------------------------------------ */
+section { padding: 40px 0 8px; border-bottom: 1px solid var(--rule); }
+section:last-of-type { border-bottom: none; }
+h2 {
+  font-size: 30px;
+  margin: 0 0 6px;
+  padding: 0;
+  border: none;
+  letter-spacing: -0.01em;
+}
+/* numbered headings: <h2><span class="num">01</span>Title</h2> */
+h2 .num {
+  display: inline-block;
+  width: 1.6em;
+  color: var(--accent-2);
+  font-family: "SF Mono", "Fira Code", ui-monospace, monospace;
+  font-size: 0.7em;
+  vertical-align: 0.18em;
+}
+h3 { font-size: 21px; margin: 28px 0 4px; color: #cdd6ee; }
+@media (prefers-color-scheme: light) { h3 { color: #2c3a5a; } }
+h4 { font-size: 18px; margin: 20px 0 4px; color: var(--gold); }
+p { margin: 12px 0; }
+a { color: var(--accent); }
+ul, ol { padding-left: 1.5em; }
+li { margin: 6px 0; }
+
+/* ------------------------------------------------------------------ *
+ * Code & quotes
+ * ------------------------------------------------------------------ */
+code {
+  font-family: "SF Mono", "Fira Code", ui-monospace, "Cascadia Code", Menlo, Consolas, monospace;
+  font-size: 0.9em;
+  background: var(--code-bg);
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+}
+pre {
+  background: var(--code-bg);
+  padding: 16px 18px;
+  border-radius: 8px;
+  overflow-x: auto;
+  border: 1px solid var(--rule);
+}
+pre code { background: none; padding: 0; }
+blockquote {
+  margin: 20px 0;
+  padding: 14px 20px;
+  border-left: 3px solid var(--accent-2);
+  background: rgba(176, 124, 255, 0.06);
+  border-radius: 0 8px 8px 0;
+  color: var(--text-muted);
+  font-style: italic;
+}
+/* pull quote: <blockquote class="pull-quote">…</blockquote> */
+blockquote.pull-quote {
+  margin: 24px 0;
+  padding: 18px 22px;
+  border-left: 3px solid var(--crimson);
+  background: rgba(224, 86, 111, 0.06);
+  border-radius: 0 8px 8px 0;
+  font-style: italic;
+  color: var(--text);
+  font-size: 1.05em;
+}
+blockquote.pull-quote cite {
+  display: block;
+  margin-top: 8px;
+  font-style: normal;
+  font-size: 0.85em;
+  color: var(--text-muted);
+}
+
+/* ------------------------------------------------------------------ *
+ * Tables
+ * ------------------------------------------------------------------ */
+table { border-collapse: collapse; width: 100%; margin: 16px 0; }
+th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--rule); }
+th { color: var(--gold); }
+hr { border: none; border-top: 1px solid var(--rule); margin: 32px 0; }
+
+/* ------------------------------------------------------------------ *
+ * Cards, grids & accent ("series") cards
+ * ------------------------------------------------------------------ */
+.card {
+  padding: 18px;
+  background: var(--bg-panel);
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  margin: 16px 0;
+}
+.card h4 { margin: 6px 0 8px; color: var(--gold); font-size: 17px; }
+.card p:last-child { margin-bottom: 0; }
+/* small uppercase label, e.g. <div class="label">Series 1–3</div> */
+.label {
+  font-family: "SF Mono", "Fira Code", ui-monospace, monospace;
+  font-size: 11px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+/* inline tag, e.g. <h3>Title <span class="tag">subtitle</span></h3> */
+.tag {
+  font-family: "SF Mono", "Fira Code", ui-monospace, monospace;
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-left: 8px;
+  font-weight: normal;
+}
+/* accent-bordered narrative card: <div class="series">…</div> */
+.series {
+  margin: 18px 0;
+  padding: 20px 22px;
+  background: linear-gradient(180deg, rgba(110,168,255,0.05), transparent);
+  border: 1px solid var(--rule);
+  border-left: 3px solid var(--accent);
+  border-radius: 0 10px 10px 0;
+}
+.series h3 { margin-top: 0; }
+.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.grid-2 > .card,
+.grid-3 > .card { margin: 0; }
+
+/* ------------------------------------------------------------------ *
+ * Key-item lists with diamond markers
+ *   <ul class="charlist"><li><span class="name">…</span> <span class="actor">…</span></li></ul>
+ * ------------------------------------------------------------------ */
+ul.charlist,
+ol.charlist {
+  margin: 16px 0;
+  padding: 0;
+  list-style: none;
+}
+.charlist > li {
+  margin: 14px 0;
+  padding-left: 20px;
+  position: relative;
+}
+.charlist > li::before {
+  content: "";
+  position: absolute;
+  left: 0; top: 0.7em;
+  width: 8px; height: 8px;
+  background: var(--accent-2);
+  transform: rotate(45deg);
+  opacity: 0.7;
+}
+.charlist .name { color: var(--text); font-weight: 600; }
+.charlist .actor { color: var(--text-muted); font-size: 14px; }
+
+/* ------------------------------------------------------------------ *
+ * Callouts & info boxes
+ *   <div class="callout">…</div>            — neutral side note
+ *   <div class="callout info">…</div>       — informational
+ *   <div class="callout tip">…</div>        — helpful tip
+ *   <div class="callout warning">…</div>    — caution
+ *   <div class="callout danger">…</div>     — critical / destructive
+ * Add a title with <div class="callout-title">Title</div> as the first child.
+ * ------------------------------------------------------------------ */
+.callout {
+  margin: 18px 0;
+  padding: 16px 20px;
+  border: 1px solid var(--rule);
+  border-left: 3px solid var(--accent);
+  border-radius: 0 10px 10px 0;
+  background: var(--bg-panel);
+}
+.callout.crimson { border-left-color: var(--crimson); }
+.callout.info    { border-left-color: var(--info); }
+.callout.tip     { border-left-color: var(--tip); }
+.callout.warning { border-left-color: var(--warn); }
+.callout.danger  { border-left-color: var(--danger); }
+.callout-title {
+  font-family: "SF Mono", "Fira Code", ui-monospace, monospace;
+  font-size: 11px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+.callout.info    .callout-title { color: var(--info); }
+.callout.tip     .callout-title { color: var(--tip); }
+.callout.warning .callout-title { color: var(--warn); }
+.callout.danger  .callout-title { color: var(--danger); }
+.callout > p:first-child { margin-top: 0; }
+.callout > p:last-child { margin-bottom: 0; }
+
+/* ------------------------------------------------------------------ *
+ * Finale / stamped callout — for closing arguments or key takeaways
+ *   <div class="finale"><div class="stamp">Verdict</div><p>…</p></div>
+ * ------------------------------------------------------------------ */
+.finale {
+  margin: 18px 0;
+  padding: 22px 24px;
+  border: 1px solid var(--crimson);
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(224,86,111,0.08), transparent);
+}
+.finale .stamp {
+  font-family: "SF Mono", "Fira Code", ui-monospace, monospace;
+  font-size: 11px;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--crimson);
+}
+.finale p { margin: 8px 0 0; }
+.finale p:last-child { margin-bottom: 0; }
+
+/* ------------------------------------------------------------------ *
+ * Footer
+ * ------------------------------------------------------------------ */
+footer.foot {
+  margin-top: 48px;
+  padding-top: 24px;
+  border-top: 1px solid var(--rule);
+  color: var(--text-muted);
+  font-size: 14px;
+  text-align: center;
+}
+
+/* ------------------------------------------------------------------ *
+ * Light-mode overrides for crafted components
+ * ------------------------------------------------------------------ */
+@media (prefers-color-scheme: light) {
+  body {
+    background:
+      radial-gradient(1200px 600px at 80% -10%, rgba(43,108,176,0.08), transparent 60%),
+      radial-gradient(900px 500px at 10% 110%, rgba(107,70,193,0.08), transparent 60%),
+      var(--bg);
+  }
+  .series {
+    background: linear-gradient(180deg, rgba(43,108,176,0.05), transparent);
+  }
+  blockquote.pull-quote {
+    background: rgba(197,48,80,0.06);
+  }
+  .finale {
+    background: linear-gradient(180deg, rgba(197,48,80,0.08), transparent);
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * Responsive
+ * ------------------------------------------------------------------ */
+@media (max-width: 600px) {
+  body { font-size: 17px; }
+  nav.toc ol,
+  nav.toc ul { columns: 1; }
+  .grid-2,
+  .grid-3 { grid-template-columns: 1fr; }
+}
+
+/* ------------------------------------------------------------------ *
+ * Print — keep crafted documents clean and ink-friendly
+ * ------------------------------------------------------------------ */
+@media print {
+  body {
+    background: #fff;
+    color: #000;
+    font-size: 11pt;
+  }
+  .page { max-width: none; padding: 0; }
+  a { color: #000; text-decoration: underline; }
+  header.hero h1 {
+    background: none;
+    -webkit-background-clip: initial;
+    background-clip: initial;
+    color: #000;
+  }
+  pre, blockquote, .card, .callout, .series, .finale, nav.toc {
+    border-color: #ccc;
+    background: none;
+  }
+}

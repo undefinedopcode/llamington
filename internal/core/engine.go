@@ -28,7 +28,7 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/version"
 )
 
-const agentName = "ollama-acp"
+const agentName = "Llamington"
 
 var agentVersion = version.Version
 
@@ -48,6 +48,16 @@ type Engine struct {
 	// core). The composition root (cmd/llamington, cmd/ollama-acp) constructs
 	// the adapter and calls SetSubagentRunner before Bind/Serve.
 	subagentRunner bridge.SubagentRunner
+
+	// artifactStore, when set before Bind, is injected into the bridge so the
+	// built-in artifact.* tools can create/read/list/update/delete self-
+	// contained HTML documents served at /artifact/<uuid> by the web UI. It is
+	// a bridge.ArtifactStore (interface) so core never imports the concrete
+	// *artifacts.Manager — mirroring the subagentRunner seam. The composition
+	// root constructs the shared manager and calls SetArtifactStore before
+	// Bind/Serve. A single shared instance is meant to back both the HTTP
+	// server and every engine so artifacts are visible process-wide.
+	artifactStore bridge.ArtifactStore
 
 	// bridge is created lazily in Bind because it needs the transport.Handler
 	// for the client-callback direction. Only one Bind per Engine is expected.
@@ -95,6 +105,13 @@ func (e *Engine) Notifier() *notify.Notifier { return e.notifier }
 // does not own the runner; the caller is responsible for its lifecycle.
 func (e *Engine) SetSubagentRunner(r bridge.SubagentRunner) { e.subagentRunner = r }
 
+// SetArtifactStore injects the shared artifact store so the bridge's built-in
+// artifact.* tools can publish and manage self-contained HTML documents. It
+// must be called before Bind/Serve. Pass nil to disable the artifact tools.
+// The engine does not own the store; the caller is responsible for its
+// lifecycle (the same instance should be shared with the web UI's HTTP route).
+func (e *Engine) SetArtifactStore(s bridge.ArtifactStore) { e.artifactStore = s }
+
 // Bind constructs the bridge over the given handler and registers all ACP
 // method handlers onto it. The handler may be backed by ANY transport — the
 // process stdio or an in-memory io.Pipe pair — which is the seam ARCH-2 uses
@@ -111,6 +128,7 @@ func (e *Engine) Bind(handler *transport.Handler) {
 		Notifier:          e.notifier,
 		MaxSubagentDepth:  e.cfg.MaxSubagentDepth,
 		SubagentRunner:    e.subagentRunner,
+		ArtifactStore:     e.artifactStore,
 	})
 
 	// Configure RAG if enabled.

@@ -103,6 +103,21 @@ type MemoryConfig struct {
 	MaxEntries int `json:"maxEntries,omitempty" yaml:"maxEntries"`
 }
 
+// ArtifactsConfig holds settings for the artifact store — self-contained HTML
+// documents the agent publishes at /artifact/<uuid> via the web UI. See
+// internal/artifacts.
+type ArtifactsConfig struct {
+	// Enabled controls whether the artifact store is active.
+	Enabled bool `json:"enabled" yaml:"enabled"`
+
+	// Dir overrides the on-disk root for global artifacts. When empty, the
+	// global store lives under ~/.llamington/artifacts/.
+	Dir string `json:"dir,omitempty" yaml:"dir"`
+
+	// MaxSizeKB is the soft cap on the HTML body size of a single artifact.
+	MaxSizeKB int `json:"maxSizeKb,omitempty" yaml:"maxSizeKb"`
+}
+
 // AutoModeConfig holds LLM risk-assessment auto-approval settings. When enabled,
 // bash commands that aren't auto-approved by allowedBashPrefixes are classified
 // by an LLM risk assessor: safe commands run automatically, unsafe ones are
@@ -282,6 +297,10 @@ type Config struct {
 	// Memory holds persistent agent memory settings.
 	Memory *MemoryConfig `json:"memory,omitempty" yaml:"memory"`
 
+	// Artifacts holds artifact store settings (self-contained HTML documents
+	// served at /artifact/<uuid> by the web UI).
+	Artifacts *ArtifactsConfig `json:"artifacts,omitempty" yaml:"artifacts"`
+
 	// AutoMode configures the LLM risk-assessment auto-approval mode.
 	AutoMode *AutoModeConfig `json:"autoMode,omitempty" yaml:"autoMode"`
 
@@ -338,6 +357,10 @@ func DefaultConfig() *Config {
 			TaskHalfLifeDays: 2,
 			DedupSimilarity:  0.85,
 			MaxEntries:       1000,
+		},
+		Artifacts: &ArtifactsConfig{
+			Enabled:   true,
+			MaxSizeKB: 256,
 		},
 		Notifications: &NotificationsConfig{
 			Enabled:           true,
@@ -411,6 +434,14 @@ func finalizeDefaults(cfg *Config) {
 		}
 		if cfg.Memory.MaxEntries == 0 {
 			cfg.Memory.MaxEntries = d.MaxEntries
+		}
+	}
+
+	if cfg.Artifacts == nil {
+		cfg.Artifacts = defaults.Artifacts
+	} else if d := defaults.Artifacts; d != nil {
+		if cfg.Artifacts.MaxSizeKB == 0 {
+			cfg.Artifacts.MaxSizeKB = d.MaxSizeKB
 		}
 	}
 

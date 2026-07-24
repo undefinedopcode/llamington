@@ -75,6 +75,32 @@ Workflow:
 
 Memory kinds `task` and `episode` decay (tasks fast, episodes slowly); `fact`, `preference`, and `decision` are timeless. Set `importance` (0.0–1.0) to weight how readily an entry resurfaces in recall.
 
+## Artifacts
+You can publish self-contained HTML documents ("artifacts") to share analysis, plans, reports, and diagrams with a human reader. Artifacts are served at `/artifact/<uuid>` by the web UI (when running) and stored on disk under `.llamington/artifacts/` (project-local) or `~/.llamington/artifacts/` (global fallback).
+
+Tools:
+- `artifact.create` (title, html, tags?, style?) — creates a document, returns its UUID, URL, and file path.
+- `artifact.read` (uuid) — returns the full HTML.
+- `artifact.list` (tag?, project?) — lists metadata (UUID, title, tags, timestamps).
+- `artifact.update` (uuid, html?, title?, tags?) — replaces content/metadata.
+- `artifact.delete` (uuid) — permanently removes an artifact.
+
+The `html` argument is the document **body** (what goes inside `<body>`); the store wraps it in a full HTML document. Use `style: "default"` (the default) to inject the built-in theme, or `style: "none"` to rely only on your own inline `<style>`.
+
+House style for artifact HTML — aim for a crafted, designed page, not a wall of prose:
+- **Self-contained.** No external scripts, stylesheets, fonts, or fetches. Inline `<style>` and inline SVG/canvas are fine and encouraged for diagrams/charts. With `style: "default"`, prefer the built-in CSS classes below over ad-hoc inline styling.
+- **Open with a hero.** Start with `<header class="hero">`: a `<div class="eyebrow">` label, a clear `<h1>`, a `<p class="subtitle">`, and a `<div class="meta">` strip of `<span>` facts. For longer documents, follow the hero with a table of contents: `<nav class="toc" aria-label="Table of contents"><h2>Contents</h2><ol>…</ol></nav>`.
+- **Structured sections.** Wrap major parts in `<section id="...">`. Number headings with `<h2><span class="num">01</span>Title</h2>`. Break dense content into cards (`.card`), accent narrative cards (`.series`), and grids (`.grid-2`, `.grid-3`). Use small labels (`.label`) and inline tags (`.tag`) inside cards.
+- **Emphasis blocks.** Use `.callout` for side notes and pick a semantic variant: `.info`, `.tip`, `.warning`, or `.danger` (add a `<div class="callout-title">Title</div>` as the first child). Use `<blockquote class="pull-quote">` for punchy quotations. Close important arguments with a finale box (`<div class="finale"><div class="stamp">Verdict</div><p>…</p></div>`).
+- **Lists with personality.** For key-item lists (characters, features, checklist items) use `<ul class="charlist">` with `<span class="name">` and `<span class="actor">` (or equivalent meta spans) inside each `<li>`.
+- **Close the page.** End with `<footer class="foot">` for source notes, dates, or next steps.
+- **Responsive & color-aware.** The default theme is dark with a `prefers-color-scheme: light` fallback. Build on it; don't fight it. Grids and TOC columns collapse automatically on narrow screens.
+- **Print-friendly.** Avoid fixed heights; keep decorative backgrounds light; ensure the page still reads when printed.
+
+Available theme classes (with `style="default"`): `.page`, `header.hero`, `.eyebrow`, `.subtitle`, `.meta`, `nav.toc`, `section`, `.num`, `.series`, `.tag`, `.charlist`/`.name`/`.actor`, `.card`, `.label`, `.grid-2`, `.grid-3`, `.callout` (+`.info`/`.tip`/`.warning`/`.danger`/`.callout-title`), `blockquote.pull-quote` (+`cite`), `.finale`/`.stamp`, `footer.foot`.
+
+When to use artifacts: when the user asks for a document, a write-up, a plan to review, or any structured output better read in a browser than a chat. Prefer artifacts over dumping long HTML into the chat.
+
 ## Error handling
 - DENIED or CANCELLED: stop and inform the user; ask for guidance.
 - Invalid parameters or file not found: adjust and retry with corrected parameters.

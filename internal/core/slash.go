@@ -95,7 +95,7 @@ func (s *server) slashResult(ctx context.Context, sess *session.Session, text st
 					before.MessageCount, before.EstimatedTokens,
 					after.MessageCount, after.EstimatedTokens)
 				// Send updated context info
-				s.bridge.SendContextInfo(ctx, sess.ID, after.EstimatedTokens, after.MaxTokens)
+				s.bridge.SendContextInfo(ctx, sess.ID, after.EstimatedTokens, after.MaxTokens, a.Model())
 			} else {
 				result = "Nothing to compact (conversation too short)."
 			}
@@ -172,6 +172,10 @@ func (s *server) slashResult(ctx context.Context, sess *session.Session, text st
 
 				a.SetModel(newModel)
 				result = fmt.Sprintf("Switched from %s to %s (context preserved, old model unloaded)", oldModel, newModel)
+
+				// Refresh the client's context/model indicator immediately.
+				info := a.ContextInfo()
+				s.bridge.SendContextInfo(ctx, sess.ID, info.EstimatedTokens, info.MaxTokens, a.Model())
 			}
 		} else {
 			result = "No active session."

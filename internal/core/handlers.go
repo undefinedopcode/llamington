@@ -106,6 +106,7 @@ func (s *server) handleInitialize(ctx context.Context, params json.RawMessage) (
 			Version: agentVersion,
 		},
 		AuthMethods: []acp.AuthMethod{}, // No auth required
+		Model:       s.engine.cfg.Model,
 	}
 
 	return resp, nil
@@ -625,7 +626,7 @@ func (s *server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 			// Refresh TUI status bar token count
 			if a := sess.Agent(); a != nil {
 				info := a.ContextInfo()
-				s.bridge.SendContextInfo(ctx, sess.ID, info.EstimatedTokens, info.MaxTokens)
+				s.bridge.SendContextInfo(ctx, sess.ID, info.EstimatedTokens, info.MaxTokens, a.Model())
 			}
 			// Notify user
 			s.bridge.SendCommandOutput(ctx, sess.ID,
@@ -658,7 +659,7 @@ func (s *server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 	// Send context usage info after prompt completes
 	if a := sess.Agent(); a != nil {
 		info := a.ContextInfo()
-		s.bridge.SendContextInfo(ctx, sess.ID, info.EstimatedTokens, info.MaxTokens)
+		s.bridge.SendContextInfo(ctx, sess.ID, info.EstimatedTokens, info.MaxTokens, a.Model())
 	}
 
 	s.bridge.NotifyTurnEnd(stopReason, nil)

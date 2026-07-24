@@ -185,6 +185,62 @@ export function isReplaceLines(name: string): boolean { return name.toLowerCase(
 export function isInsert(name: string): boolean { return name.toLowerCase().includes('insert'); }
 export function isSubagent(name: string): boolean { return name.toLowerCase().includes('subagent'); }
 
+// ---- Collapsed-row summary ----
+
+// A one-line summary of what a tool call did, shown inline on the collapsed
+// tool header so you can follow a session without expanding every card:
+// the command for Bash, the path for reads/edits, the pattern for greps, etc.
+// `adds`/`dels` are set for edit-like tools so the header can show +N −M.
+export interface ToolSummary { text: string; adds?: number; dels?: number; }
+
+function firstLine(s: string): string {
+  const i = s.indexOf('\n');
+  return i >= 0 ? s.slice(0, i) : s;
+}
+
+// Count inserted/deleted lines between two strings via the shared diff.
+function countDiff(oldStr: string, newStr: string): { adds: number; dels: number } {
+  let adds = 0, dels = 0;
+  for (const op of diffLines(oldStr, newStr)) {
+    if (op.kind === 'insert') adds++;
+    else if (op.kind === 'delete') dels++;
+  }
+  return { adds, dels };
+}
+
+export function toolSummary(tc: { title: string; rawInput: string; rawOutput: string }): ToolSummary {
+  const name = tc.title;
+  const filePath = () => extractJSONField(tc.rawInput, 'file_path') || extractJSONField(tc.rawInput, 'path');
+
+  if (isBash(name)) return { text: firstLine(extractJSONField(tc.rawInput, 'command')) };
+
+  if (isEdit(name)) {
+    const { adds, dels } = countDiff(extractJSONField(tc.rawInput, 'old_string'), extractJSONField(tc.rawInput, 'new_string'));
+    return { text: shortPath(filePath()), adds, dels };
+  }
+  if (isReplaceLines(name)) {
+    const { adds, dels } = countDiff(extractJSONField(tc.rawOutput, 'old_content'), extractJSONField(tc.rawInput, 'new_content'));
+    return { text: shortPath(filePath()), adds, dels };
+  }
+  if (isInsert(name)) {
+    const { adds } = countDiff('', extractJSONField(tc.rawInput, 'content'));
+    return { text: shortPath(filePath()), adds, dels: 0 };
+  }
+  if (isWrite(name)) {
+    const { adds } = countDiff('', extractJSONField(tc.rawInput, 'content'));
+    return { text: shortPath(filePath()), adds, dels: 0 };
+  }
+  if (isRead(name)) return { text: shortPath(filePath()) };
+
+  const lower = name.toLowerCase();
+  if (lower.includes('grep') || lower.includes('glob') || lower.includes('tree')) {
+    return { text: extractJSONField(tc.rawInput, 'pattern') || extractJSONField(tc.rawInput, 'query') || extractJSONField(tc.rawInput, 'path') };
+  }
+  if (isSubagent(name)) return { text: firstLine(extractJSONField(tc.rawInput, 'prompt')) };
+
+  return { text: '' };
+}
+
 // shortenToolName mirrors the TUI's shortenToolName so the web UI shows friendly
 // tool names ("Subagent", "Bash", ...) instead of the raw tool identifier.
 export function shortenToolName(title: string): string {

@@ -2,6 +2,7 @@ package config
 
 import (
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/artifacts"
 	"github.com/undefinedopcode/ollama-acp/internal/memory"
 	"github.com/undefinedopcode/ollama-acp/internal/rag"
 )
@@ -76,6 +77,19 @@ func (c *AutoModeConfig) ToSessionConfig() *acp.SessionAutoModeConfig {
 		TimeoutMs:                c.TimeoutMs,
 		AllowConfidenceThreshold: c.AllowConfidenceThreshold,
 		DenyPatterns:             c.DenyPatterns,
+	}
+}
+
+// ToArtifacts converts the unified artifacts settings into the internal
+// artifacts.Config. Returns the zero config for a nil receiver.
+func (c *ArtifactsConfig) ToArtifacts() artifacts.Config {
+	if c == nil {
+		return artifacts.Config{}
+	}
+	return artifacts.Config{
+		Enabled:   c.Enabled,
+		Dir:       c.Dir,
+		MaxSizeKB: c.MaxSizeKB,
 	}
 }
 

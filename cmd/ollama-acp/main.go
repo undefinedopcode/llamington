@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/undefinedopcode/ollama-acp/internal/artifacts"
 	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/internal/core"
 	"github.com/undefinedopcode/ollama-acp/internal/mcpserver"
@@ -81,6 +82,24 @@ func main() {
 		runner := mcpserver.NewSubagentRunner(registry)
 		registry.SetSubagentRunner(runner)
 		engine.SetSubagentRunner(runner)
+	}
+
+	// Enable the built-in artifact tools by injecting a shared artifact store,
+	// unless the config disables it. The stdio path has no HTTP server, so
+	// artifact.create returns a file path + relative URL; an external host can
+	// serve the files if desired. Open against the current working directory
+	// for project-local scoping.
+	if cfg.Artifacts != nil && cfg.Artifacts.Enabled {
+		store := artifacts.NewManager(cfg.Artifacts.ToArtifacts())
+		cwd, err := os.Getwd()
+		if err != nil {
+			cwd = ""
+		}
+		if err := store.Open(context.Background(), cwd); err != nil {
+			slog.Warn("artifacts store open failed", "error", err)
+		} else {
+			engine.SetArtifactStore(store)
+		}
 	}
 
 	// Setup context with cancellation

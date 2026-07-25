@@ -9,6 +9,7 @@ import { Sidebar } from './components/Sidebar';
 import { Message } from './components/Message';
 import { Composer } from './components/Composer';
 import { PermissionDialog, QuestionDialog } from './components/Dialogs';
+import { ConfirmDialog } from './components/ConfirmDialog';
 import { PlanPanel } from './components/PlanPanel';
 import { useTheme } from './useTheme';
 import { useMessages, nextId } from './useMessages';
@@ -52,6 +53,7 @@ export default function App() {
     id: number | string | null;
     questions: AskUserQuestionRequest['questions'];
   } | null>(null);
+  const [showNewChatConfirm, setShowNewChatConfirm] = useState(false);
 
   const chatRef = useRef<HTMLDivElement>(null);
   const loadedForSessionRef = useRef<string | null>(null);
@@ -143,7 +145,7 @@ export default function App() {
     }
   }, [ws, streamingIdRef, setMessages]);
 
-  const startNewChat = useCallback(() => {
+  const doNewChat = useCallback(() => {
     setActiveSessionId(ws.sessionId);
     setMessages([]);
     streamingIdRef.current = null;
@@ -155,6 +157,15 @@ export default function App() {
       saveCache(ws.sessionId, []);
     }
   }, [ws, streamingIdRef, setMessages]);
+
+  const startNewChat = useCallback(() => {
+    // If there are messages, show a confirmation dialog first.
+    if (messages.length > 0) {
+      setShowNewChatConfirm(true);
+      return;
+    }
+    doNewChat();
+  }, [messages.length, doNewChat]);
 
   // Core send logic, extracted so both sendPrompt and handleRegenerate can use it.
   const doSend = useCallback(async (text: string, images: ImageSource[]) => {
@@ -354,6 +365,16 @@ export default function App() {
             ws.sendResponse(questionDialog.id, { answers: {} });
             setQuestionDialog(null);
           }}
+        />
+      )}
+      {showNewChatConfirm && (
+        <ConfirmDialog
+          title="Start new chat?"
+          message="This will clear the current conversation. You can still find it in the sidebar."
+          confirmLabel="New chat"
+          cancelLabel="Cancel"
+          onConfirm={() => { setShowNewChatConfirm(false); doNewChat(); }}
+          onCancel={() => setShowNewChatConfirm(false)}
         />
       )}
     </div>

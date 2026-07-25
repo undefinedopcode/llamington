@@ -322,6 +322,7 @@ export default function App() {
           pendingImages={pendingImages}
           onAttachImage={(img) => setPendingImages(prev => [...prev, img])}
           onClearImages={() => setPendingImages([])}
+          history={messages.filter(m => m.role === 'user').map(m => m.content)}
         />
       </main>
 

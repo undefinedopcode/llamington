@@ -15,6 +15,8 @@ interface Props {
   pendingImages: ImageSource[];
   onAttachImage: (img: ImageSource) => void;
   onClearImages: () => void;
+  /** Previously sent messages for Up/Down history navigation. */
+  history: string[];
 }
 
 // Monochrome inline icons — inherit currentColor, no emoji rendering quirks.
@@ -43,12 +45,14 @@ const BUILTINS: SlashCommand[] = [
 ];
 
 export const Composer = memo(function Composer({
-  value, onChange, onSend, onStop, disabled, pending, commands, pendingImages, onAttachImage, onClearImages,
+  value, onChange, onSend, onStop, disabled, pending, commands, pendingImages, onAttachImage, onClearImages, history,
 }: Props) {
   const taRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const [sel, setSel] = useState(0);
   const [dismissed, setDismissed] = useState(false);
+  const histIdx = useRef(-1); // -1 = not navigating history
+  const savedInput = useRef(''); // what was typed before navigating history
 
   // Auto-grow.
   useEffect(() => {
@@ -89,8 +93,55 @@ export const Composer = memo(function Composer({
         return;
       }
     }
+
+    // Input history navigation: Up/Down when the textarea is empty or at the
+    // start/end of its content, cycle through previously sent messages.
+    if (e.key === 'ArrowUp' && !e.shiftKey && history.length > 0) {
+      const ta = taRef.current;
+      if (!ta) return;
+      const atStart = ta.selectionStart === 0 && ta.selectionEnd === 0;
+      if (atStart || histIdx.current >= 0) {
+        e.preventDefault();
+        if (histIdx.current < 0) {
+          savedInput.current = value;
+          histIdx.current = history.length - 1;
+        } else if (histIdx.current > 0) {
+          histIdx.current--;
+        }
+        onChange(history[histIdx.current]);
+        return;
+      }
+    }
+    if (e.key === 'ArrowDown' && !e.shiftKey && histIdx.current >= 0) {
+      const ta = taRef.current;
+      if (!ta) return;
+      const atEnd = ta.selectionStart === ta.value.length && ta.selectionEnd === ta.value.length;
+      if (atEnd) {
+        e.preventDefault();
+        if (histIdx.current < history.length - 1) {
+          histIdx.current++;
+          onChange(history[histIdx.current]);
+        } else {
+          // Past the end: restore the saved input.
+          histIdx.current = -1;
+          onChange(savedInput.current);
+          savedInput.current = '';
+        }
+        return;
+      }
+    }
+
+    // Any other key resets history navigation.
+    if (histIdx.current >= 0 && e.key !== 'Shift' && e.key !== 'Control' && e.key !== 'Alt' && e.key !== 'Meta') {
+      histIdx.current = -1;
+      savedInput.current = '';
+    }
+
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
+      // Reset history navigation on send.
+      histIdx.current = -1;
+      savedInput.current = '';
       onSend();
     }
   };

@@ -320,7 +320,12 @@ export default function App() {
           <div className="topbar-title">{activeTitle}</div>
           <div className="topbar-right">
             {model && <span className="model-pill" title="Active model">{model}</span>}
-            {contextTokens > 0 && <span className="ctx-pill" title="Context usage">{contextTokens} / {maxTokens} tok</span>}
+            {contextTokens > 0 && maxTokens > 0 && (
+              <span className="ctx-pill" title={`Context: ${contextTokens} / ${maxTokens} tokens`}>
+                <span className="ctx-bar" style={{ width: `${Math.min(100, (contextTokens / maxTokens) * 100)}%` }} />
+                <span className="ctx-label">{contextTokens}/{maxTokens}</span>
+              </span>
+            )}
           </div>
         </header>
 

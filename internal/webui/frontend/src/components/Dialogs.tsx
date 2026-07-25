@@ -2,20 +2,24 @@
 
 import { memo, useState } from 'react';
 import type { PermissionOption, UserQuestion } from '../types';
+import { useFocusTrap } from '../useFocusTrap';
 
 interface PermissionDialogProps {
   toolName: string;
   rawInput?: string;
   options: PermissionOption[];
   onRespond: (optionId: string) => void;
+  onCancel?: () => void;
 }
 
 export const PermissionDialog = memo(function PermissionDialog({
-  toolName, rawInput, options, onRespond,
+  toolName, rawInput, options, onRespond, onCancel,
 }: PermissionDialogProps) {
+  const trapRef = useFocusTrap(true, onCancel);
+
   return (
     <div className="dialog-overlay">
-      <div className="dialog">
+      <div className="dialog" ref={trapRef} role="dialog" aria-modal="true" aria-label="Permission required">
         <h2>⚠ Permission required</h2>
         <p className="dialog-tool">
           <strong>{toolName}</strong> wants to run.
@@ -41,12 +45,14 @@ export const PermissionDialog = memo(function PermissionDialog({
 interface QuestionDialogProps {
   questions: UserQuestion[];
   onRespond: (answers: Record<string, string>) => void;
+  onCancel?: () => void;
 }
 
 export const QuestionDialog = memo(function QuestionDialog({
-  questions, onRespond,
+  questions, onRespond, onCancel,
 }: QuestionDialogProps) {
   const [answers, setAnswers] = useState<Record<number, string>>({});
+  const trapRef = useFocusTrap(true, onCancel);
 
   const pick = (qi: number, label: string) => {
     const next = { ...answers, [qi]: label };
@@ -61,7 +67,7 @@ export const QuestionDialog = memo(function QuestionDialog({
 
   return (
     <div className="dialog-overlay">
-      <div className="dialog">
+      <div className="dialog" ref={trapRef} role="dialog" aria-modal="true" aria-label="Question">
         {questions.map((q, qi) => (
           <div key={qi} className="q-block">
             <h3>{q.header}</h3>

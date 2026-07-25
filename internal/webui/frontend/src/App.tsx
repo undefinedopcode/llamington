@@ -496,10 +496,21 @@ export default function App() {
           rawInput={permissionDialog.rawInput}
           options={permissionDialog.options}
           onRespond={handlePermission}
+          onCancel={() => {
+            ws.sendResponse(permissionDialog.id, { outcome: { type: 'cancelled' } });
+            setPermissionDialog(null);
+          }}
         />
       )}
       {questionDialog && (
-        <QuestionDialog questions={questionDialog.questions} onRespond={handleQuestionAnswer} />
+        <QuestionDialog
+          questions={questionDialog.questions}
+          onRespond={handleQuestionAnswer}
+          onCancel={() => {
+            ws.sendResponse(questionDialog.id, { answers: {} });
+            setQuestionDialog(null);
+          }}
+        />
       )}
     </div>
   );

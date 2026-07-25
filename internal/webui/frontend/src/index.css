@@ -1559,3 +1559,204 @@ body {
   border-color: var(--accent);
   background: var(--bg-3);
 }
+
+/* ---- Print styles ---- */
+
+@media print {
+  /* Hide all chrome: sidebar, topbar, composer, plan panel, dialogs, toasts,
+     search bar, and action buttons. Only the conversation itself prints. */
+  .sidebar,
+  .topbar,
+  .composer,
+  .plan-panel,
+  .dialog-overlay,
+  .toast-container,
+  .search-bar,
+  .skip-link,
+  .msg-actions,
+  .tool-chevron,
+  .streaming-cursor,
+  .attach-strip,
+  .slash-menu,
+  .icon-btn,
+  .send-btn,
+  .new-chat-btn,
+  .theme-toggle,
+  .conn-dot,
+  .conv-delete,
+  .code-copy,
+  .code-bar,
+  .msg-copy,
+  .attach-clear,
+  .plan-tab,
+  .plan-close,
+  .plan-progress,
+  .plan-progress-text,
+  .error-boundary-actions,
+  .error-boundary-detail,
+  .drop-zone {
+    display: none !important;
+  }
+
+  /* Full-width, black-on-white for clean printing. */
+  body {
+    background: #fff;
+    color: #000;
+    font-size: 12pt;
+    line-height: 1.5;
+    -webkit-font-smoothing: auto;
+  }
+
+  .app {
+    display: block;
+    height: auto;
+  }
+
+  .main {
+    display: block;
+    height: auto;
+    overflow: visible;
+    background: #fff;
+  }
+
+  .chat {
+    overflow: visible;
+    padding: 0;
+    height: auto;
+  }
+
+  /* Messages: remove backgrounds, borders, and shadows. */
+  .msg-row {
+    max-width: 100%;
+    padding: 6px 0;
+    margin: 0;
+  }
+
+  .msg-bubble {
+    background: none !important;
+    border: none !important;
+    padding: 4px 0;
+    border-radius: 0;
+    color: #000;
+  }
+
+  .msg-row.user .msg-bubble {
+    background: none !important;
+    color: #000;
+  }
+
+  .msg-meta {
+    color: #555;
+    font-weight: 700;
+  }
+
+  /* Tool cards: compact, no backgrounds. */
+  .tool-card {
+    max-width: 100%;
+    margin: 2px 0;
+    padding: 0;
+  }
+
+  .tool-header {
+    background: none;
+    color: #333;
+    padding: 2px 0;
+    border-bottom: 1px solid #ddd;
+    cursor: default;
+  }
+
+  .tool-body {
+    padding: 4px 0;
+  }
+
+  .tool-pre,
+  .term-block,
+  .diff-block,
+  .file-list,
+  .subagent-reply {
+    background: #f8f8f8;
+    border: 1px solid #ddd;
+    color: #000;
+    max-height: none;
+    overflow: visible;
+  }
+
+  .term-stdout,
+  .term-stderr,
+  .diff-line,
+  .file-list-row {
+    color: #000;
+  }
+
+  .diff-add {
+    background: #e8f5e9;
+  }
+
+  .diff-del {
+    background: #ffebee;
+  }
+
+  /* Code blocks: keep monospace, light background. */
+  .code-block {
+    border: 1px solid #ddd;
+    break-inside: avoid;
+  }
+
+  .code-block pre {
+    background: #f8f8f8;
+    overflow: visible;
+  }
+
+  .code-block code {
+    color: #000;
+    font-size: 10pt;
+  }
+
+  .inline-code {
+    background: #f0f0f0;
+    color: #000;
+  }
+
+  /* Markdown: black text, reasonable sizing. */
+  .markdown {
+    color: #000;
+    font-size: 12pt;
+  }
+
+  .markdown a {
+    color: #0066cc;
+  }
+
+  .markdown blockquote {
+    border-left-color: #999;
+    color: #444;
+  }
+
+  /* Empty state: hide suggestions, keep logo small. */
+  .empty-state {
+    height: auto;
+    padding: 20px;
+  }
+
+  .empty-logo {
+    width: 48px;
+    height: 48px;
+  }
+
+  .suggestions {
+    display: none;
+  }
+
+  /* Ensure page breaks don't split messages awkwardly. */
+  .msg-row,
+  .tool-card {
+    break-inside: avoid;
+  }
+
+  /* Show URLs after links. */
+  .markdown a[href^="http"]::after {
+    content: " (" attr(href) ")";
+    font-size: 0.85em;
+    color: #666;
+  }
+}

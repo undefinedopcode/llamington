@@ -13,6 +13,7 @@ import { ConfirmDialog } from './components/ConfirmDialog';
 import { PlanPanel } from './components/PlanPanel';
 import { useTheme } from './useTheme';
 import { useToast } from './useToast';
+import { useKeyboardShortcuts } from './useKeyboardShortcuts';
 import { ToastContainer } from './components/ToastContainer';
 import { useMessages, nextId } from './useMessages';
 import {
@@ -114,6 +115,29 @@ export default function App() {
     refreshSessions();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ws.sessionId]);
+
+  // ---- Keyboard shortcuts ----
+  useKeyboardShortcuts([
+    { key: 'n', ctrlOrCmd: true, handler: () => startNewChat() },
+    {
+      key: 'k', ctrlOrCmd: true,
+      handler: () => {
+        const ta = document.querySelector<HTMLTextAreaElement>('.composer-row textarea');
+        ta?.focus();
+      },
+    },
+    {
+      key: 'c', ctrlOrCmd: true, shift: true,
+      handler: () => {
+        const last = [...messages].reverse().find(m => m.role === 'assistant' && m.content);
+        if (last) {
+          navigator.clipboard.writeText(last.content).then(() => {
+            addToast('Copied last response', 'success');
+          });
+        }
+      },
+    },
+  ]);
 
   // ---- Session actions ----
   const selectSession = useCallback(async (id: string) => {

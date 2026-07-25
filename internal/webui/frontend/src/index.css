@@ -1237,3 +1237,92 @@ body {
   line-height: 1.4;
   word-break: break-word;
 }
+
+/* ---- Error boundary ---- */
+
+.error-boundary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 40px;
+  background: var(--bg);
+}
+
+.error-boundary-card {
+  max-width: 480px;
+  text-align: center;
+  background: var(--bg-2);
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius);
+  padding: 32px 28px;
+  box-shadow: var(--shadow);
+}
+
+.error-boundary-card h1 {
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--error);
+  margin-bottom: 10px;
+  font-family: var(--font-sans);
+}
+
+.error-boundary-card p {
+  font-size: 14px;
+  color: var(--text-muted);
+  margin-bottom: 16px;
+}
+
+.error-boundary-detail {
+  background: var(--bg-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text);
+  text-align: left;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 160px;
+  overflow-y: auto;
+  margin-bottom: 20px;
+}
+
+.error-boundary-actions {
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+}
+
+.error-boundary-reload,
+.error-boundary-reset {
+  padding: 9px 18px;
+  border-radius: var(--radius-sm);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  border: 1px solid var(--border-2);
+  transition: background 0.12s, border-color 0.12s;
+}
+
+.error-boundary-reload {
+  background: var(--accent);
+  color: var(--bg);
+  border-color: var(--accent);
+}
+
+.error-boundary-reload:hover {
+  background: var(--accent-2);
+  border-color: var(--accent-2);
+}
+
+.error-boundary-reset {
+  background: var(--bg-3);
+  color: var(--text);
+}
+
+.error-boundary-reset:hover {
+  background: var(--bg-4);
+  border-color: var(--accent);
+}

@@ -156,6 +156,38 @@ export default function App() {
     }
   }, [ws, streamingIdRef, setMessages]);
 
+  // Core send logic, extracted so both sendPrompt and handleRegenerate can use it.
+  const doSend = useCallback(async (text: string, images: ImageSource[]) => {
+    if (!ws.sessionId) return;
+
+    const userMsg: ChatMessage = {
+      id: nextId(), role: 'user', content: text, timestamp: Date.now(),
+      images: images.length ? images : undefined,
+    };
+    setMessages(prev => [...prev, userMsg]);
+    setPending(true);
+
+    const blocks: { type: string; text?: string; source?: ImageSource }[] = [{ type: 'text', text }];
+    for (const img of images) blocks.push({ type: 'image', source: img });
+
+    try {
+      const resp = await ws.call('session/prompt', { sessionId: ws.sessionId, prompt: blocks });
+      if (streamingIdRef.current) {
+        const sid = streamingIdRef.current;
+        streamingIdRef.current = null;
+        setMessages(prev => prev.map(m => m.id === sid ? { ...m, streaming: false } : m));
+      }
+      if (resp.error && resp.error.message !== 'timeout') {
+        setMessages(prev => [...prev, { id: nextId(), role: 'system', content: `Error: ${resp.error!.message}`, timestamp: Date.now() }]);
+      }
+    } catch (err) {
+      setMessages(prev => [...prev, { id: nextId(), role: 'system', content: `Error: ${String(err)}`, timestamp: Date.now() }]);
+    } finally {
+      setPending(false);
+      refreshSessions();
+    }
+  }, [ws, streamingIdRef, setMessages, refreshSessions]);
+
   // ---- Send ----
   const sendPrompt = useCallback(async () => {
     const text = input.trim();
@@ -182,40 +214,48 @@ export default function App() {
       }
     }
 
-    const userMsg: ChatMessage = {
-      id: nextId(), role: 'user', content: text, timestamp: Date.now(),
-      images: pendingImages.length ? pendingImages : undefined,
-    };
-    setMessages(prev => [...prev, userMsg]);
     setInput('');
-    setPending(true);
-
-    const blocks: { type: string; text?: string; source?: ImageSource }[] = [{ type: 'text', text }];
-    for (const img of pendingImages) blocks.push({ type: 'image', source: img });
     setPendingImages([]);
-
-    try {
-      const resp = await ws.call('session/prompt', { sessionId: ws.sessionId, prompt: blocks });
-      if (streamingIdRef.current) {
-        const sid = streamingIdRef.current;
-        streamingIdRef.current = null;
-        setMessages(prev => prev.map(m => m.id === sid ? { ...m, streaming: false } : m));
-      }
-      if (resp.error && resp.error.message !== 'timeout') {
-        setMessages(prev => [...prev, { id: nextId(), role: 'system', content: `Error: ${resp.error!.message}`, timestamp: Date.now() }]);
-      }
-    } catch (err) {
-      setMessages(prev => [...prev, { id: nextId(), role: 'system', content: `Error: ${String(err)}`, timestamp: Date.now() }]);
-    } finally {
-      setPending(false);
-      refreshSessions();
-    }
-  }, [input, ws, pending, commands, contextTokens, maxTokens, pendingImages, refreshSessions, streamingIdRef, setMessages]);
+    doSend(text, pendingImages);
+  }, [input, ws, pending, commands, contextTokens, maxTokens, pendingImages, doSend, streamingIdRef, setMessages]);
 
   const cancelPrompt = useCallback(() => {
     if (!ws.sessionId || !pending) return;
     ws.notify('session/cancel', { sessionId: ws.sessionId });
   }, [ws, pending]);
+
+  // Edit a user message: populate the composer with its content and remove
+  // that message and everything after it (the conversation fork point).
+  const handleEdit = useCallback((msgId: string, content: string) => {
+    setMessages(prev => {
+      const idx = prev.findIndex(m => m.id === msgId);
+      if (idx < 0) return prev;
+      return prev.slice(0, idx);
+    });
+    setInput(content);
+    streamingIdRef.current = null;
+  }, [setInput, streamingIdRef]);
+
+  // Regenerate: find the user message preceding this assistant message and
+  // resend it. Removes the assistant message and everything after it.
+  const handleRegenerate = useCallback((msgId: string) => {
+    setMessages(prev => {
+      const idx = prev.findIndex(m => m.id === msgId);
+      if (idx < 0) return prev;
+      // Find the preceding user message.
+      let userIdx = -1;
+      for (let i = idx - 1; i >= 0; i--) {
+        if (prev[i].role === 'user') { userIdx = i; break; }
+      }
+      if (userIdx < 0) return prev;
+      const userMsg = prev[userIdx];
+      const trimmed = prev.slice(0, idx);
+      // Resend the user's original prompt.
+      doSend(userMsg.content, userMsg.images ?? []);
+      return trimmed;
+    });
+    streamingIdRef.current = null;
+  }, [doSend, streamingIdRef]);
 
   const handlePermission = useCallback((optionId: string) => {
     if (!permissionDialog) return;
@@ -267,7 +307,7 @@ export default function App() {
             </div>
           )}
           {messages.map((msg, i) => (
-            <Message key={msg.id} msg={msg} prevRole={messages[i - 1]?.role} onToggle={toggleTool} />
+            <Message key={msg.id} msg={msg} prevRole={messages[i - 1]?.role} onToggle={toggleTool} onEdit={handleEdit} onRegenerate={handleRegenerate} />
           ))}
         </div>
 

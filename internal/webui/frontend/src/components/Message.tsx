@@ -20,6 +20,17 @@ const IconCopy = () => (
     <path d="M5 15V5a2 2 0 0 1 2-2h8" />
   </svg>
 );
+const IconEdit = () => (
+  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+  </svg>
+);
+const IconRegenerate = () => (
+  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <path d="M1 4v6h6M23 20v-6h-6" />
+    <path d="M20.5 9A9 9 0 0 0 5.6 5.6L1 10m22 4-4.6 4.4A9 9 0 0 1 3.5 15" />
+  </svg>
+);
 const IconCheck = () => (
   <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
     <path d="M5 12.5 10 17.5 19.5 6.5" />
@@ -83,8 +94,14 @@ const ToolMessage = memo(function ToolMessage({
 });
 
 export const Message = memo(function Message({
-  msg, prevRole, onToggle,
-}: { msg: ChatMessage; prevRole?: string; onToggle: (id: string) => void }) {
+  msg, prevRole, onToggle, onEdit, onRegenerate,
+}: {
+  msg: ChatMessage;
+  prevRole?: string;
+  onToggle: (id: string) => void;
+  onEdit?: (id: string, content: string) => void;
+  onRegenerate?: (id: string) => void;
+}) {
   if (msg.role === 'tool') {
     return <ToolMessage msg={msg} onToggle={onToggle} />;
   }
@@ -110,8 +127,18 @@ export const Message = memo(function Message({
           <Markdown content={msg.content || (msg.streaming ? '…' : '')} />
           {msg.streaming && <span className="streaming-cursor" role="status" aria-label="Generating response" />}
         </div>
-        {msg.role === 'assistant' && !msg.streaming && msg.content && (
+        {!msg.streaming && msg.content && (
           <div className="msg-actions">
+            {msg.role === 'user' && onEdit && (
+              <button className="msg-copy" onClick={() => onEdit(msg.id, msg.content)} title="Edit message" aria-label="Edit message">
+                <IconEdit />
+              </button>
+            )}
+            {msg.role === 'assistant' && onRegenerate && (
+              <button className="msg-copy" onClick={() => onRegenerate(msg.id)} title="Regenerate response" aria-label="Regenerate response">
+                <IconRegenerate />
+              </button>
+            )}
             <CopyButton text={msg.content} />
           </div>
         )}

@@ -12,6 +12,8 @@ import { PermissionDialog, QuestionDialog } from './components/Dialogs';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { PlanPanel } from './components/PlanPanel';
 import { useTheme } from './useTheme';
+import { useToast } from './useToast';
+import { ToastContainer } from './components/ToastContainer';
 import { useMessages, nextId } from './useMessages';
 import {
   loadCache, saveCache, contextToChatMessages, toContextMessages,
@@ -29,6 +31,7 @@ const SUGGESTIONS = [
 export default function App() {
   const ws = useWebSocket();
   const { theme, toggle: toggleTheme } = useTheme();
+  const { toasts, addToast, dismissToast } = useToast();
   const {
     messages, setMessages,
     commands, agentName, model,
@@ -124,7 +127,7 @@ export default function App() {
     try {
       const resp = await ws.call('session/load', { sessionId: id });
       if (resp.error) {
-        setMessages(prev => [...prev, { id: nextId(), role: 'system', content: `Error loading session: ${resp.error!.message}`, timestamp: Date.now() }]);
+        addToast(`Error loading session: ${resp.error!.message}`, 'error');
         return;
       }
       const ctx = (resp.result as { messages?: ContextMessage[] }).messages ?? [];
@@ -139,7 +142,7 @@ export default function App() {
         }).catch(() => { /* best effort */ });
       }
     } catch (err) {
-      setMessages(prev => [...prev, { id: nextId(), role: 'system', content: `Error: ${String(err)}`, timestamp: Date.now() }]);
+      addToast(`Error: ${String(err)}`, 'error');
     } finally {
       loadingSessionRef.current = null;
     }
@@ -189,10 +192,10 @@ export default function App() {
         setMessages(prev => prev.map(m => m.id === sid ? { ...m, streaming: false } : m));
       }
       if (resp.error && resp.error.message !== 'timeout') {
-        setMessages(prev => [...prev, { id: nextId(), role: 'system', content: `Error: ${resp.error!.message}`, timestamp: Date.now() }]);
+        addToast(`Error: ${resp.error!.message}`, 'error');
       }
     } catch (err) {
-      setMessages(prev => [...prev, { id: nextId(), role: 'system', content: `Error: ${String(err)}`, timestamp: Date.now() }]);
+      addToast(`Error: ${String(err)}`, 'error');
     } finally {
       setPending(false);
       refreshSessions();
@@ -394,6 +397,7 @@ export default function App() {
           onCancel={() => setShowNewChatConfirm(false)}
         />
       )}
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

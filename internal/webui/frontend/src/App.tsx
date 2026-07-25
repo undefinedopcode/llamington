@@ -10,6 +10,7 @@ import { Message } from './components/Message';
 import { Composer } from './components/Composer';
 import { PermissionDialog, QuestionDialog } from './components/Dialogs';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import { SearchBar } from './components/SearchBar';
 import { PlanPanel } from './components/PlanPanel';
 import { useTheme } from './useTheme';
 import { useToast } from './useToast';
@@ -58,6 +59,9 @@ export default function App() {
     questions: AskUserQuestionRequest['questions'];
   } | null>(null);
   const [showNewChatConfirm, setShowNewChatConfirm] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchVisible, setSearchVisible] = useState(false);
+  const [searchActiveMatch, setSearchActiveMatch] = useState(0);
 
   const chatRef = useRef<HTMLDivElement>(null);
   const loadedForSessionRef = useRef<string | null>(null);
@@ -127,6 +131,14 @@ export default function App() {
       },
     },
     {
+      key: 'f', ctrlOrCmd: true,
+      handler: () => {
+        setSearchVisible(true);
+        setSearchQuery('');
+        setSearchActiveMatch(0);
+      },
+    },
+    {
       key: 'c', ctrlOrCmd: true, shift: true,
       handler: () => {
         const last = [...messages].reverse().find(m => m.role === 'assistant' && m.content);
@@ -138,6 +150,32 @@ export default function App() {
       },
     },
   ]);
+
+  // ---- Search ----
+  const searchableMessages = messages.filter(m => m.role === 'user' || m.role === 'assistant');
+  const searchMatches = searchQuery
+    ? searchableMessages.reduce((acc, m, i) => {
+        const lower = m.content.toLowerCase();
+        const q = searchQuery.toLowerCase();
+        let idx = 0;
+        while ((idx = lower.indexOf(q, idx)) !== -1) {
+          acc.push({ msgIdx: i, pos: idx });
+          idx++;
+        }
+        return acc;
+      }, [] as { msgIdx: number; pos: number }[])
+    : [];
+  const matchCount = searchMatches.length;
+  const safeActive = matchCount > 0 ? searchActiveMatch % matchCount : 0;
+
+  const searchNext = () => {
+    if (matchCount === 0) return;
+    setSearchActiveMatch(prev => (prev + 1) % matchCount);
+  };
+  const searchPrev = () => {
+    if (matchCount === 0) return;
+    setSearchActiveMatch(prev => (prev - 1 + matchCount) % matchCount);
+  };
 
   // ---- Session actions ----
   const selectSession = useCallback(async (id: string) => {
@@ -352,6 +390,18 @@ export default function App() {
             )}
           </div>
         </header>
+
+        {searchVisible && (
+          <SearchBar
+            query={searchQuery}
+            onChange={setSearchQuery}
+            onClose={() => setSearchVisible(false)}
+            matchCount={matchCount}
+            activeMatch={safeActive}
+            onNext={searchNext}
+            onPrev={searchPrev}
+          />
+        )}
 
         <div className="chat" ref={chatRef} id="chat-messages" aria-live="polite" aria-label="Chat messages">
           {messages.length === 0 && (

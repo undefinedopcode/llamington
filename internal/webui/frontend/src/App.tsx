@@ -432,6 +432,7 @@ export default function App() {
 
   return (
     <div className="app">
+      <a className="skip-link" href="#chat-messages">Skip to chat</a>
       <Sidebar
         sessions={sessions}
         activeId={activeSessionId}
@@ -450,7 +451,7 @@ export default function App() {
           </div>
         </header>
 
-        <div className="chat" ref={chatRef}>
+        <div className="chat" ref={chatRef} id="chat-messages" aria-live="polite" aria-label="Chat messages">
           {messages.length === 0 && (
             <div className="empty-state">
               <img className="empty-logo" src={lamingtonLogo} alt="" />

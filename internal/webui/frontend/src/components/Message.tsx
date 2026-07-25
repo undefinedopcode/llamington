@@ -108,7 +108,7 @@ export const Message = memo(function Message({
               alt="attachment" />
           ))}
           <Markdown content={msg.content || (msg.streaming ? '…' : '')} />
-          {msg.streaming && <span className="streaming-cursor" />}
+          {msg.streaming && <span className="streaming-cursor" role="status" aria-label="Generating response" />}
         </div>
         {msg.role === 'assistant' && !msg.streaming && msg.content && (
           <div className="msg-actions">

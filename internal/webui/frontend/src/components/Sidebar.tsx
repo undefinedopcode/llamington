@@ -14,6 +14,8 @@ interface Props {
   onSelect: (id: string) => void;
   onNew: () => void;
   onDelete: (id: string) => void;
+  onExport: () => void;
+  hasMessages: boolean;
 }
 
 function formatTime(iso: string): string {
@@ -28,7 +30,7 @@ function formatTime(iso: string): string {
 }
 
 export const Sidebar = memo(function Sidebar({
-  sessions, activeId, connected, theme, onToggleTheme, onSelect, onNew, onDelete,
+  sessions, activeId, connected, theme, onToggleTheme, onSelect, onNew, onDelete, onExport, hasMessages,
 }: Props) {
   return (
     <aside className="sidebar">
@@ -69,14 +71,24 @@ export const Sidebar = memo(function Sidebar({
         <span className={`conn-dot ${connected ? 'on' : 'off'}`}>
           {connected ? '● connected' : '○ disconnected'}
         </span>
-        <button
-          className="theme-toggle"
-          onClick={onToggleTheme}
-          title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-          aria-label="Toggle color theme"
-        >
-          {theme === 'dark' ? '☀' : '☾'}
-        </button>
+        <div className="sidebar-actions">
+          {hasMessages && (
+            <button
+              className="export-btn"
+              onClick={onExport}
+              title="Export conversation as markdown"
+              aria-label="Export conversation"
+            >↓</button>
+          )}
+          <button
+            className="theme-toggle"
+            onClick={onToggleTheme}
+            title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            aria-label="Toggle color theme"
+          >
+            {theme === 'dark' ? '☀' : '☾'}
+          </button>
+        </div>
       </div>
     </aside>
   );

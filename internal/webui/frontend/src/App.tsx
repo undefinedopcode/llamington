@@ -17,6 +17,7 @@ import { useToast } from './useToast';
 import { useKeyboardShortcuts } from './useKeyboardShortcuts';
 import { ToastContainer } from './components/ToastContainer';
 import { useMessages, nextId } from './useMessages';
+import { messagesToMarkdown } from './exportMarkdown';
 import {
   loadCache, saveCache, contextToChatMessages, toContextMessages,
 } from './sessionCache';
@@ -359,6 +360,18 @@ export default function App() {
         onToggleTheme={toggleTheme}
         onSelect={selectSession}
         onNew={startNewChat}
+        onExport={() => {
+          const md = messagesToMarkdown(messages, agentName);
+          const blob = new Blob([md], { type: 'text/markdown' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `llamington-${activeSessionId?.slice(0, 8) || 'chat'}-${new Date().toISOString().slice(0, 10)}.md`;
+          a.click();
+          URL.revokeObjectURL(url);
+          addToast('Conversation exported', 'success');
+        }}
+        hasMessages={messages.length > 0}
         onDelete={(id) => {
           setSessions(prev => prev.filter(s => s.id !== id));
           // Clear the cache entry for this session.

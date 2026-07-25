@@ -261,6 +261,29 @@ body {
 .conn-dot.on { color: var(--success); }
 .conn-dot.off { color: var(--warning); }
 
+.sidebar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Export button */
+.export-btn {
+  background: none;
+  border: 1px solid var(--border-2);
+  color: var(--text-muted);
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: color 0.12s, border-color 0.12s, background 0.12s;
+}
+.export-btn:hover { color: var(--accent); border-color: var(--accent); background: var(--bg-3); }
+
 /* Theme toggle button */
 .theme-toggle {
   background: none;

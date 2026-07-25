@@ -294,6 +294,23 @@ export default function App() {
         onToggleTheme={toggleTheme}
         onSelect={selectSession}
         onNew={startNewChat}
+        onDelete={(id) => {
+          setSessions(prev => prev.filter(s => s.id !== id));
+          // Clear the cache entry for this session.
+          try {
+            const raw = localStorage.getItem('llamington.sessionCache.v1');
+            if (raw) {
+              const map = JSON.parse(raw) as Record<string, unknown>;
+              delete map[id];
+              localStorage.setItem('llamington.sessionCache.v1', JSON.stringify(map));
+            }
+          } catch { /* best effort */ }
+          // If the deleted session was active, switch to the current live session.
+          if (activeSessionId === id) {
+            setActiveSessionId(ws.sessionId);
+            setMessages([]);
+          }
+        }}
       />
       <main className="main">
         <header className="topbar">

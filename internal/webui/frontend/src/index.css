@@ -188,13 +188,16 @@ body {
 
 .conv-item {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
   padding: 8px 10px;
   border-radius: var(--radius-sm);
   cursor: pointer;
   color: var(--text-muted);
   transition: background 0.12s, color 0.12s;
+  position: relative;
 }
 .conv-item:hover { background: var(--bg-3); color: var(--text); }
 .conv-item.active { background: var(--bg-4); color: var(--text); }
@@ -203,15 +206,33 @@ body {
   font-size: 11px;
   color: var(--text-dim);
   font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
 }
 
 .conv-title {
   flex: 1;
+  min-width: 0;
   font-size: 13px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+.conv-delete {
+  flex-shrink: 0;
+  background: none;
+  border: none;
+  color: var(--text-dim);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+  border-radius: 3px;
+  opacity: 0;
+  transition: opacity 0.12s, color 0.12s, background 0.12s;
+}
+.conv-item:hover .conv-delete { opacity: 1; }
+.conv-delete:hover { color: var(--error); background: var(--bg-4); }
 
 .sidebar-bottom {
   padding: 10px 14px;

@@ -13,6 +13,7 @@ interface Props {
   onToggleTheme: () => void;
   onSelect: (id: string) => void;
   onNew: () => void;
+  onDelete: (id: string) => void;
 }
 
 function formatTime(iso: string): string {
@@ -27,7 +28,7 @@ function formatTime(iso: string): string {
 }
 
 export const Sidebar = memo(function Sidebar({
-  sessions, activeId, connected, theme, onToggleTheme, onSelect, onNew,
+  sessions, activeId, connected, theme, onToggleTheme, onSelect, onNew, onDelete,
 }: Props) {
   return (
     <aside className="sidebar">
@@ -54,6 +55,12 @@ export const Sidebar = memo(function Sidebar({
           >
             <span className="conv-time">{formatTime(s.startTime)}</span>
             <span className="conv-title">{s.preview || 'New chat'}</span>
+            <button
+              className="conv-delete"
+              onClick={(e) => { e.stopPropagation(); onDelete(s.id); }}
+              title="Delete conversation"
+              aria-label="Delete conversation"
+            >×</button>
           </div>
         ))}
       </div>

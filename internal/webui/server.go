@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,14 +50,82 @@ type Server struct {
 // served from that directory (with CORS headers for Vite dev server). Otherwise
 // they are served from the embedded dist/ filesystem.
 func New(cfg *config.Config, addr, devDir string) *Server {
-	return &Server{
+	s := &Server{
 		cfg:    cfg,
 		devDir: devDir,
 		addr:   addr,
-		upgrader: websocket.Upgrader{
-			CheckOrigin: func(r *http.Request) bool { return true },
-		},
 	}
+	s.upgrader = websocket.Upgrader{
+		CheckOrigin: s.checkOrigin,
+	}
+	return s
+}
+
+// checkOrigin validates WebSocket upgrade requests. It accepts connections from
+// localhost origins (the server binds to 127.0.0.1 by default) and, in dev mode,
+// from the Vite dev server origin (localhost:5173). All other origins are
+// rejected to prevent cross-site WebSocket hijacking when the server is
+// accidentally exposed on a non-localhost interface.
+func (s *Server) checkOrigin(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		// Same-origin requests (no Origin header) are always allowed.
+		return true
+	}
+
+	// Parse the origin URL to extract the host.
+	u, err := parseOrigin(origin)
+	if err != nil {
+		return false
+	}
+
+	// Allow localhost origins (IPv4, IPv6, and the "localhost" hostname).
+	if isLocalhostHost(u.Host) {
+		return true
+	}
+
+	// In dev mode, also allow the Vite dev server origin.
+	if s.devDir != "" && isLocalhostHost(u.Host) {
+		return true
+	}
+
+	return false
+}
+
+// parseOrigin parses an Origin header value and returns the URL, or an error if
+// the origin is malformed.
+func parseOrigin(origin string) (*url.URL, error) {
+	u, err := url.Parse(origin)
+	if err != nil {
+		return nil, err
+	}
+	if u.Scheme == "" || u.Host == "" {
+		return nil, fmt.Errorf("invalid origin: %q", origin)
+	}
+	return u, nil
+}
+
+// isLocalhostHost returns true if the host (with optional port) resolves to a
+// loopback address or is the "localhost" hostname.
+func isLocalhostHost(host string) bool {
+	// Strip the port if present.
+	hostname, _, err := net.SplitHostPort(host)
+	if err != nil {
+		hostname = host
+	}
+
+	// Allow the "localhost" hostname.
+	if strings.EqualFold(hostname, "localhost") {
+		return true
+	}
+
+	// Parse as an IP and check if it's a loopback address.
+	ip := net.ParseIP(hostname)
+	if ip != nil && ip.IsLoopback() {
+		return true
+	}
+
+	return false
 }
 
 // SetArtifactStore injects the shared artifact store. When set, the server

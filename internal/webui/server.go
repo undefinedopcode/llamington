@@ -274,7 +274,6 @@ func (s *Server) serveEmbedded(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleArtifact serves a self-contained HTML artifact by UUID at
-// handleArtifact serves a self-contained HTML artifact by UUID at
 // /artifact/<uuid>. The UUID is the filename stem of the artifact's HTML
 // file; the store resolves it to an absolute path. No SPA fallback: a missing
 // or malformed UUID yields a 404. The response is always text/html with a
@@ -302,8 +301,6 @@ func (s *Server) handleArtifact(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, max-age=10")
 	http.ServeFile(w, r, filePath)
 }
-
-// handleWebSocket upgrades an HTTP connection to a WebSocket and bridges it to
 
 // handleWebSocket upgrades an HTTP connection to a WebSocket and bridges it to
 // an in-process ACP engine. Each WebSocket connection gets its own engine

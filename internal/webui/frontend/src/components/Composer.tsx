@@ -51,6 +51,7 @@ export const Composer = memo(function Composer({
   const fileRef = useRef<HTMLInputElement>(null);
   const [sel, setSel] = useState(0);
   const [dismissed, setDismissed] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
   const histIdx = useRef(-1); // -1 = not navigating history
   const savedInput = useRef(''); // what was typed before navigating history
 
@@ -149,17 +150,50 @@ export const Composer = memo(function Composer({
   const onFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    readImageFile(file);
+    if (fileRef.current) fileRef.current.value = '';
+  };
+
+  const readImageFile = (file: File) => {
+    if (!file.type.startsWith('image/')) return;
     const reader = new FileReader();
     reader.onload = () => {
       const m = String(reader.result).match(/^data:(image\/[\w+]+);base64,(.+)$/);
       if (m) onAttachImage({ type: 'base64', media_type: m[1], data: m[2] });
     };
     reader.readAsDataURL(file);
-    if (fileRef.current) fileRef.current.value = '';
+  };
+
+  // Drag-and-drop handlers.
+  const onDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!disabled) setDragOver(true);
+  };
+  const onDragLeave = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragOver(false);
+  };
+  const onDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragOver(false);
+    if (disabled) return;
+    const files = e.dataTransfer.files;
+    for (let i = 0; i < files.length; i++) {
+      readImageFile(files[i]);
+    }
   };
 
   return (
-    <div className="composer">
+    <div
+      className={`composer${dragOver ? ' drag-over' : ''}`}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+    >
+      {dragOver && <div className="drop-zone">Drop images here</div>}
       {pendingImages.length > 0 && (
         <div className="attach-strip">
           {pendingImages.map((img, i) => (

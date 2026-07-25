@@ -939,6 +939,30 @@ body {
   padding: 14px 24px 18px;
   border-top: 1px solid var(--border);
   background: var(--bg);
+  position: relative;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.composer.drag-over {
+  background: color-mix(in srgb, var(--accent) 6%, var(--bg));
+  border-color: var(--accent);
+}
+
+.drop-zone {
+  position: absolute;
+  inset: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed var(--accent);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--accent);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  font-weight: 600;
+  z-index: 10;
+  pointer-events: none;
 }
 
 .attach-strip {

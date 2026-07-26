@@ -48,15 +48,22 @@ export const Sidebar = memo(function Sidebar({
         {sessions.length === 0 && (
           <div className="conv-empty">No conversations yet</div>
         )}
-        {sessions.map(s => (
+        {sessions.map((s, i) => {
+          // Hide empty ("New chat") sessions except the first/newest one. The
+          // server already excludes the current live session and sorts newest
+          // first, so empty entries are abandoned new-chats; keeping only the
+          // top one avoids a pile-up of bare "New chat" rows.
+          if (!s.preview && i > 0) return null;
+          const label = s.preview || 'New chat';
+          return (
           <div
             key={s.id}
             className={`conv-item ${s.id === activeId ? 'active' : ''}`}
             onClick={() => onSelect(s.id)}
-            title={s.preview || 'New chat'}
+            title={label}
           >
             <span className="conv-time">{formatTime(s.startTime)}</span>
-            <span className="conv-title">{s.preview || 'New chat'}</span>
+            <span className="conv-title">{label}</span>
             <button
               className="conv-delete"
               onClick={(e) => { e.stopPropagation(); onDelete(s.id); }}
@@ -64,7 +71,8 @@ export const Sidebar = memo(function Sidebar({
               aria-label="Delete conversation"
             >×</button>
           </div>
-        ))}
+          );
+        })}
       </div>
 
       <div className="sidebar-bottom">

@@ -186,3 +186,29 @@ export interface SessionSummary {
   startTime: string; // ISO timestamp
   preview: string;
 }
+
+// ---- Artifacts (browser listing of the shared artifact store) ----
+
+export type ArtifactScope = 'local' | 'global';
+
+/** Metadata for a stored artifact, from artifact.list. */
+export interface ArtifactInfo {
+  uuid: string;
+  title: string;
+  tags?: string[];
+  project?: string;
+  scope: ArtifactScope;
+  filePath?: string;
+  createdAt: string; // ISO timestamp
+  updatedAt: string; // ISO timestamp
+}
+
+/** artifact.list response: { artifacts: ArtifactInfo[] } */
+export interface ArtifactListResult {
+  artifacts: ArtifactInfo[];
+}
+
+/** artifact.read response: { html: string } */
+export interface ArtifactReadResult {
+  html: string;
+}

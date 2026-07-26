@@ -414,6 +414,13 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 
 	// Read from the WebSocket and forward to the engine (c2sWriter).
 	// The browser sends JSON-RPC requests and notifications.
+	//
+	// Artifact browser requests (artifact.list / artifact.read) are intercepted
+	// here and answered directly to the WebSocket from the shared artifact
+	// store, rather than round-tripped through the engine. The engine exposes
+	// these as agent tools but doesn't register them as ACP RPC methods; the
+	// browser's artifacts browser calls them directly against the store. This
+	// keeps the UI's artifact browsing independent of any active session/prompt.
 	for {
 		_, message, err := conn.ReadMessage()
 		if err != nil {
@@ -421,6 +428,13 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 				slog.Debug("websocket read ended", "error", err)
 			}
 			return
+		}
+
+		if handled, err := s.interceptArtifactBrowser(ctx, conn, message); err != nil {
+			slog.Debug("websocket read ended", "error", err)
+			return
+		} else if handled {
+			continue
 		}
 
 		// Write the raw JSON-RPC message to the engine.
@@ -503,4 +517,89 @@ func (s *Server) interceptClientOp(ctx context.Context, ops *clientops.Handlers,
 		}
 	}()
 	return true, nil
+}
+
+// interceptArtifactBrowser inspects an inbound JSON-RPC message from the
+// browser. If it is a request for artifact.list or artifact.read and the shared
+// artifact store is available, it dispatches the call directly to the store and
+// writes the response back to the WebSocket, returning (true, nil) so the caller
+// does not forward the request to the engine. All other messages pass through.
+// This lets the artifacts browser list and read artifacts without a session
+// prompt in flight; the engine exposes these only as agent tools, not as RPC
+// methods the browser can call directly.
+func (s *Server) interceptArtifactBrowser(ctx context.Context, conn *websocket.Conn, raw []byte) (bool, error) {
+	if s.artifactStore == nil || !s.artifactStore.Enabled() {
+		return false, nil
+	}
+	var msg struct {
+		ID     *jsonrpc.RequestID `json:"id"`
+		Method string             `json:"method,omitempty"`
+		Params json.RawMessage    `json:"params,omitempty"`
+	}
+	if err := json.Unmarshal(raw, &msg); err != nil {
+		return false, nil
+	}
+	// Only handle requests with an id and a recognized artifact method.
+	if msg.ID == nil || msg.ID.IsNil() || msg.Method == "" {
+		return false, nil
+	}
+	if msg.Method != artifacts.ToolList && msg.Method != artifacts.ToolRead {
+		return false, nil
+	}
+
+	var result any
+	switch msg.Method {
+	case artifacts.ToolList:
+		var args struct {
+			Tag     string `json:"tag"`
+			Project string `json:"project"`
+		}
+		if len(msg.Params) > 0 {
+			_ = json.Unmarshal(msg.Params, &args)
+		}
+		arts, err := s.artifactStore.List(ctx, artifacts.ListArgs{Tag: args.Tag, Project: args.Project})
+		if err != nil {
+			s.sendArtifactResponse(conn, msg.ID, nil, err)
+			return true, nil
+		}
+		result = struct {
+			Artifacts []*artifacts.Artifact `json:"artifacts"`
+		}{Artifacts: arts}
+	case artifacts.ToolRead:
+		var args struct {
+			UUID string `json:"uuid"`
+		}
+		if len(msg.Params) > 0 {
+			_ = json.Unmarshal(msg.Params, &args)
+		}
+		html, err := s.artifactStore.Read(ctx, args.UUID)
+		if err != nil {
+			s.sendArtifactResponse(conn, msg.ID, nil, err)
+			return true, nil
+		}
+		result = struct {
+			HTML string `json:"html"`
+		}{HTML: html}
+	}
+
+	s.sendArtifactResponse(conn, msg.ID, result, nil)
+	return true, nil
+}
+
+// sendArtifactResponse marshals a JSON-RPC result or error for an artifact
+// browser request and writes it to the WebSocket.
+func (s *Server) sendArtifactResponse(conn *websocket.Conn, id *jsonrpc.RequestID, result any, err error) {
+	var resp *jsonrpc.Response
+	if err != nil {
+		resp = jsonrpc.NewError(id, -32603, err.Error(), nil)
+	} else {
+		resp, _ = jsonrpc.NewResult(*id, result)
+	}
+	data, marshalErr := json.Marshal(resp)
+	if marshalErr != nil {
+		return
+	}
+	if werr := conn.WriteMessage(websocket.TextMessage, data); werr != nil {
+		slog.Debug("artifact browser response write failed", "error", werr)
+	}
 }

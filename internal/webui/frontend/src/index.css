@@ -1169,6 +1169,171 @@ body {
 }
 .dialog-actions button:hover { border-color: var(--accent); }
 .dialog-actions button.primary { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+.dialog-actions button:hover { border-color: var(--accent); }
+.dialog-actions button.primary { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+.dialog-actions button.primary:hover { background: var(--accent-2); border-color: var(--accent-2); }
+
+/* ---- Artifacts browser ---- */
+
+/* Topbar icon button that opens the browser. Mirrors the sidebar
+ * theme-toggle: subtle border, muted glyph, accent on hover. */
+.artifacts-btn {
+  background: none;
+  border: 1px solid var(--border-2);
+  color: var(--text-muted);
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: color 0.12s, border-color 0.12s, background 0.12s;
+}
+.artifacts-btn:hover { color: var(--text); border-color: var(--accent); background: var(--bg-3); }
+
+/* The browser is a dialog overlay, but wider/taller than the confirm
+ * dialogs: it holds a scrollable list. Override .dialog's narrow max-width. */
+.dialog.artifacts-browser {
+  width: min(680px, 100%);
+  max-width: 680px;
+  max-height: min(80vh, 720px);
+  padding: 16px 18px 0;
+  display: flex;
+  flex-direction: column;
+}
+.artifacts-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.artifacts-header h2 {
+  font-size: 16px;
+  margin: 0;
+  color: var(--text);
+  font-family: var(--font-sans);
+}
+.dialog-close {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  font-size: 18px;
+  width: 28px;
+  height: 28px;
+  cursor: pointer;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.dialog-close:hover { color: var(--text); background: var(--bg-3); }
+
+.artifacts-search {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  background: var(--bg);
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font-size: 13px;
+  margin-bottom: 10px;
+}
+.artifacts-search:focus { outline: none; border-color: var(--accent); }
+
+.artifacts-list {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  margin: 0 -6px;
+  padding: 0 6px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.artifacts-empty {
+  color: var(--text-muted);
+  font-size: 13px;
+  text-align: center;
+  padding: 32px 12px;
+}
+.artifacts-empty.artifacts-error { color: var(--warning); }
+
+.artifact-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  transition: border-color 0.12s, background 0.12s;
+}
+.artifact-row:hover { border-color: var(--border-2); background: var(--bg-3); }
+.artifact-main { min-width: 0; flex: 1 1 auto; }
+.artifact-title {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-bottom: 4px;
+}
+.artifact-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.artifact-date {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+.artifact-scope {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  border: 1px solid var(--border-2);
+  border-radius: 4px;
+  padding: 1px 4px;
+}
+.artifact-tag {
+  font-size: 10px;
+  color: var(--accent);
+  background: var(--bg-3);
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+.artifact-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.artifact-btn {
+  background: var(--bg-3);
+  color: var(--text);
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.12s, background 0.12s;
+}
+.artifact-btn:hover { border-color: var(--accent); }
+.artifact-btn.primary {
+  background: var(--accent);
+  color: var(--bg);
+  border-color: var(--accent);
+}
+.artifact-btn.primary:hover { background: var(--accent-2); border-color: var(--accent-2); }
+
+@media print {
+  .artifacts-btn,
+  .artifacts-browser { display: none !important; }
+}
 .dialog-actions button.primary:hover { background: var(--accent-2); border-color: var(--accent-2); }
 
 .q-block { margin-bottom: 18px; }

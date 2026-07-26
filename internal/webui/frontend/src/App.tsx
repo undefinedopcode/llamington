@@ -3,13 +3,15 @@ import { useWebSocket } from './useWebSocket';
 import type {
   ChatMessage, ImageSource, SessionSummary,
   RequestPermissionRequest, AskUserQuestionRequest, SlashCommand,
-  ContextMessage,
+  ContextMessage, ArtifactInfo, ArtifactListResult,
 } from './types';
+import { Update } from './types';
 import { Sidebar } from './components/Sidebar';
 import { Message } from './components/Message';
 import { Composer } from './components/Composer';
 import { PermissionDialog, QuestionDialog } from './components/Dialogs';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import { ArtifactsBrowser } from './components/ArtifactsBrowser';
 import { SearchBar } from './components/SearchBar';
 import { PlanPanel } from './components/PlanPanel';
 import { useTheme } from './useTheme';
@@ -64,6 +66,16 @@ export default function App() {
   const [searchVisible, setSearchVisible] = useState(false);
   const [searchActiveMatch, setSearchActiveMatch] = useState(0);
 
+  // Artifacts browser state.
+  const [showArtifacts, setShowArtifacts] = useState(false);
+  const [artifacts, setArtifacts] = useState<ArtifactInfo[]>([]);
+  const [artifactsLoading, setArtifactsLoading] = useState(false);
+  const [artifactsError, setArtifactsError] = useState<string | undefined>(undefined);
+  // Mirror showArtifacts into a ref so the stable onMessage subscription can
+  // read the latest value without resubscribing every render.
+  const showArtifactsRef = useRef(false);
+  useEffect(() => { showArtifactsRef.current = showArtifacts; }, [showArtifacts]);
+
   const chatRef = useRef<HTMLDivElement>(null);
   const loadedForSessionRef = useRef<string | null>(null);
   const loadingSessionRef = useRef<string | null>(null);
@@ -91,6 +103,37 @@ export default function App() {
     setSessions(list);
   }, [ws]);
 
+  // Fetch the artifact list from the shared store via the server-side intercept.
+  // The store is process-wide, so this is independent of any active session.
+  const refreshArtifacts = useCallback(async () => {
+    setArtifactsLoading(true);
+    setArtifactsError(undefined);
+    const resp = await ws.call('artifact.list', {});
+    setArtifactsLoading(false);
+    if (resp.error) {
+      setArtifactsError(resp.error.message);
+      return;
+    }
+    const list = (resp.result as ArtifactListResult | null)?.artifacts ?? [];
+    setArtifacts(list);
+  }, [ws]);
+
+  // Insert a markdown reference to an artifact into the composer. The link
+  // points at the /artifact/<uuid> route the server serves; the link text is
+  // the artifact title so the reference reads naturally in the prompt.
+  const handleInsertArtifact = useCallback((uuid: string, title: string) => {
+    setInput(prev => {
+      const link = `[${title}](/artifact/${uuid})`;
+      if (prev.trim() === '') return link;
+      return `${prev}\n\n${link}`;
+    });
+    // Focus the composer textarea after inserting.
+    requestAnimationFrame(() => {
+      const ta = document.querySelector<HTMLTextAreaElement>('.composer-row textarea');
+      ta?.focus();
+    });
+  }, []);
+
   // ---- Session update handling ----
   const handleRequest = useCallback((method: string, params: unknown, id: number | string | null) => {
     if (method === 'session/request_permission') {
@@ -108,6 +151,22 @@ export default function App() {
     return () => { offMsg(); offReq(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Auto-refresh the artifacts browser when an artifact.* tool call completes
+  // (create/update/delete), but only while the browser is open. Keeps the list
+  // in sync without the user re-opening the modal.
+  useEffect(() => {
+    const offMsg = ws.onMessage((update) => {
+      if (!showArtifactsRef.current) return;
+      if (update.sessionUpdate !== Update.ToolCall && update.sessionUpdate !== Update.ToolCallUpdate) return;
+      const title = update.title || '';
+      if (!title.startsWith('artifact.')) return;
+      if (update.status !== 'completed' && update.status !== 'failed') return;
+      refreshArtifacts();
+    });
+    return () => { offMsg(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshArtifacts]);
 
   // On a fresh session (ready), load its cached messages if any.
   useEffect(() => {
@@ -394,6 +453,12 @@ export default function App() {
         <header className="topbar">
           <div className="topbar-title">{activeTitle}</div>
           <div className="topbar-right">
+            <button
+              className="artifacts-btn"
+              onClick={() => { setShowArtifacts(true); refreshArtifacts(); }}
+              title="Browse artifacts"
+              aria-label="Browse artifacts"
+            >▦</button>
             {model && <span className="model-pill" title="Active model">{model}</span>}
             {contextTokens > 0 && maxTokens > 0 && (
               <span className="ctx-pill" title={`Context: ${contextTokens} / ${maxTokens} tokens`}>
@@ -487,6 +552,15 @@ export default function App() {
           cancelLabel="Cancel"
           onConfirm={() => { setShowNewChatConfirm(false); doNewChat(); }}
           onCancel={() => setShowNewChatConfirm(false)}
+        />
+      )}
+      {showArtifacts && (
+        <ArtifactsBrowser
+          artifacts={artifacts}
+          loading={artifactsLoading}
+          error={artifactsError}
+          onClose={() => setShowArtifacts(false)}
+          onInsert={handleInsertArtifact}
         />
       )}
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />

@@ -42,16 +42,25 @@ export function useMessages() {
       case Update.AgentMessageChunk: {
         const text = (update.content as { type: string; text?: string } | undefined)?.text;
         if (!text) break;
+        // Capture the streaming id (and assign a new one if needed) SYNCHRONOUSLY,
+        // before the setMessages updater runs. Reading streamingIdRef inside the
+        // updater is racy: React may batch this update with the trailing
+        // AgentMessage (finalize) update, whose handler clears streamingIdRef
+        // synchronously. When those batched updaters then run, this chunk's
+        // updater would see a null ref and spin up a brand-new streaming message
+        // — rendering the tail of the response as a separate output block.
+        // Capturing/assigning the id here keeps the chunk attached to the right
+        // message regardless of batching order.
+        let id = streamingIdRef.current;
+        if (!id) {
+          id = nextId();
+          streamingIdRef.current = id;
+        }
         setMessages(prev => {
-          let id = streamingIdRef.current;
-          let next = prev;
-          if (!id || !prev.find(m => m.id === id)) {
-            id = nextId();
-            streamingIdRef.current = id;
-            next = [...prev, { id, role: 'assistant', content: '', timestamp: Date.now(), streaming: true }];
+          if (prev.find(m => m.id === id)) {
+            return prev.map(m => m.id === id ? { ...m, content: m.content + text } : m);
           }
-          next = next.map(m => m.id === id ? { ...m, content: m.content + text } : m);
-          return next;
+          return [...prev, { id, role: 'assistant', content: text, timestamp: Date.now(), streaming: true }];
         });
         break;
       }

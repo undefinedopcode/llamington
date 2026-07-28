@@ -3,22 +3,22 @@ package memory
 
 // Tool name constants for the memory tools registered with the agent.
 const (
-	ToolRemember = "memory.remember"
-	ToolRecall   = "memory.recall"
-	ToolUpdate   = "memory.update"
-	ToolForget   = "memory.forget"
+	ToolRemember = "memory_remember"
+	ToolRecall   = "memory_recall"
+	ToolUpdate   = "memory_update"
+	ToolForget   = "memory_forget"
 )
 
 // ToolDescriptions returns human-readable descriptions for each memory tool,
 // keyed by tool name. Mirrors the toolDescriptions map used by the bridge.
 var ToolDescriptions = map[string]string{
 	ToolRemember: "Store a fact, decision, or preference worth keeping across sessions. Use only for genuinely reusable knowledge, not transient task state. Recall first to avoid duplicates.",
-	ToolRecall:   "Retrieve memories previously stored with memory.remember. Returns the most relevant entries (facts, decisions, preferences).",
+	ToolRecall:   "Retrieve memories previously stored with memory_remember. Returns the most relevant entries (facts, decisions, preferences).",
 	ToolUpdate:   "Modify an existing memory entry's content and/or importance by ID. Use to refine or correct a remembered fact.",
-	ToolForget:   "Permanently delete a memory entry by ID. Use when a memory is outdated or wrong. Destructive — prefer memory.update when possible.",
+	ToolForget:   "Permanently delete a memory entry by ID. Use when a memory is outdated or wrong. Destructive — prefer memory_update when possible.",
 }
 
-// SchemaRemember is the JSON Schema for the memory.remember tool.
+// SchemaRemember is the JSON Schema for the memory_remember tool.
 const SchemaRemember = `{
 	"type": "object",
 	"properties": {
@@ -46,7 +46,7 @@ const SchemaRemember = `{
 	"required": ["kind", "content"]
 }`
 
-// SchemaRecall is the JSON Schema for the memory.recall tool.
+// SchemaRecall is the JSON Schema for the memory_recall tool.
 const SchemaRecall = `{
 	"type": "object",
 	"properties": {
@@ -63,7 +63,7 @@ const SchemaRecall = `{
 	"required": ["query"]
 }`
 
-// SchemaUpdate is the JSON Schema for the memory.update tool.
+// SchemaUpdate is the JSON Schema for the memory_update tool.
 const SchemaUpdate = `{
 	"type": "object",
 	"properties": {
@@ -85,7 +85,7 @@ const SchemaUpdate = `{
 	"required": ["id"]
 }`
 
-// SchemaForget is the JSON Schema for the memory.forget tool.
+// SchemaForget is the JSON Schema for the memory_forget tool.
 const SchemaForget = `{
 	"type": "object",
 	"properties": {

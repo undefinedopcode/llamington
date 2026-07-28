@@ -63,7 +63,7 @@ type RAGConfig struct {
 
 // MemoryConfig holds configuration for the persistent agent memory store.
 // Memory is a writable, cross-session store the model populates via tools
-// (memory.remember/recall/update/forget), distinct from RAG's read-only
+// (memory_remember/recall/update/forget), distinct from RAG's read-only
 // knowledge fragments.
 type MemoryConfig struct {
 	// Enabled controls whether the memory store is active.
@@ -78,7 +78,7 @@ type MemoryConfig struct {
 	EmbeddingURL string `json:"embeddingUrl,omitempty" yaml:"embeddingUrl"`
 
 	// AutoRecall, when true, automatically injects the top relevant memories
-	// before each chat call (in addition to the explicit memory.recall tool).
+	// before each chat call (in addition to the explicit memory_recall tool).
 	AutoRecall bool `json:"autoRecall,omitempty" yaml:"autoRecall"`
 
 	// MaxResults is the default number of memories to retrieve per recall.
@@ -94,7 +94,7 @@ type MemoryConfig struct {
 	// TaskHalfLifeDays is the faster decay half-life for task-type memories.
 	TaskHalfLifeDays float64 `json:"taskHalfLifeDays,omitempty" yaml:"taskHalfLifeDays"`
 
-	// DedupSimilarity is the similarity above which memory.remember nudges the
+	// DedupSimilarity is the similarity above which memory_remember nudges the
 	// caller to update an existing entry instead of creating a duplicate.
 	DedupSimilarity float32 `json:"dedupSimilarity,omitempty" yaml:"dedupSimilarity"`
 

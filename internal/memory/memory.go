@@ -2,7 +2,7 @@
 //
 // Unlike internal/rag (which loads read-only knowledge fragments at session
 // start), memory is a writable store the model populates itself via tools
-// (memory.remember / memory.recall / memory.update / memory.forget). Entries
+// (memory_remember / memory_recall / memory_update / memory_forget). Entries
 // persist across sessions on disk and are recalled using vector similarity
 // combined with importance and recency weighting.
 //

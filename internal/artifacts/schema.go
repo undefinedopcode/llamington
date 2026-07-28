@@ -3,11 +3,11 @@ package artifacts
 
 // Tool name constants for the artifact tools registered with the agent.
 const (
-	ToolCreate = "artifact.create"
-	ToolRead   = "artifact.read"
-	ToolList   = "artifact.list"
-	ToolUpdate = "artifact.update"
-	ToolDelete = "artifact.delete"
+	ToolCreate = "artifact_create"
+	ToolRead   = "artifact_read"
+	ToolList   = "artifact_list"
+	ToolUpdate = "artifact_update"
+	ToolDelete = "artifact_delete"
 )
 
 // ToolDescriptions returns human-readable descriptions for each artifact tool,
@@ -20,7 +20,7 @@ var ToolDescriptions = map[string]string{
 	ToolDelete: "Permanently delete an artifact by UUID. Destructive.",
 }
 
-// SchemaCreate is the JSON Schema for the artifact.create tool.
+// SchemaCreate is the JSON Schema for the artifact_create tool.
 const SchemaCreate = `{
 	"type": "object",
 	"properties": {
@@ -46,7 +46,7 @@ const SchemaCreate = `{
 	"required": ["title", "html"]
 }`
 
-// SchemaRead is the JSON Schema for the artifact.read tool.
+// SchemaRead is the JSON Schema for the artifact_read tool.
 const SchemaRead = `{
 	"type": "object",
 	"properties": {
@@ -58,7 +58,7 @@ const SchemaRead = `{
 	"required": ["uuid"]
 }`
 
-// SchemaList is the JSON Schema for the artifact.list tool.
+// SchemaList is the JSON Schema for the artifact_list tool.
 const SchemaList = `{
 	"type": "object",
 	"properties": {
@@ -73,7 +73,7 @@ const SchemaList = `{
 	}
 }`
 
-// SchemaUpdate is the JSON Schema for the artifact.update tool.
+// SchemaUpdate is the JSON Schema for the artifact_update tool.
 const SchemaUpdate = `{
 	"type": "object",
 	"properties": {
@@ -98,7 +98,7 @@ const SchemaUpdate = `{
 	"required": ["uuid"]
 }`
 
-// SchemaDelete is the JSON Schema for the artifact.delete tool.
+// SchemaDelete is the JSON Schema for the artifact_delete tool.
 const SchemaDelete = `{
 	"type": "object",
 	"properties": {

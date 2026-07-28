@@ -108,7 +108,7 @@ export default function App() {
   const refreshArtifacts = useCallback(async () => {
     setArtifactsLoading(true);
     setArtifactsError(undefined);
-    const resp = await ws.call('artifact.list', {});
+    const resp = await ws.call('artifact_list', {});
     setArtifactsLoading(false);
     if (resp.error) {
       setArtifactsError(resp.error.message);

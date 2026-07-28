@@ -1,6 +1,6 @@
 // Package bridge — artifact tool builders.
 //
-// These build the five built-in artifact.* tools that publish and manage
+// These build the five built-in artifact_* tools that publish and manage
 // self-contained HTML documents via an injected ArtifactStore (a shared
 // *artifacts.Manager). The tools are registered in SetupSession after the
 // memory tools when a store is present and enabled.
@@ -16,7 +16,7 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/artifacts"
 )
 
-// createArtifactCreateTool builds the artifact.create tool. The projectDir
+// createArtifactCreateTool builds the artifact_create tool. The projectDir
 // (session CWD) is stamped onto created artifacts so list can filter by it.
 func (b *Bridge) createArtifactCreateTool(store ArtifactStore, projectDir string) agent.Tool {
 	return agent.Tool{
@@ -54,7 +54,7 @@ func (b *Bridge) createArtifactCreateTool(store ArtifactStore, projectDir string
 	}
 }
 
-// createArtifactReadTool builds the artifact.read tool.
+// createArtifactReadTool builds the artifact_read tool.
 func (b *Bridge) createArtifactReadTool(store ArtifactStore) agent.Tool {
 	return agent.Tool{
 		Name:        artifacts.ToolRead,
@@ -74,7 +74,7 @@ func (b *Bridge) createArtifactReadTool(store ArtifactStore) agent.Tool {
 	}
 }
 
-// createArtifactListTool builds the artifact.list tool.
+// createArtifactListTool builds the artifact_list tool.
 func (b *Bridge) createArtifactListTool(store ArtifactStore) agent.Tool {
 	return agent.Tool{
 		Name:        artifacts.ToolList,
@@ -102,7 +102,7 @@ func (b *Bridge) createArtifactListTool(store ArtifactStore) agent.Tool {
 	}
 }
 
-// createArtifactUpdateTool builds the artifact.update tool.
+// createArtifactUpdateTool builds the artifact_update tool.
 func (b *Bridge) createArtifactUpdateTool(store ArtifactStore) agent.Tool {
 	return agent.Tool{
 		Name:        artifacts.ToolUpdate,
@@ -133,7 +133,7 @@ func (b *Bridge) createArtifactUpdateTool(store ArtifactStore) agent.Tool {
 	}
 }
 
-// createArtifactDeleteTool builds the artifact.delete tool.
+// createArtifactDeleteTool builds the artifact_delete tool.
 func (b *Bridge) createArtifactDeleteTool(store ArtifactStore) agent.Tool {
 	return agent.Tool{
 		Name:        artifacts.ToolDelete,

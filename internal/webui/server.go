@@ -415,7 +415,7 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	// Read from the WebSocket and forward to the engine (c2sWriter).
 	// The browser sends JSON-RPC requests and notifications.
 	//
-	// Artifact browser requests (artifact.list / artifact.read) are intercepted
+	// Artifact browser requests (artifact_list / artifact_read) are intercepted
 	// here and answered directly to the WebSocket from the shared artifact
 	// store, rather than round-tripped through the engine. The engine exposes
 	// these as agent tools but doesn't register them as ACP RPC methods; the
@@ -520,7 +520,7 @@ func (s *Server) interceptClientOp(ctx context.Context, ops *clientops.Handlers,
 }
 
 // interceptArtifactBrowser inspects an inbound JSON-RPC message from the
-// browser. If it is a request for artifact.list or artifact.read and the shared
+// browser. If it is a request for artifact_list or artifact_read and the shared
 // artifact store is available, it dispatches the call directly to the store and
 // writes the response back to the WebSocket, returning (true, nil) so the caller
 // does not forward the request to the engine. All other messages pass through.

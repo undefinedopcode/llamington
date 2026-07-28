@@ -32,8 +32,8 @@ var defaultToolKinds = map[string]acp.ToolKind{
 
 	// Search / discovery
 	"recall":          acp.ToolKindSearch,
-	"memory.recall":   acp.ToolKindSearch, // read-only retrieval from memory store
-	"memory.remember": acp.ToolKindSearch, // writes to local memory store only, no project impact
+	"memory_recall":   acp.ToolKindSearch, // read-only retrieval from memory store
+	"memory_remember": acp.ToolKindSearch, // writes to local memory store only, no project impact
 	"glob":            acp.ToolKindSearch,
 	"grep":            acp.ToolKindSearch,
 	"tree":            acp.ToolKindSearch,
@@ -48,8 +48,8 @@ var defaultToolKinds = map[string]acp.ToolKind{
 	"copy":               acp.ToolKindEdit,
 	"str_replace_editor": acp.ToolKindEdit, // command-dispatched editor (view/create/str_replace/insert) — gate as edit, not fall through to execute
 	"undo_edit":          acp.ToolKindEdit, // reverts the last edit (journal-first); classified as edit — see note below
-	"memory.forget":      acp.ToolKindEdit, // destructive delete — keep gated
-	"memory.update":      acp.ToolKindEdit, // mutates stored content — gated for review
+	"memory_forget":      acp.ToolKindEdit, // destructive delete — keep gated
+	"memory_update":      acp.ToolKindEdit, // mutates stored content — gated for review
 
 	// Deletion — destructive, always gated
 	"delete": acp.ToolKindDelete,
@@ -94,11 +94,11 @@ var defaultToolKinds = map[string]acp.ToolKind{
 	// Artifact tools — publish/read/manage self-contained HTML documents.
 	// create/update mutate the artifact store (write files), read/list are
 	// auto-allow, delete is destructive and gated.
-	"artifact.read":   acp.ToolKindRead,
-	"artifact.list":   acp.ToolKindRead,
-	"artifact.create": acp.ToolKindEdit,
-	"artifact.update": acp.ToolKindEdit,
-	"artifact.delete": acp.ToolKindDelete,
+	"artifact_read":   acp.ToolKindRead,
+	"artifact_list":   acp.ToolKindRead,
+	"artifact_create": acp.ToolKindEdit,
+	"artifact_update": acp.ToolKindEdit,
+	"artifact_delete": acp.ToolKindDelete,
 
 	// Subagent — spawns a child agent session. Classified as read so it does not
 	// require permission gating at the parent: the child session enforces its own

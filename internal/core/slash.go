@@ -362,7 +362,7 @@ func (s *server) slashResult(ctx context.Context, sess *session.Session, text st
 						if err := s.bridge.SetAutoRecall(sess, a, false); err != nil {
 							result = fmt.Sprintf("Could not disable auto-recall: %v", err)
 						} else {
-							result = "Auto-recall disabled. Use the memory.recall tool for explicit lookups."
+							result = "Auto-recall disabled. Use the memory_recall tool for explicit lookups."
 						}
 					default:
 						result = "Usage: /memory autorecall [on|off]"

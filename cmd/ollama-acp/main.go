@@ -86,7 +86,7 @@ func main() {
 
 	// Enable the built-in artifact tools by injecting a shared artifact store,
 	// unless the config disables it. The stdio path has no HTTP server, so
-	// artifact.create returns a file path + relative URL; an external host can
+	// artifact_create returns a file path + relative URL; an external host can
 	// serve the files if desired. Open against the current working directory
 	// for project-local scoping.
 	if cfg.Artifacts != nil && cfg.Artifacts.Enabled {

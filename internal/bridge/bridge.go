@@ -1064,7 +1064,7 @@ func (b *Bridge) VisionCaptioner(sessionID string) agent.VisionCaptioner {
 
 // SetAutoRecall toggles auto memory recall for a session at runtime (the
 // /memory autorecall slash command). enable=true activates per-turn memory
-// injection; enable=false suspends it (the memory.recall tool still works for
+// injection; enable=false suspends it (the memory_recall tool still works for
 // explicit lookups). Returns an error if memory is not configured for the
 // session or the agent is unavailable.
 func (b *Bridge) SetAutoRecall(sess *session.Session, a *agent.Agent, enable bool) error {
@@ -1297,7 +1297,7 @@ func memoryRecallAdapter(m *memory.Manager) agent.MemoryRecallFunc {
 	}
 }
 
-// createMemoryRememberTool builds the memory.remember tool.
+// createMemoryRememberTool builds the memory_remember tool.
 func (b *Bridge) createMemoryRememberTool(m *memory.Manager, sessionID string) agent.Tool {
 	return agent.Tool{
 		Name:        memory.ToolRemember,
@@ -1332,14 +1332,14 @@ func (b *Bridge) createMemoryRememberTool(m *memory.Manager, sessionID string) a
 				return "Error: " + err.Error(), nil
 			}
 			if !created {
-				return fmt.Sprintf("A similar memory already exists (id=%s, kind=%s). Use memory.update to revise it.\nExisting: %s", entry.ID, entry.Kind, entry.Content), nil
+				return fmt.Sprintf("A similar memory already exists (id=%s, kind=%s). Use memory_update to revise it.\nExisting: %s", entry.ID, entry.Kind, entry.Content), nil
 			}
 			return fmt.Sprintf("Remembered (%s, id=%s):\n%s", entry.Kind, entry.ID, entry.Content), nil
 		},
 	}
 }
 
-// createMemoryRecallTool builds the memory.recall tool.
+// createMemoryRecallTool builds the memory_recall tool.
 func (b *Bridge) createMemoryRecallTool(m *memory.Manager) agent.Tool {
 	return agent.Tool{
 		Name:        memory.ToolRecall,
@@ -1363,7 +1363,7 @@ func (b *Bridge) createMemoryRecallTool(m *memory.Manager) agent.Tool {
 	}
 }
 
-// createMemoryUpdateTool builds the memory.update tool.
+// createMemoryUpdateTool builds the memory_update tool.
 func (b *Bridge) createMemoryUpdateTool(m *memory.Manager) agent.Tool {
 	return agent.Tool{
 		Name:        memory.ToolUpdate,
@@ -1389,7 +1389,7 @@ func (b *Bridge) createMemoryUpdateTool(m *memory.Manager) agent.Tool {
 	}
 }
 
-// createMemoryForgetTool builds the memory.forget tool.
+// createMemoryForgetTool builds the memory_forget tool.
 func (b *Bridge) createMemoryForgetTool(m *memory.Manager) agent.Tool {
 	return agent.Tool{
 		Name:        memory.ToolForget,

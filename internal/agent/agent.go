@@ -180,7 +180,7 @@ func WithVisionCaptioner(c VisionCaptioner) Option {
 
 // SetAutoRecallEnabled toggles auto memory recall on or off at runtime without
 // rebuilding the agent. When disabled, RunStreaming skips the per-turn recall
-// query; the memory.recall tool remains available for explicit lookups. Calling
+// query; the memory_recall tool remains available for explicit lookups. Calling
 // this when memory was never configured (WithMemory not used) is a no-op.
 func (a *Agent) SetAutoRecallEnabled(enabled bool) {
 	a.memoryRecallEnabled = enabled

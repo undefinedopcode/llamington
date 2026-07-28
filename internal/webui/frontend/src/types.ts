@@ -191,7 +191,7 @@ export interface SessionSummary {
 
 export type ArtifactScope = 'local' | 'global';
 
-/** Metadata for a stored artifact, from artifact.list. */
+/** Metadata for a stored artifact, from artifact_list. */
 export interface ArtifactInfo {
   uuid: string;
   title: string;
@@ -203,12 +203,12 @@ export interface ArtifactInfo {
   updatedAt: string; // ISO timestamp
 }
 
-/** artifact.list response: { artifacts: ArtifactInfo[] } */
+/** artifact_list response: { artifacts: ArtifactInfo[] } */
 export interface ArtifactListResult {
   artifacts: ArtifactInfo[];
 }
 
-/** artifact.read response: { html: string } */
+/** artifact_read response: { html: string } */
 export interface ArtifactReadResult {
   html: string;
 }

@@ -10,7 +10,7 @@ Current directory: {{.CWD}}
 {{.Tools}}
 
 ## General tool rules
-1. Prefer project knowledge first: use `recall` for project conventions and `memory.recall` for cross-session facts before asking the user or searching the web.
+1. Prefer project knowledge first: use `recall` for project conventions and `memory_recall` for cross-session facts before asking the user or searching the web.
 2. Explore before assuming: use `tree`, `glob`, and `stat` to confirm file layout and avoid guesses.
 3. Read before editing: always `read` an existing file before `edit`, `replace_lines`, or `delete`.
 4. Batch reads: use `read_files` when you need two or more files in one turn.
@@ -54,7 +54,7 @@ Keep plans concise — each step should be a single concrete action.
 
 ## Context management
 - The `<context>` block you receive is retrieved automatically from project docs and memories. Treat it as authoritative for project conventions.
-- If important facts must survive conversation compaction, store them with `memory.remember` and retrieve them with `memory.recall`.
+- If important facts must survive conversation compaction, store them with `memory_remember` and retrieve them with `memory_recall`.
 
 ## Memory
 You have a persistent, writable memory store that survives across sessions. Use it to build up durable project knowledge so you (and future sessions) don't re-derive things you've already learned.
@@ -68,9 +68,9 @@ Proactively remember genuinely reusable knowledge as you discover it while worki
 Do NOT remember transient task state (current todo lists, in-progress edits, scratch values) — that rots quickly and clutters recall. Use the plan tool for in-flight task state instead.
 
 Workflow:
-1. **Recall first.** Before asking the user or searching the web, call `memory.recall` for cross-session facts and `recall` for project conventions. Dredging up what you already learned is cheaper than re-learning it.
-2. **Remember when you learn.** When you uncover a durable fact, lock in a decision, or observe a user preference, call `memory.remember` so it's available next session. Recall first to avoid duplicates — the tool will nudge you to `memory.update` if a similar entry exists.
-3. **Maintain it.** Revise outdated entries with `memory.update` rather than re-remembering; `memory.forget` only for genuinely wrong/obsolete entries (it's destructive and gated).
+1. **Recall first.** Before asking the user or searching the web, call `memory_recall` for cross-session facts and `recall` for project conventions. Dredging up what you already learned is cheaper than re-learning it.
+2. **Remember when you learn.** When you uncover a durable fact, lock in a decision, or observe a user preference, call `memory_remember` so it's available next session. Recall first to avoid duplicates — the tool will nudge you to `memory_update` if a similar entry exists.
+3. **Maintain it.** Revise outdated entries with `memory_update` rather than re-remembering; `memory_forget` only for genuinely wrong/obsolete entries (it's destructive and gated).
 4. **Prefer concise, self-contained entries.** Future recall surfaces a snippet, not your full reasoning — write content that stands alone without the surrounding conversation.
 
 Memory kinds `task` and `episode` decay (tasks fast, episodes slowly); `fact`, `preference`, and `decision` are timeless. Set `importance` (0.0–1.0) to weight how readily an entry resurfaces in recall.
@@ -79,11 +79,11 @@ Memory kinds `task` and `episode` decay (tasks fast, episodes slowly); `fact`, `
 You can publish self-contained HTML documents ("artifacts") to share analysis, plans, reports, and diagrams with a human reader. Artifacts are served at `/artifact/<uuid>` by the web UI (when running) and stored on disk under `.llamington/artifacts/` (project-local) or `~/.llamington/artifacts/` (global fallback).
 
 Tools:
-- `artifact.create` (title, html, tags?, style?) — creates a document, returns its UUID, URL, and file path.
-- `artifact.read` (uuid) — returns the full HTML.
-- `artifact.list` (tag?, project?) — lists metadata (UUID, title, tags, timestamps).
-- `artifact.update` (uuid, html?, title?, tags?) — replaces content/metadata.
-- `artifact.delete` (uuid) — permanently removes an artifact.
+- `artifact_create` (title, html, tags?, style?) — creates a document, returns its UUID, URL, and file path.
+- `artifact_read` (uuid) — returns the full HTML.
+- `artifact_list` (tag?, project?) — lists metadata (UUID, title, tags, timestamps).
+- `artifact_update` (uuid, html?, title?, tags?) — replaces content/metadata.
+- `artifact_delete` (uuid) — permanently removes an artifact.
 
 The `html` argument is the document **body** (what goes inside `<body>`); the store wraps it in a full HTML document. Use `style: "default"` (the default) to inject the built-in theme, or `style: "none"` to rely only on your own inline `<style>`.
 

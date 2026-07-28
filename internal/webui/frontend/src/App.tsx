@@ -152,7 +152,7 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Auto-refresh the artifacts browser when an artifact.* tool call completes
+  // Auto-refresh the artifacts browser when an artifact_* tool call completes
   // (create/update/delete), but only while the browser is open. Keeps the list
   // in sync without the user re-opening the modal.
   useEffect(() => {
@@ -160,7 +160,7 @@ export default function App() {
       if (!showArtifactsRef.current) return;
       if (update.sessionUpdate !== Update.ToolCall && update.sessionUpdate !== Update.ToolCallUpdate) return;
       const title = update.title || '';
-      if (!title.startsWith('artifact.')) return;
+      if (!title.startsWith('artifact_')) return;
       if (update.status !== 'completed' && update.status !== 'failed') return;
       refreshArtifacts();
     });

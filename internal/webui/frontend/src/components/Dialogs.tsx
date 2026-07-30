@@ -57,10 +57,14 @@ export const QuestionDialog = memo(function QuestionDialog({
   const pick = (qi: number, label: string) => {
     const next = { ...answers, [qi]: label };
     setAnswers(next);
-    // If all answered, submit.
+    // If all answered, submit. Key the answers map by the question text (not a
+    // positional q0/q1) so the bridge can format "- <question>: <answer>" and
+    // the model receives the disambiguating question text — matching the TUI,
+    // which keys Answers[q.Question] = label. The question text is used
+    // verbatim as the key, matching what the bridge ranges over.
     if (questions.every((_, i) => next[i])) {
       const out: Record<string, string> = {};
-      questions.forEach((_, i) => { out[`q${i}`] = next[i]; });
+      questions.forEach((q, i) => { out[q.question] = next[i]; });
       onRespond(out);
     }
   };

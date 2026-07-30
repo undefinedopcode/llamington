@@ -16,6 +16,10 @@ interface Props {
   onDelete: (id: string) => void;
   onExport: () => void;
   hasMessages: boolean;
+  // open reflects the mobile slide-in state. On >=720px viewports the sidebar is
+  // always visible (CSS grid column); the class is a no-op there. Below 720px
+  // the sidebar is off-canvas unless `open` is true.
+  open?: boolean;
 }
 
 function formatTime(iso: string): string {
@@ -30,10 +34,10 @@ function formatTime(iso: string): string {
 }
 
 export const Sidebar = memo(function Sidebar({
-  sessions, activeId, connected, theme, onToggleTheme, onSelect, onNew, onDelete, onExport, hasMessages,
+  sessions, activeId, connected, theme, onToggleTheme, onSelect, onNew, onDelete, onExport, hasMessages, open,
 }: Props) {
   return (
-    <aside className="sidebar">
+    <aside className={`sidebar${open ? ' open' : ''}`}>
       <div className="sidebar-top">
         <div className="brand">
           <img className="brand-logo" src={lamingtonLogo} alt="Llamington" />

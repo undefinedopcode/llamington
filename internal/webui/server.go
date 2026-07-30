@@ -313,11 +313,23 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close()
 
+	// gorilla/websocket does not support concurrent writes to a single
+	// connection. Three separate goroutines can write to this conn: the
+	// engine→browser forwarding pump, the artifact-browser intercept, and the
+	// sendWS error path below. A per-connection mutex serializes every
+	// WriteMessage so frames never interleave or corrupt under load.
+	writeMu := &sync.Mutex{}
+	wsWrite := func(messageType int, data []byte) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		return conn.WriteMessage(messageType, data)
+	}
+
 	// Create an in-process engine for this connection.
 	engine, err := core.New(s.cfg)
 	if err != nil {
 		slog.Error("create engine failed", "error", err)
-		sendWS(conn, jsonrpc.NewError(nil, -32603, "engine creation failed: "+err.Error(), nil))
+		sendWSLocked(wsWrite, jsonrpc.NewError(nil, -32603, "engine creation failed: "+err.Error(), nil))
 		return
 	}
 	defer engine.Close()
@@ -404,7 +416,7 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 
-			if err := conn.WriteMessage(websocket.TextMessage, msg); err != nil {
+			if err := wsWrite(websocket.TextMessage, msg); err != nil {
 				slog.Debug("websocket write failed", "error", err)
 				cancel()
 				return
@@ -421,6 +433,44 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	// these as agent tools but doesn't register them as ACP RPC methods; the
 	// browser's artifacts browser calls them directly against the store. This
 	// keeps the UI's artifact browsing independent of any active session/prompt.
+
+	// Liveness: a pong handler resets the read deadline whenever a pong is
+	// received, proving the peer is still alive. The ping ticker below writes
+	// pings on the same mutex-protected writer. If no pong arrives within
+	// pingPongTimeout, the read deadline fires and ReadMessage returns an
+	// error — closing a half-open TCP that would otherwise hang forever.
+	conn.SetPongHandler(func(string) error {
+		conn.SetReadDeadline(time.Now().Add(pingPongTimeout))
+		return nil
+	})
+	if err := conn.SetReadDeadline(time.Now().Add(pingPongTimeout)); err != nil {
+		slog.Debug("set read deadline failed", "error", err)
+		return
+	}
+
+	// Ping ticker. Pings are application-level keepalives; the browser's WS
+	// client answers them automatically. Writing under the same mutex as the
+	// data frames keeps writes serial. On write failure the context is
+	// cancelled, unblocking the engine→browser pump and the read loop.
+	pingCtx, pingCancel := context.WithCancel(ctx)
+	defer pingCancel()
+	go func() {
+		ticker := time.NewTicker(pingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-pingCtx.Done():
+				return
+			case <-ticker.C:
+				if err := wsWrite(websocket.PingMessage, nil); err != nil {
+					slog.Debug("websocket ping write failed", "error", err)
+					pingCancel()
+					return
+				}
+			}
+		}
+	}()
+
 	for {
 		_, message, err := conn.ReadMessage()
 		if err != nil {
@@ -429,8 +479,11 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
+		// A successful read proves the peer is alive; refresh the deadline so
+		// an active connection isn't killed by the ping/pong timeout.
+		conn.SetReadDeadline(time.Now().Add(pingPongTimeout))
 
-		if handled, err := s.interceptArtifactBrowser(ctx, conn, message); err != nil {
+		if handled, err := s.interceptArtifactBrowser(ctx, wsWrite, message); err != nil {
 			slog.Debug("websocket read ended", "error", err)
 			return
 		} else if handled {
@@ -445,13 +498,23 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// sendWS sends a JSON-RPC message over a WebSocket connection.
-func sendWS(conn *websocket.Conn, msg any) {
+// pingInterval is how often the server sends WebSocket pings to keep the
+// connection alive and probe for liveness.
+const pingInterval = 30 * time.Second
+
+// pingPongTimeout is the maximum interval between peer activity (a pong or an
+// inbound message) before the read side is considered dead. It is comfortably
+// larger than pingInterval so normal latency doesn't trip it.
+const pingPongTimeout = 90 * time.Second
+
+// sendWS sends a JSON-RPC message over a WebSocket connection. It marshals the
+// message and writes it via the provided mutex-protected writer.
+func sendWSLocked(wsWrite func(int, []byte) error, msg any) {
 	data, err := json.Marshal(msg)
 	if err != nil {
 		return
 	}
-	conn.WriteMessage(websocket.TextMessage, data)
+	wsWrite(websocket.TextMessage, data)
 }
 
 // interceptClientOp inspects an outgoing JSON-RPC message from the engine. If
@@ -527,7 +590,7 @@ func (s *Server) interceptClientOp(ctx context.Context, ops *clientops.Handlers,
 // This lets the artifacts browser list and read artifacts without a session
 // prompt in flight; the engine exposes these only as agent tools, not as RPC
 // methods the browser can call directly.
-func (s *Server) interceptArtifactBrowser(ctx context.Context, conn *websocket.Conn, raw []byte) (bool, error) {
+func (s *Server) interceptArtifactBrowser(ctx context.Context, wsWrite func(int, []byte) error, raw []byte) (bool, error) {
 	if s.artifactStore == nil || !s.artifactStore.Enabled() {
 		return false, nil
 	}
@@ -559,7 +622,7 @@ func (s *Server) interceptArtifactBrowser(ctx context.Context, conn *websocket.C
 		}
 		arts, err := s.artifactStore.List(ctx, artifacts.ListArgs{Tag: args.Tag, Project: args.Project})
 		if err != nil {
-			s.sendArtifactResponse(conn, msg.ID, nil, err)
+			s.sendArtifactResponse(wsWrite, msg.ID, nil, err)
 			return true, nil
 		}
 		result = struct {
@@ -574,7 +637,7 @@ func (s *Server) interceptArtifactBrowser(ctx context.Context, conn *websocket.C
 		}
 		html, err := s.artifactStore.Read(ctx, args.UUID)
 		if err != nil {
-			s.sendArtifactResponse(conn, msg.ID, nil, err)
+			s.sendArtifactResponse(wsWrite, msg.ID, nil, err)
 			return true, nil
 		}
 		result = struct {
@@ -582,13 +645,13 @@ func (s *Server) interceptArtifactBrowser(ctx context.Context, conn *websocket.C
 		}{HTML: html}
 	}
 
-	s.sendArtifactResponse(conn, msg.ID, result, nil)
+	s.sendArtifactResponse(wsWrite, msg.ID, result, nil)
 	return true, nil
 }
 
 // sendArtifactResponse marshals a JSON-RPC result or error for an artifact
-// browser request and writes it to the WebSocket.
-func (s *Server) sendArtifactResponse(conn *websocket.Conn, id *jsonrpc.RequestID, result any, err error) {
+// browser request and writes it via the mutex-protected WebSocket writer.
+func (s *Server) sendArtifactResponse(wsWrite func(int, []byte) error, id *jsonrpc.RequestID, result any, err error) {
 	var resp *jsonrpc.Response
 	if err != nil {
 		resp = jsonrpc.NewError(id, -32603, err.Error(), nil)
@@ -599,7 +662,7 @@ func (s *Server) sendArtifactResponse(conn *websocket.Conn, id *jsonrpc.RequestI
 	if marshalErr != nil {
 		return
 	}
-	if werr := conn.WriteMessage(websocket.TextMessage, data); werr != nil {
+	if werr := wsWrite(websocket.TextMessage, data); werr != nil {
 		slog.Debug("artifact browser response write failed", "error", werr)
 	}
 }

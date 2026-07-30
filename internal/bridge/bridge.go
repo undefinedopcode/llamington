@@ -1496,8 +1496,12 @@ func (b *Bridge) createBashTool(sessionID string) agent.Tool {
 				return "", err
 			}
 
-			// Return output with exit code
-			output := waitResult.Output
+			// Return output with exit code. Cap the total output so a runaway
+			// command (e.g. `cat huge.log`, `find /`) can't dump tens of KB into
+			// the model's context before the agent-loop compress step runs.
+			// Mirrors the read tool's truncation pattern: keep a bounded slice
+			// plus a hint to narrow the command.
+			output := capBashOutput(waitResult.Output)
 			if waitResult.ExitCode != 0 {
 				output += fmt.Sprintf("\n[Exit code: %d]", waitResult.ExitCode)
 			}
@@ -1505,6 +1509,32 @@ func (b *Bridge) createBashTool(sessionID string) agent.Tool {
 			return output, nil
 		},
 	}
+}
+
+// maxBashOutputBytes caps the total stdout/stderr the bash tool returns before
+// the agent loop's token-based compression runs. It is large enough for normal
+// command output (builds, test runs, file listings) but small enough that a
+// single runaway command can't dominate the context window. 32 KiB ≈ ~8k
+// tokens, comfortably under the 4096-token per-result compress budget.
+const maxBashOutputBytes = 32 * 1024
+
+// capBashOutput truncates output to maxBashOutputBytes, cutting on a line
+// boundary when possible so partial lines aren't left dangling. A truncation
+// marker is appended with an actionable hint.
+func capBashOutput(output string) string {
+	if len(output) <= maxBashOutputBytes {
+		return output
+	}
+	// Try to cut on the last newline within the budget so we don't split a
+	// line in half. Fall back to a hard byte cut if the budget contains no
+	// newline at all (e.g. one giant minified line).
+	cut := maxBashOutputBytes
+	if idx := strings.LastIndex(output[:maxBashOutputBytes], "\n"); idx > 0 {
+		cut = idx
+	}
+	return output[:cut] + fmt.Sprintf(
+		"\n[WARNING: output truncated at %d bytes. Narrow the command (e.g. `| head`, `| tail`, `grep`, or run with a more specific path) to see the rest.]",
+		maxBashOutputBytes)
 }
 
 // createTaskStartTool creates the built-in task_start tool that delegates to the ACP client.

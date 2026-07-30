@@ -1,10 +1,11 @@
 // Message: renders one chat row. Tool calls become collapsible cards; text
 // messages go through the Markdown renderer.
 
-import { memo, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChatMessage } from '../types';
 import { Markdown } from './Markdown';
 import { ToolDetails } from './ToolDetails';
+import { useSearchHighlight } from '../useSearchHighlight';
 import { shortenToolName, toolSummary } from '../toolRender';
 
 const ROLE_LABEL: Record<string, string> = {
@@ -95,12 +96,20 @@ const ToolMessage = memo(function ToolMessage({
 
 export const Message = memo(function Message({
   msg, prevRole, onToggle, onEdit, onRegenerate,
+  searchQuery, searchActivePos, searchMatchPositions,
 }: {
   msg: ChatMessage;
   prevRole?: string;
   onToggle: (id: string) => void;
   onEdit?: (id: string, content: string) => void;
   onRegenerate?: (id: string) => void;
+  // In-conversation search highlight (Ctrl+F). searchQuery is the active query
+  // (empty string when search is closed). searchMatchPositions are the char
+  // offsets of every match within this message's content; searchActivePos is
+  // the offset of the currently-active match (or -1 if none in this message).
+  searchQuery?: string;
+  searchActivePos?: number;
+  searchMatchPositions?: number[];
 }) {
   if (msg.role === 'tool') {
     return <ToolMessage msg={msg} onToggle={onToggle} />;
@@ -113,12 +122,14 @@ export const Message = memo(function Message({
   // Show the speaker label only when it changes — repeating "Llamington" on
   // every consecutive assistant turn is noise.
   const showMeta = msg.role !== prevRole;
+  const bubbleRef = useRef<HTMLDivElement>(null);
+  useSearchHighlight(bubbleRef, msg.content, searchQuery ?? '', searchMatchPositions ?? [], searchActivePos ?? -1);
 
   return (
     <div className={`msg-row ${msg.role}`}>
       <div className="msg-main">
         {showMeta && <div className="msg-meta">{ROLE_LABEL[msg.role]}</div>}
-        <div className="msg-bubble">
+        <div className="msg-bubble" ref={bubbleRef}>
           {msg.images && msg.images.map((img, i) => (
             <img key={i} className="msg-image"
               src={`data:${img.media_type};base64,${img.data}`}

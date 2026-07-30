@@ -493,12 +493,28 @@ func handleGrep(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 
 	var output strings.Builder
 	truncated := false
+	byteTruncated := false
+
+	// budgetLeft returns false when the formatted output has reached the
+	// total byte cap. Callers check it in their write loops so a few very
+	// long matched lines can't blow the budget even when the match count is
+	// small.
+	budgetLeft := func() bool {
+		if output.Len() < maxGrepOutputBytes {
+			return true
+		}
+		byteTruncated = true
+		return false
+	}
 
 	switch outputMode {
 	case "files_with_matches":
 		for i, r := range results {
 			if i >= maxGrepMatches {
 				truncated = true
+				break
+			}
+			if !budgetLeft() {
 				break
 			}
 			output.WriteString(r.path)
@@ -511,6 +527,9 @@ func handleGrep(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 				truncated = true
 				break
 			}
+			if !budgetLeft() {
+				break
+			}
 			output.WriteString(fmt.Sprintf("%s:%d\n", r.path, len(r.matches)))
 		}
 
@@ -521,11 +540,17 @@ func handleGrep(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		capped, cut := capGrepMatches(results, maxGrepMatches)
 		truncated = cut
 		if wantContext {
-			formatContentWithContext(&output, capped, before, after)
+			formatContentWithContext(&output, capped, before, after, budgetLeft, &byteTruncated)
 		} else {
 			for _, r := range capped {
 				for _, m := range r.matches {
+					if !budgetLeft() {
+						break
+					}
 					output.WriteString(fmt.Sprintf("%s:%d:%s\n", r.path, m.lineNum, m.line))
+				}
+				if !budgetLeft() {
+					break
 				}
 			}
 		}
@@ -536,6 +561,11 @@ func handleGrep(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		out += fmt.Sprintf("\n\n[Results truncated at %d matches. Narrow your search: "+
 			"use a more specific pattern, add a glob filter, or switch to "+
 			"output_mode=files_with_matches or output_mode=count.]", maxGrepMatches)
+	}
+	if byteTruncated && !truncated {
+		out += fmt.Sprintf("\n\n[Output truncated at %d bytes: a few matched lines were very long. "+
+			"Narrow your search with a more specific pattern or a glob filter, or switch to "+
+			"output_mode=count.]", maxGrepOutputBytes)
 	}
 	return textResult(out), nil
 }
@@ -569,8 +599,10 @@ func capGrepMatches(results []grepResult, limit int) ([]grepResult, bool) {
 // formatContentWithContext prints matches with surrounding context lines.
 // Overlapping context windows (and consecutive matches whose windows touch)
 // are merged into a single block separated by "--" separators, so adjacent
-// matches don't produce redundant repeated context.
-func formatContentWithContext(out *strings.Builder, results []grepResult, before, after int) {
+// matches don't produce redundant repeated context. budgetLeft is checked
+// before each write so a few very long lines can't exceed the output byte
+// budget; *byteTruncated is set true when the budget is hit.
+func formatContentWithContext(out *strings.Builder, results []grepResult, before, after int, budgetLeft func() bool, byteTruncated *bool) {
 	for _, r := range results {
 		lines := r.lines
 		n := len(lines)
@@ -594,6 +626,9 @@ func formatContentWithContext(out *strings.Builder, results []grepResult, before
 			}
 			first = false
 			for i := rg.lo; i <= rg.hi; i++ {
+				if !budgetLeft() {
+					return
+				}
 				marker := " "
 				if isMatchLine(r.matches, i) {
 					marker = ">"
@@ -961,6 +996,12 @@ const (
 	// (files_with_matches/count) a single grep returns, so a broad pattern
 	// can't flood the model's context. The response notes when it applies.
 	maxGrepMatches = 200
+	// maxGrepOutputBytes caps the total formatted output a single grep can
+	// return across all modes. A match-count cap alone doesn't bound size: a
+	// handful of very long matched lines (e.g. minified JS) can each hit the
+	// per-line limit and still produce tens of KB. This byte budget is the
+	// backstop; the response notes when it applies.
+	maxGrepOutputBytes = 32 * 1024
 )
 
 func readTool() mcp.Tool {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useWebSocket } from './useWebSocket';
 import type {
   ChatMessage, ImageSource, SessionSummary,
@@ -65,6 +65,11 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchVisible, setSearchVisible] = useState(false);
   const [searchActiveMatch, setSearchActiveMatch] = useState(0);
+  // Mobile sidebar slide-in state. On narrow viewports (<720px) the sidebar is
+  // off-canvas and only visible when sidebarOpen is true; a hamburger button in
+  // the topbar toggles it. Auto-closed on session select / new chat so the list
+  // doesn't stay pinned over the chat after a switch.
+  const [sidebarOpen, setSidebarOpen] = useState(false);
 
   // Artifacts browser state.
   const [showArtifacts, setShowArtifacts] = useState(false);
@@ -212,21 +217,54 @@ export default function App() {
   ]);
 
   // ---- Search ----
+  // searchableMessages is the subset we search over (user + assistant text).
+  // searchMatchesByMsg maps each searchable message's index → the list of
+  // match positions (char offsets into content) within that message. The flat
+  // global match list is reconstructed only for the active-match pointer.
   const searchableMessages = messages.filter(m => m.role === 'user' || m.role === 'assistant');
-  const searchMatches = searchQuery
-    ? searchableMessages.reduce((acc, m, i) => {
-        const lower = m.content.toLowerCase();
-        const q = searchQuery.toLowerCase();
-        let idx = 0;
-        while ((idx = lower.indexOf(q, idx)) !== -1) {
-          acc.push({ msgIdx: i, pos: idx });
-          idx++;
-        }
-        return acc;
-      }, [] as { msgIdx: number; pos: number }[])
-    : [];
+  const searchMatchesByMsg = useMemo(() => {
+    const byMsg: { msgIdx: number; positions: number[] }[] = [];
+    if (!searchQuery) return byMsg;
+    const q = searchQuery.toLowerCase();
+    searchableMessages.forEach((m, i) => {
+      const lower = m.content.toLowerCase();
+      const positions: number[] = [];
+      let idx = 0;
+      while ((idx = lower.indexOf(q, idx)) !== -1) {
+        positions.push(idx);
+        idx++;
+      }
+      if (positions.length) byMsg.push({ msgIdx: i, positions });
+    });
+    return byMsg;
+  }, [searchQuery, messages]);
+  // Flat global match list, each entry tagged with its message index + char
+  // position, so the active-match pointer can be mapped back to a message.
+  const searchMatches = useMemo(() => {
+    const flat: { msgIdx: number; pos: number }[] = [];
+    for (const entry of searchMatchesByMsg) {
+      for (const pos of entry.positions) flat.push({ msgIdx: entry.msgIdx, pos });
+    }
+    return flat;
+  }, [searchMatchesByMsg]);
   const matchCount = searchMatches.length;
   const safeActive = matchCount > 0 ? searchActiveMatch % matchCount : 0;
+  // The global active match, if any. Passed down so Message/Markdown can mark
+  // the specific match that should be highlighted + scrolled into view.
+  const activeGlobalMatch = matchCount > 0 ? searchMatches[safeActive] : null;
+  // Precompute, for each messages-index, its index into searchableMessages
+  // (user/assistant rows only). -1 means the row isn't searched. Used to map
+  // the active match back to the message it lives in for highlight + scroll.
+  const searchableIndexByMsgIndex = useMemo(() => {
+    const map = new Array<number>(messages.length).fill(-1);
+    let k = 0;
+    for (let i = 0; i < messages.length; i++) {
+      if (messages[i].role === 'user' || messages[i].role === 'assistant') {
+        map[i] = k++;
+      }
+    }
+    return map;
+  }, [messages]);
 
   const searchNext = () => {
     if (matchCount === 0) return;
@@ -243,6 +281,7 @@ export default function App() {
     loadingSessionRef.current = id;
     setActiveSessionId(id);
     streamingIdRef.current = null;
+    setSidebarOpen(false);
 
     setMessages(loadCache(id));
 
@@ -274,6 +313,7 @@ export default function App() {
     setActiveSessionId(ws.sessionId);
     setMessages([]);
     streamingIdRef.current = null;
+    setSidebarOpen(false);
     if (ws.sessionId) {
       ws.call('session/load_context', {
         sessionId: ws.sessionId,
@@ -419,6 +459,7 @@ export default function App() {
         onToggleTheme={toggleTheme}
         onSelect={selectSession}
         onNew={startNewChat}
+        open={sidebarOpen}
         onExport={() => {
           const md = messagesToMarkdown(messages, agentName);
           const blob = new Blob([md], { type: 'text/markdown' });
@@ -449,9 +490,25 @@ export default function App() {
           }
         }}
       />
+      {/* Mobile sidebar backdrop: a semi-opaque overlay that dims the chat and
+          closes the sidebar when tapped. Only styled/visible below 720px when
+          the sidebar is open (see .sidebar-backdrop in index.css). */}
+      {sidebarOpen && <div className="sidebar-backdrop" onClick={() => setSidebarOpen(false)} />}
       <main className="main">
         <header className="topbar">
-          <div className="topbar-title">{activeTitle}</div>
+          <div className="topbar-title">
+            {/* Mobile sidebar toggle. Only visible below 720px (see .hamburger
+                in index.css). The sidebar is off-canvas on narrow viewports
+                and unreachable without this button. */}
+            <button
+              className="hamburger"
+              onClick={() => setSidebarOpen(o => !o)}
+              aria-label="Toggle sidebar"
+              aria-expanded={sidebarOpen}
+              title="Toggle sidebar"
+            >☰</button>
+            <span className="topbar-title-text">{activeTitle}</span>
+          </div>
           <div className="topbar-right">
             <button
               className="artifacts-btn"
@@ -495,7 +552,19 @@ export default function App() {
             </div>
           )}
           {messages.map((msg, i) => (
-            <Message key={msg.id} msg={msg} prevRole={messages[i - 1]?.role} onToggle={toggleTool} onEdit={handleEdit} onRegenerate={handleRegenerate} />
+              <Message
+                key={msg.id}
+                msg={msg}
+                prevRole={messages[i - 1]?.role}
+                onToggle={toggleTool}
+                onEdit={handleEdit}
+                onRegenerate={handleRegenerate}
+                searchQuery={searchVisible ? searchQuery : ''}
+                searchActivePos={activeGlobalMatch && activeGlobalMatch.msgIdx === searchableIndexByMsgIndex[i] ? activeGlobalMatch.pos : -1}
+                searchMatchPositions={searchVisible && searchableIndexByMsgIndex[i] >= 0
+                  ? searchMatchesByMsg.find(e => e.msgIdx === searchableIndexByMsgIndex[i])?.positions ?? []
+                  : []}
+              />
           ))}
         </div>
 
@@ -539,7 +608,12 @@ export default function App() {
           questions={questionDialog.questions}
           onRespond={handleQuestionAnswer}
           onCancel={() => {
-            ws.sendResponse(questionDialog.id, { answers: {} });
+            // Send an explicit cancel rather than empty answers. The bridge maps
+            // result.Cancelled -> "User cancelled the question." (and treats an
+            // empty-answers response as success-with-nothing). Sending cancelled
+            // matches the TUI's wire format and stops the model from reading a
+            // misclick-cancel as "the user answered with nothing".
+            ws.sendResponse(questionDialog.id, { cancelled: true });
             setQuestionDialog(null);
           }}
         />

@@ -165,3 +165,93 @@ func stripANSI(s string) string {
 	}
 	return b.String()
 }
+
+// TestOverlayToastPlacesAtBottom verifies the toast is spliced into the
+// viewport rows immediately above the status line, preserving content to the
+// right of the toast on each spliced row and leaving the status/input lines
+// untouched. This guards the layout fix that stopped the notice from stacking
+// an extra line and pushing the textarea down.
+func TestOverlayToastPlacesAtBottom(t *testing.T) {
+	const termW = 40
+	// Build a View()-shaped output: 8 viewport rows + status + input.
+	viewportRows := []string{
+		"row0 content line padded to full width xxxxxxxxxx",
+		"row1 content line padded to full width xxxxxxxxxx",
+		"row2 content line padded to full width xxxxxxxxxx",
+		"row3 content line padded to full width xxxxxxxxxx",
+		"row4 content line padded to full width xxxxxxxxxx",
+		"row5 content line padded to full width xxxxxxxxxx",
+		"row6 content line padded to full width xxxxxxxxxx",
+		"row7 content line padded to full width xxxxxxxxxx",
+	}
+	status := "⬢ Connected  ┄┄┄  model | ctx ████░░░░"
+	input := "> _"
+	output := strings.Join(viewportRows, "\n") + "\n" + status + "\n" + input
+
+	toast := " ✓ Copied 42 chars "
+	m := Model{width: termW, height: 12}
+	got := m.overlayToast(output, toast)
+	rows := strings.Split(got, "\n")
+
+	// Layout: 8 viewport rows (0-7), status (8), input (9).
+	if len(rows) != 10 {
+		t.Fatalf("row count = %d, want 10", len(rows))
+	}
+	// Status and input must be untouched.
+	if rows[8] != status {
+		t.Errorf("status line changed: got %q want %q", rows[8], status)
+	}
+	if rows[9] != input {
+		t.Errorf("input line changed: got %q want %q", rows[9], input)
+	}
+	// The single toast line splices into row 7 (the last viewport row).
+	toastW := lipgloss.Width(toast)
+	leftPart := visibleCells(rows[7], 0, toastW)
+	if stripANSI(leftPart) != stripANSI(toast) {
+		t.Errorf("toast not at row 7 left: got %q want %q", stripANSI(leftPart), stripANSI(toast))
+	}
+	// Content to the right of the toast on row 7 must survive.
+	rightPart := visibleCells(rows[7], toastW, lipgloss.Width(rows[7]))
+	if strings.TrimSpace(rightPart) == "" {
+		t.Errorf("row 7 right side blanked after toast: %q", rightPart)
+	}
+	// Rows above the toast must be untouched.
+	for i := 0; i < 7; i++ {
+		if rows[i] != viewportRows[i] {
+			t.Errorf("row %d above toast was modified: got %q want %q", i, rows[i], viewportRows[i])
+		}
+	}
+}
+
+// TestOverlayToastMultiLine verifies a two-line toast (copy flash + error) lands
+// in the two viewport rows above the status line, both visible.
+func TestOverlayToastMultiLine(t *testing.T) {
+	const termW = 40
+	viewportRows := []string{"a", "b", "c", "d", "e", "f"}
+	status := "STATUS"
+	input := "INPUT"
+	output := strings.Join(viewportRows, "\n") + "\n" + status + "\n" + input
+
+	toast := " ✓ Copied 1 char \n ⚠ boom "
+	m := Model{width: termW, height: 10}
+	got := m.overlayToast(output, toast)
+	rows := strings.Split(got, "\n")
+
+	// 6 viewport rows + status + input = 8.
+	if len(rows) != 8 {
+		t.Fatalf("row count = %d, want 8", len(rows))
+	}
+	// Toast occupies rows 4 and 5 (the two above status at index 6).
+	if !strings.Contains(stripANSI(rows[4]), "Copied") {
+		t.Errorf("row 4 missing first toast line: %q", stripANSI(rows[4]))
+	}
+	if !strings.Contains(stripANSI(rows[5]), "boom") {
+		t.Errorf("row 5 missing second toast line: %q", stripANSI(rows[5]))
+	}
+	if rows[6] != status {
+		t.Errorf("status changed: %q", rows[6])
+	}
+	if rows[7] != input {
+		t.Errorf("input changed: %q", rows[7])
+	}
+}

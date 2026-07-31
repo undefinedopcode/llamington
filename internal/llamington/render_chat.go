@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand"
 	"os/exec"
+	"sort"
 	"strings"
 	"time"
 
@@ -159,12 +160,21 @@ func (m Model) View() string {
 	// Input area
 	b.WriteString(m.textarea.View())
 
-	// Overlay the single active dialog, if any.
-	if d := m.activeDialog(); d != nil {
-		return m.overlayDialog(b.String(), d.Render(m))
+	out := b.String()
+
+	// Overlay the toast (copy flash / error) at the bottom of the viewport
+	// area. Rendered before the dialog so a centered dialog paints over it
+	// where they overlap, but the toast stays visible in the margins.
+	if toast := m.renderToast(); toast != "" {
+		out = m.overlayToast(out, toast)
 	}
 
-	return b.String()
+	// Overlay the single active dialog, if any.
+	if d := m.activeDialog(); d != nil {
+		return m.overlayDialog(out, d.Render(m))
+	}
+
+	return out
 }
 
 // overlayDialog centers a dialog on top of the output, preserving the chat
@@ -483,7 +493,7 @@ func (m Model) renderStatus() string {
 	// Left side: ⬢ Connected/Disconnected or spinner + thinking
 	var leftStr string
 	if m.pendingPrompt {
-		leftStr = m.spinner.View() + m.styles.StatusLabel.Render("thinking...")
+		leftStr = m.spinner.View() + m.styles.StatusLabel.Render(m.thinkingLabel())
 	} else {
 		stateText := "Connected"
 		if !m.connected {
@@ -573,20 +583,85 @@ func (m Model) renderStatus() string {
 
 	result := b.String()
 
-	// Append a single extra line below the status bar for transient notices.
-	// Prefer the copy confirmation while it's active; otherwise show the last
-	// error. Keeping them mutually exclusive avoids pushing the textarea down
-	// by more than one line (the viewport is sized for height-6 assuming a
-	// single status line, so we never stack both).
-	if m.copyFlash != "" {
-		result += "\n" + m.styles.StatusInfo.Render(m.copyFlash)
-	} else if m.lastError != "" {
-		result += "\n" + m.styles.ErrorStyle.Render("Error: "+m.lastError)
-	}
-
 	return result
 }
+
+// renderToast builds the transient-notice overlay: the copy confirmation and
+// the last error, stacked. Both can show at once (the old status-line slot was
+// mutually exclusive). Returns "" when neither is active, so View() skips the
+// overlay pass entirely.
+func (m Model) renderToast() string {
+	var lines []string
+	if m.copyFlash != "" {
+		lines = append(lines, m.styles.StatusInfo.Render(" "+m.copyFlash+" "))
+	}
+	if m.lastError != "" {
+		lines = append(lines, m.styles.ErrorStyle.Render(" ⚠ "+m.lastError+" "))
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return strings.Join(lines, "\n")
+}
+
+// overlayToast places a toast string at the bottom-left of the chat viewport
+// area, preserving the original content on the right of each toast line (the
+// same ANSI-aware slicing technique as overlayDialog). The toast sits just
+// above the status line, so it never pushes the textarea down — the viewport
+// keeps its fixed height-6 budget regardless of whether a notice is showing.
+func (m Model) overlayToast(output, toast string) string {
+	toastLines := strings.Split(toast, "\n")
+	n := len(toastLines)
+	parts := strings.Split(output, "\n")
+	// View() layout: [viewport lines...] + status + input, joined by "\n".
+	// So parts[last] is the input area and parts[last-1] is the status line.
+	if len(parts) < n+2 {
+		return output
+	}
+	// Splice the toast into the n viewport rows immediately above the status.
+	statusIdx := len(parts) - 2
+	startIdx := statusIdx - n
+	if startIdx < 0 {
+		startIdx = 0
+	}
+	for i, line := range toastLines {
+		row := startIdx + i
+		if row < 0 || row >= statusIdx {
+			continue
+		}
+		w := lipgloss.Width(line)
+		rightPart := ansi.TruncateLeft(parts[row], w, "")
+		parts[row] = line + rightPart
+	}
+	return strings.Join(parts, "\n")
+}
+
+// thinkingLabel builds the status-line label while a turn is in flight. When
+// one or more tools are pending or in_progress, it names them (e.g.
+// "running Bash, Read…") so you can see what the agent is doing instead of a
+// generic "thinking…". Tool names reuse the same shortenToolName mapping the
+// tool blocks use, so the status line and the transcript agree. The list is
+// sorted for a stable display (m.toolCalls is an unordered map).
+func (m Model) thinkingLabel() string {
+	var running []string
+	for _, tc := range m.toolCalls {
+		if tc.Status == "pending" || tc.Status == "in_progress" {
+			running = append(running, shortenToolName(tc.Title))
+		}
+	}
+	sort.Strings(running)
+	switch len(running) {
+	case 0:
+		return "thinking..."
+	case 1:
+		return "running " + running[0] + "…"
+	default:
+		return "running " + strings.Join(running, ", ") + "…"
+	}
+}
+
 // renderContextBar draws a compact 8-cell usage bar for the context window,
+// color-shifting from the theme's cool accent (low) through warm (mid) to red
 // color-shifting from the theme's cool accent (low) through warm (mid) to red
 // (near-full). It replaces the old "ctx NN%" text with a glanceable meter that
 // fits the status line's one-line budget.

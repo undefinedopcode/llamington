@@ -113,6 +113,9 @@ type Model struct {
 	// Question dialog (nil if not showing)
 	questionDialog *QuestionDialog
 
+	// Transcript search dialog (nil if not showing)
+	searchDialog *SearchDialog
+
 	// Path to ollama-acp binary for model switching
 	acpPath string
 
@@ -356,6 +359,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					Models:   m.config.Models,
 					Selected: m.config.SelectedIndex(),
 				}
+			}
+		case tea.KeyCtrlF:
+			// Open transcript search. Available even during a pending prompt so
+			// you can look back while the model is working; the dialog owns keys.
+			if m.searchDialog == nil {
+				m.searchDialog = newSearchDialog()
 			}
 		case tea.KeyEnter:
 			// Plain Enter sends message; Alt+Enter inserts newline

@@ -101,6 +101,38 @@ func (m Model) renderToolCall(tc *ToolCallState) string {
 	return content.String()
 }
 
+// toolExpandDefault classifies how a tool call should be expanded by default
+// when it first appears, before the user has touched it. Tools that mutate
+// state or carry narrative weight (edits, plans, subagents, todos) expand so
+// the user can follow what's happening; read-only exploratory tools (read,
+// glob, grep, stat, tree) stay collapsed to keep the transcript scannable.
+// Bash and write default to collapsed too — bash output is often long and the
+// summary line usually says enough.
+type expandDefault int
+
+const (
+	expandCollapsed expandDefault = iota // hide details, show summary only
+	expandAlways                         // show details inline
+)
+
+func toolExpandDefault(title string) expandDefault {
+	name := strings.ToLower(title)
+	switch {
+	// State-changing / narrative tools: keep visible so the user can follow
+	// what the agent is doing to the codebase.
+	case strings.Contains(name, "edit"),
+		strings.Contains(name, "replace_lines"),
+		strings.HasPrefix(name, "plan"),
+		strings.Contains(name, "subagent"),
+		strings.Contains(name, "todo_"):
+		return expandAlways
+	// Everything else (read, glob, grep, stat, tree, bash, write, ...): the
+	// summary line is enough; collapse to keep the transcript scannable.
+	default:
+		return expandCollapsed
+	}
+}
+
 // shortenToolName converts full tool names to short display names.
 func shortenToolName(title string) string {
 	// Common patterns: "bash" -> "Bash"

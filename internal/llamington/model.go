@@ -58,6 +58,11 @@ type ToolCallState struct {
 	RawInput  string
 	RawOutput string
 	Expanded  bool
+	// UserToggled is set when the user has manually expanded/collapsed this
+	// tool via click or keybinding. Auto-collapse (of stale read-only tools
+	// once the turn moves on) never touches a user-toggled tool, so a manual
+	// choice always wins over the heuristic defaults.
+	UserToggled bool
 	// For mouse click detection
 	RenderY      int // Y position in chat content
 	RenderHeight int // Height of rendered box
@@ -968,6 +973,7 @@ func (m *Model) toggleLastToolExpansion() {
 	for i := len(m.messages) - 1; i >= 0; i-- {
 		if m.messages[i].Role == "tool" && m.messages[i].ToolCall != nil {
 			m.messages[i].ToolCall.Expanded = !m.messages[i].ToolCall.Expanded
+			m.messages[i].ToolCall.UserToggled = true
 			return
 		}
 	}
@@ -992,6 +998,7 @@ func (m *Model) toggleAllToolExpansion() {
 	for i := range m.messages {
 		if m.messages[i].Role == "tool" && m.messages[i].ToolCall != nil {
 			m.messages[i].ToolCall.Expanded = targetExpanded
+			m.messages[i].ToolCall.UserToggled = true
 		}
 	}
 }
@@ -1014,6 +1021,7 @@ func (m *Model) handleToolClick(screenY int) bool {
 			endY := tc.RenderY + tc.RenderHeight // exclusive upper bound
 			if contentY >= startY && contentY < endY {
 				tc.Expanded = !tc.Expanded
+				tc.UserToggled = true
 				return true
 			}
 		}
@@ -1202,16 +1210,19 @@ func (m *Model) handleSessionUpdate(update acp.SessionUpdate) bool {
 
 		// Preserve existing expanded state if updating
 		var expanded bool
+		var userToggled bool
 		if existing, ok := m.toolCalls[update.ToolCallID]; ok {
 			expanded = existing.Expanded
+			userToggled = existing.UserToggled
 		}
 
 		tc := &ToolCallState{
-			ID:       update.ToolCallID,
-			Title:    update.Title,
-			Kind:     string(update.Kind),
-			Status:   string(update.Status),
-			Expanded: expanded,
+			ID:          update.ToolCallID,
+			Title:       update.Title,
+			Kind:        string(update.Kind),
+			Status:      string(update.Status),
+			Expanded:    expanded,
+			UserToggled: userToggled,
 		}
 		if update.RawInput != nil {
 			tc.RawInput = string(update.RawInput)
@@ -1220,23 +1231,21 @@ func (m *Model) handleSessionUpdate(update acp.SessionUpdate) bool {
 			tc.RawOutput = string(update.RawOutput)
 		}
 
-		// Auto-expand failed tools, edit tools, and todowrite
+		// Contextual expansion defaults. Only decide on a tool's FIRST update
+		// (when it has no prior state): later status transitions carry over
+		// the user's choice, so collapsing a live tool stays collapsed. A failed
+		// tool is always expanded regardless — the user needs to see why.
+		isNew := !userToggled && m.toolCalls[update.ToolCallID] == nil
+		if isNew {
+			switch toolExpandDefault(update.Title) {
+			case expandAlways:
+				tc.Expanded = true
+			case expandCollapsed:
+				tc.Expanded = false
+			}
+		}
+		// Failed tools surface their error inline no matter what.
 		if update.Status == acp.ToolStatusFailed {
-			tc.Expanded = true
-		}
-		if strings.Contains(strings.ToLower(update.Title), "edit") ||
-			strings.Contains(strings.ToLower(update.Title), "replace_lines") {
-			tc.Expanded = true
-		}
-		if strings.Contains(strings.ToLower(update.Title), "todo_") {
-			tc.Expanded = true
-		}
-		if strings.HasPrefix(strings.ToLower(update.Title), "plan") {
-			tc.Expanded = true
-		}
-		// Auto-expand the subagent tool call so the user can see the child's
-		// progress/output inline under the parent's tool card.
-		if strings.Contains(strings.ToLower(update.Title), "subagent") {
 			tc.Expanded = true
 		}
 

@@ -512,6 +512,14 @@ func (m Model) renderStatus() string {
 	// Right info parts (only when connected)
 	gradient := "░▒▓█"
 	var rightParts []string
+	// Scroll position indicator: only when the viewport is scrolled away
+	// from the bottom (the resting position), so it doesn't add noise while
+	// following the live transcript. Shows the scrolled percentage so you can
+	// tell how far back you are.
+	if m.viewport.TotalLineCount() > m.viewport.VisibleLineCount() && !m.viewport.AtBottom() {
+		pct := int(m.viewport.ScrollPercent() * 100)
+		rightParts = append(rightParts, fmt.Sprintf("↑ %d%%", pct))
+	}
 	if m.connected {
 		activeModel := m.config.ActiveModel()
 		if activeModel.Name != "" {

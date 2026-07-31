@@ -20,10 +20,19 @@ import (
 
 // updateMarkdownRenderer creates or updates the markdown renderer for the current width.
 func (m *Model) updateMarkdownRenderer() {
-	// Leave room for margins (4), the "⬢ " label prefix (2 columns) that
-	// precedes the first line of every assistant message, plus a 2-column
-	// right-side gutter so text never runs flush against the viewport edge.
-	width := m.width - 4 - 2 - 2
+	// Content budget for glamour's word-wrap. Only two things actually
+	// consume columns of the rendered output:
+	//   - 2 columns for the "⬢ " label that prefixes the first line of
+	//     every assistant message, and the matching 2-space indent that
+	//     indentContinuations stamps on every continuation line.
+	//   - 2 columns of right-side gutter so text never runs flush against
+	//     the viewport edge.
+	// The chat viewport itself applies no left/right padding, so there is
+	// no additional margin to subtract. The previous "- 4" here was a
+	// phantom margin that wrapped ~4 columns too narrow, causing lines to
+	// break early and leaving a visible gap on the right — the spurious
+	// wrapping users reported.
+	width := m.width - 2 - 2
 	if width < 40 {
 		width = 40
 	}
@@ -54,17 +63,6 @@ func (m *Model) updateMarkdownRenderer() {
 	// real word boundaries, so wrapping is width-accurate again.
 	cfg.Code.Prefix = ""
 	cfg.Code.Suffix = ""
-
-	// Glamour's stock BlockQuote style sets Indent=1 but IndentToken="│ "
-	// (2 cells). BlockStack.Width() subtracts Indent as though it were cell
-	// count, while MarginWriter actually stamps the token Indent times — so
-	// a 2-cell prefix is applied to content wrapped for WordWrap-1, making
-	// every blockquote line overflow by 1 column (spurious soft-wrap /
-	// viewport truncation). Use a 1-cell token so the subtraction matches
-	// the real prefix width. Lists inherit the token via cascade, so this
-	// fixes nested-list-in-quote overflow too.
-	oneCellBar := "│"
-	cfg.BlockQuote.IndentToken = &oneCellBar
 
 	// Recolor the stock config from the active theme so headings, links,
 	// blockquotes and fenced code follow /theme instead of the fixed

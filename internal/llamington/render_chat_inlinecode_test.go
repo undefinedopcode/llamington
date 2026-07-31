@@ -20,9 +20,9 @@ import (
 // exceeds the configured wrap width.
 func TestInlineCodeNoWrapOverflow(t *testing.T) {
 	const termWidth = 80
-	// updateMarkdownRenderer uses m.width - 4 - 2 - 2 as the wrap width
-	// (margins + label indent + right gutter).
-	wantWrap := termWidth - 4 - 2 - 2
+	// updateMarkdownRenderer uses m.width - 2 - 2 as the wrap width
+	// (label indent + right gutter; the chat viewport adds no padding).
+	wantWrap := termWidth - 2 - 2
 
 	m := Model{width: termWidth, styles: GetTheme("dark")}
 	m.updateMarkdownRenderer()

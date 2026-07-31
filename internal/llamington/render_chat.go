@@ -116,6 +116,29 @@ func (m Model) renderMarkdown(content string) string {
 	return strings.Trim(rendered, "\n")
 }
 
+// renderMarkdownCached renders an assistant message's markdown, reusing a
+// cached result when none of its inputs (content, wrap width, theme) have
+// changed. The streaming block calls renderMarkdown directly because its
+// content mutates on every tick; committed messages go through here so a long
+// transcript doesn't re-run glamour on every state change.
+func (m Model) renderMarkdownCached(msg *ChatMessage) string {
+	key := m.mdCacheKey(msg.Content)
+	if msg.mdCacheValid && msg.mdCacheKey == key {
+		return msg.mdRendered
+	}
+	msg.mdRendered = m.renderMarkdown(msg.Content)
+	msg.mdCacheKey = key
+	msg.mdCacheValid = true
+	return msg.mdRendered
+}
+
+// mdCacheKey is the composite of inputs that affect glamour output for a
+// message: the content itself, the terminal width (which sets the wrap width
+// in updateMarkdownRenderer), and the active theme name (which sets colors).
+func (m Model) mdCacheKey(content string) string {
+	return fmt.Sprintf("%s|%d|%s", content, m.width, m.themeName)
+}
+
 // View renders the UI.
 func (m Model) View() string {
 	if m.width == 0 {
@@ -219,7 +242,7 @@ func (m Model) renderChat() string {
 			b.WriteString(m.styles.UserMessage.Render(wrapped))
 		case "assistant":
 			b.WriteString(m.styles.AssistantLabel.UnsetBold().Render("⬢") + " ")
-			b.WriteString(m.renderMarkdown(msg.Content))
+			b.WriteString(m.renderMarkdownCached(msg))
 		case "system":
 			wrapped := wordwrap.String(msg.Content, wrapWidth)
 			b.WriteString(m.styles.SystemMessage.Render(wrapped))
@@ -488,8 +511,7 @@ func (m Model) renderStatus() string {
 			rightParts = append(rightParts, m.gitBranch)
 		}
 		if m.contextMaxTokens > 0 && m.contextTokens > 0 {
-			pct := float64(m.contextTokens) / float64(m.contextMaxTokens) * 100
-			rightParts = append(rightParts, fmt.Sprintf("ctx %.0f%%", pct))
+			rightParts = append(rightParts, m.renderContextBar())
 		}
 		if m.turnCount > 0 {
 			rightParts = append(rightParts, fmt.Sprintf("~%d turns", m.turnCount))
@@ -563,6 +585,37 @@ func (m Model) renderStatus() string {
 	}
 
 	return result
+}
+// renderContextBar draws a compact 8-cell usage bar for the context window,
+// color-shifting from the theme's cool accent (low) through warm (mid) to red
+// (near-full). It replaces the old "ctx NN%" text with a glanceable meter that
+// fits the status line's one-line budget.
+func (m Model) renderContextBar() string {
+	const cells = 8
+	pct := float64(m.contextTokens) / float64(m.contextMaxTokens)
+	if pct > 1 {
+		pct = 1
+	}
+	filled := int(pct * float64(cells))
+	if filled > cells {
+		filled = cells
+	}
+
+	// Color band: accent < 60%, warm < 85%, red at/above 85%.
+	t := themeFor(m.themeName)
+	var color string
+	switch {
+	case pct >= 0.85:
+		color = t.Red
+	case pct >= 0.60:
+		color = t.Warm
+	default:
+		color = t.Accent
+	}
+	barStyle := m.styles.StatusInfo.Foreground(lipgloss.Color(color))
+
+	bar := strings.Repeat("█", filled) + strings.Repeat("░", cells-filled)
+	return barStyle.Render("ctx " + bar)
 }
 
 // getGitBranch returns the current git branch for the given directory,

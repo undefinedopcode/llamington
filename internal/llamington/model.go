@@ -38,6 +38,15 @@ type ChatMessage struct {
 	// range can never drift from the actual layout.
 	RenderY      int
 	RenderHeight int
+
+	// Markdown render cache. glamour rendering is the most expensive step in
+	// renderChat, and a long transcript re-renders every committed assistant
+	// message on each state change. Cache the rendered output keyed by the
+	// inputs that affect it (content, wrap width, theme) so unchanged messages
+	// are reused. mdCacheValid is false when the cache must be rebuilt.
+	mdRendered   string
+	mdCacheKey   string // content + "|" + width + "|" + theme
+	mdCacheValid bool
 }
 
 // ToolCallState tracks a tool call's status.
@@ -236,6 +245,20 @@ func (m *Model) applyTheme(name string) {
 	// The cached streaming transcript prefix was rendered with the previous
 	// theme's styles and must be rebuilt (mirrors the resize path).
 	m.streamStaticValid = false
+	// Per-message markdown caches were rendered under the previous theme;
+	// the cache key includes themeName so they'll miss on next render, but
+	// clearing mdCacheValid avoids holding stale rendered strings.
+	m.invalidateMarkdownCaches()
+}
+
+// invalidateMarkdownCaches marks every committed message's cached markdown
+// render stale. Called on theme change and terminal resize, both of which
+// change glamour's wrap width or color inputs. The next renderChat rebuilds
+// each cache entry lazily.
+func (m *Model) invalidateMarkdownCaches() {
+	for i := range m.messages {
+		m.messages[i].mdCacheValid = false
+	}
 }
 
 // applyTextareaStyles themes the input textarea from the active palette so the
@@ -390,31 +413,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 		case tea.KeyPgUp:
-			// Scroll the chat viewport up one page, but only when the input is
-			// single-line so we don't steal PgUp from multi-line editing.
-			if strings.Count(m.textarea.Value(), "\n") == 0 {
-				m.viewport.PageUp()
-				return m, nil
-			}
+			// PgUp/PgDn scroll the chat viewport and are not bound by the
+			// bubbles textarea, so they work regardless of whether the input
+			// is single- or multi-line.
+			m.viewport.PageUp()
+			return m, nil
 		case tea.KeyPgDown:
-			if strings.Count(m.textarea.Value(), "\n") == 0 {
-				m.viewport.PageDown()
-				return m, nil
-			}
+			m.viewport.PageDown()
+			return m, nil
 		case tea.KeyCtrlU:
-			// Half-page up — only when not typing a Ctrl+U literally in
-			// multi-line input. Bubble Tea delivers Ctrl+U as a KeyMsg, and
-			// the textarea treats it as a line delete in some setups; to keep
-			// this simple, bind it only for single-line input.
-			if strings.Count(m.textarea.Value(), "\n") == 0 {
-				m.viewport.HalfPageUp()
-				return m, nil
-			}
+			// Half-page scroll. The textarea does not bind Ctrl-U, so this is
+			// safe during multi-line editing.
+			m.viewport.HalfPageUp()
+			return m, nil
 		case tea.KeyCtrlD:
-			if strings.Count(m.textarea.Value(), "\n") == 0 {
-				m.viewport.HalfPageDown()
-				return m, nil
-			}
+			m.viewport.HalfPageDown()
+			return m, nil
 		case tea.KeyHome:
 			// Home/End: jump to top/bottom of chat when input is single-line;
 			// otherwise let the textarea move the caret within the input.
@@ -473,6 +487,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Width changed: the cached streaming prefix was wrapped to the old
 		// width and must be rebuilt.
 		m.streamStaticValid = false
+		// Per-message markdown caches were wrapped to the old width; the
+		// cache key includes width so they'll miss on next render, but clear
+		// them to drop the stale rendered strings.
+		m.invalidateMarkdownCaches()
 		// Show banner on first size message (before connection completes)
 		if !m.bannerShown {
 			m.bannerShown = true

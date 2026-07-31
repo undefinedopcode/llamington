@@ -55,6 +55,17 @@ func (m *Model) updateMarkdownRenderer() {
 	cfg.Code.Prefix = ""
 	cfg.Code.Suffix = ""
 
+	// Glamour's stock BlockQuote style sets Indent=1 but IndentToken="│ "
+	// (2 cells). BlockStack.Width() subtracts Indent as though it were cell
+	// count, while MarginWriter actually stamps the token Indent times — so
+	// a 2-cell prefix is applied to content wrapped for WordWrap-1, making
+	// every blockquote line overflow by 1 column (spurious soft-wrap /
+	// viewport truncation). Use a 1-cell token so the subtraction matches
+	// the real prefix width. Lists inherit the token via cascade, so this
+	// fixes nested-list-in-quote overflow too.
+	oneCellBar := "│"
+	cfg.BlockQuote.IndentToken = &oneCellBar
+
 	// Recolor the stock config from the active theme so headings, links,
 	// blockquotes and fenced code follow /theme instead of the fixed
 	// dark/light palette.

@@ -174,11 +174,28 @@ type Model struct {
 	streamStatic        string // cached render of committed messages (the prefix)
 	streamStaticValid   bool   // whether streamStatic is current
 	streamRenderPending bool   // a StreamTickMsg is already scheduled
+	// Adaptive streaming cadence. We measure the gap between consecutive
+	// agent-message chunks to pick the throttled render interval: a fast
+	// interval when tokens arrive in a burst (snappier, ~25 fps) and a slow
+	// interval when they trickle in or stall (gentler on the CPU, ~4 fps).
+	// Hysteresis (two thresholds) keeps the mode from flapping on every chunk.
+	streamTickFast bool      // current mode: true = fast interval
+	lastChunkAt   time.Time // arrival time of the most recent chunk
 }
 
-// streamRenderInterval throttles live streaming re-renders (~10 fps): fast
-// enough to feel responsive, slow enough that token bursts don't peg the CPU.
-const streamRenderInterval = 100 * time.Millisecond
+// streamRenderIntervalFast is used while tokens arrive in a burst; the slow
+// interval is used once they trickle in or stall. The gap thresholds below
+// decide which one applies (with hysteresis between them).
+const (
+	streamRenderIntervalFast = 40 * time.Millisecond  // ~25 fps during bursts
+	streamRenderIntervalSlow = 250 * time.Millisecond // ~4 fps during trickle/silence
+
+	// Hysteresis bands for the inter-chunk gap (measured between consecutive
+	// agent-message chunks). Below fastGap → fast mode; above slowGap → slow
+	// mode; in between, hold the current mode.
+	streamGapFast = 120 * time.Millisecond
+	streamGapSlow = 400 * time.Millisecond
+)
 
 // NewModel creates a new TUI model.
 func NewModel(client *Client, handlers *Handlers, config *Config, teaChan chan tea.Msg, cwd, acpPath string) Model {
@@ -581,8 +598,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.viewport.GotoBottom()
 		} else if m.pendingPrompt && m.streamBuffer.Len() > 0 && !m.streamRenderPending {
 			// New streaming text arrived — schedule one throttled render.
+			// The interval is adaptive (set in handleSessionUpdate based on
+			// the inter-chunk gap): tight during bursts, loose during trickle.
 			m.streamRenderPending = true
-			cmds = append(cmds, tea.Tick(streamRenderInterval, func(time.Time) tea.Msg {
+			interval := streamRenderIntervalSlow
+			if m.streamTickFast {
+				interval = streamRenderIntervalFast
+			}
+			cmds = append(cmds, tea.Tick(interval, func(time.Time) tea.Msg {
 				return StreamTickMsg{}
 			}))
 		}
@@ -1241,6 +1264,26 @@ func (m *Model) handleSessionUpdate(update acp.SessionUpdate) bool {
 					return false
 				}
 				m.streamBuffer.WriteString(text)
+				if text != "" {
+					// Adaptive cadence: measure the gap from the previous chunk to
+					// pick the render throttle. A fresh text burst (buffer was
+					// empty before this chunk) starts in fast mode so the first
+					// token shows quickly; otherwise apply hysteresis between
+					// fast/slow bands.
+					now := time.Now()
+					if m.streamBuffer.Len() == len(text) {
+						m.streamTickFast = true
+					} else if !m.lastChunkAt.IsZero() {
+						gap := now.Sub(m.lastChunkAt)
+						switch {
+						case gap <= streamGapFast:
+							m.streamTickFast = true
+						case gap >= streamGapSlow:
+							m.streamTickFast = false
+						}
+					}
+					m.lastChunkAt = now
+				}
 			}
 		}
 		// Streaming text only lands in streamBuffer, which renderChat does not

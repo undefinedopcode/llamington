@@ -47,6 +47,18 @@ func (m *Model) updateMarkdownRenderer() {
 	margin := uint(0)
 	cfg.Document.Margin = &margin
 
+	// Inline code spans get a " " prefix and " " suffix from the stock style.
+	// Those spaces are emitted *inside* the span's ANSI colour escapes (e.g.
+	// "\x1b[..m cd \x1b[0m"), so muesli/reflow's wordwrap treats " cd " as a
+	// single unbreakable word — the trapped spaces can't act as break points.
+	// When several code spans sit adjacent (`a` `b` `c` ...), they merge into
+	// one token whose visible width exceeds the wrap limit but can't be split,
+	// so the line overflows by ~1 column per merged run. Clearing the
+	// prefix/suffix keeps the code background while letting wordwrap see the
+	// real word boundaries, so wrapping is width-accurate again.
+	cfg.Code.Prefix = ""
+	cfg.Code.Suffix = ""
+
 	// Recolor the stock config from the active theme so headings, links,
 	// blockquotes and fenced code follow /theme instead of the fixed
 	// dark/light palette.
@@ -252,7 +264,7 @@ func (m Model) renderChat() string {
 			b.WriteString(m.styles.UserMessage.Render(wrapped))
 		case "assistant":
 			b.WriteString(m.styles.AssistantLabel.UnsetBold().Render("⬢") + " ")
-			b.WriteString(m.renderMarkdownCached(msg))
+			b.WriteString(indentContinuations(m.renderMarkdownCached(msg), 2))
 		case "system":
 			wrapped := wordwrap.String(msg.Content, wrapWidth)
 			b.WriteString(m.styles.SystemMessage.Render(wrapped))
@@ -307,7 +319,29 @@ func (m Model) renderChat() string {
 // throttled live streaming.
 func (m Model) renderStreamingBlock() string {
 	label := m.styles.AssistantLabel.UnsetBold().Render("⬢") + " "
-	return label + m.renderMarkdown(m.streamBuffer.String())
+	return label + indentContinuations(m.renderMarkdown(m.streamBuffer.String()), 2)
+}
+
+// indentContinuations prefixes every line of s except the first with n spaces,
+// so an assistant message's first line stays flush with the "⬢ " label while
+// wrapped/continuation lines line up beneath it. Blank lines are left bare to
+// avoid trailing whitespace. The indent is width-neutral with respect to the
+// markdown word-wrap: updateMarkdownRenderer already reserves 2 columns for
+// the label indent on every line, so shifting continuation lines right by 2
+// lands them exactly under the first line's text without changing the wrap
+// column.
+func indentContinuations(s string, n int) string {
+	if n <= 0 || s == "" {
+		return s
+	}
+	pad := strings.Repeat(" ", n)
+	lines := strings.Split(s, "\n")
+	for i := 1; i < len(lines); i++ {
+		if lines[i] != "" {
+			lines[i] = pad + lines[i]
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // stopReasonNote returns a user-facing note for a turn stop reason that needs

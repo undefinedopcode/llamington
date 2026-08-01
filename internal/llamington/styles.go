@@ -29,7 +29,7 @@ type Theme struct {
 }
 
 // ThemeNames returns all available theme names.
-var ThemeNames = []string{"default", "light", "dracula", "solarized", "monokai", "nord", "gruvbox", "tokyonight", "catppuccin", "onedark", "github"}
+var ThemeNames = []string{"default", "light", "dracula", "solarized", "monokai", "nord", "gruvbox", "tokyonight", "catppuccin", "onedark", "github", "shadesofpurple"}
 
 // themeFor returns the palette for the given theme name, falling back to the
 // default dark palette for unknown names.
@@ -55,6 +55,8 @@ func themeFor(name string) Theme {
 		return onedarkTheme()
 	case "github":
 		return githubDarkTheme()
+	case "shadesofpurple":
+		return shadesOfPurpleTheme()
 	default:
 		return defaultTheme()
 	}
@@ -210,6 +212,34 @@ func githubDarkTheme() Theme {
 		Bg: "#0d1117", Fg: "#c9d1d9", Muted: "#8b949e", Subtle: "#8b949e",
 		Accent: "#58a6ff", Warm: "#d29922", Green: "#3fb950", Red: "#f85149",
 		Purple: "#58a6ff", Selection: "#a371f7",
+	}
+}
+
+// shadesOfPurpleTheme is Ahmad Awais' Shades of Purple (VS Code), a deep indigo
+// background with high-saturation accents. The palette slots map to the
+// theme's own workbench and token colors:
+//
+//	Bg      editor.background
+//	Fg      editor.foreground
+//	Muted   editorLineNumber.foreground — the theme's secondary-text lavender
+//	Accent  the variable/parameter cyan
+//	Warm    the signature gold, used for functions and the cursor
+//	Green   strings
+//	Red     invalid/error
+//	Purple  comments — vivid enough to carry dialog borders and titles
+//
+// Selection reuses the gold: Shades of Purple highlights with it (cursor,
+// badges), and contrastText resolves dark-on-gold for selected options.
+//
+// Unlike the other themes, this one has no stock chroma style to point at, so
+// chromaShadesOfPurple registers one built from the same token colors — see
+// chroma_shadesofpurple.go.
+func shadesOfPurpleTheme() Theme {
+	return Theme{
+		Name: "shadesofpurple", IsLight: false, ChromaStyle: chromaShadesOfPurple,
+		Bg: "#2d2b55", Fg: "#ffffff", Muted: "#a599e9", Subtle: "#a599e9",
+		Accent: "#9effff", Warm: "#fad000", Green: "#a5ff90", Red: "#ec3a37",
+		Purple: "#b362ff", Selection: "#fad000",
 	}
 }
 

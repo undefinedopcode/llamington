@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	chromastyles "github.com/alecthomas/chroma/v2/styles"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
 )
 
 // TestThemeChromaStylesRegistered verifies that every theme resolves to a
@@ -116,21 +118,32 @@ func TestEveryThemeDerivesNonEmptyFields(t *testing.T) {
 				t.Errorf("theme %q derives an empty %s foreground", name, role)
 			}
 		}
-		diffStrings := map[string]string{
-			"ToolDiffAddBg":          s.ToolDiffAddBg,
-			"ToolDiffRemoveBg":       s.ToolDiffRemoveBg,
-			"ToolDiffAddLineNum":     s.ToolDiffAddLineNum,
-			"ToolDiffRemoveLineNum":  s.ToolDiffRemoveLineNum,
-			"ToolDiffContextLineNum": s.ToolDiffContextLineNum,
-		}
-		for role, hex := range diffStrings {
-			if len(hex) != 7 || hex[0] != '#' {
-				t.Errorf("theme %q derives invalid %s = %q (want #rrggbb)", name, role, hex)
+			diffStrings := map[string]string{
+				"ToolDiffAddBg":          s.ToolDiffAddBg,
+				"ToolDiffRemoveBg":       s.ToolDiffRemoveBg,
+				"ToolDiffAddLineNum":     s.ToolDiffAddLineNum,
+				"ToolDiffRemoveLineNum":  s.ToolDiffRemoveLineNum,
+				"ToolDiffContextLineNum": s.ToolDiffContextLineNum,
 			}
-		}
-		if s.ChromaStyle == "" {
-			t.Errorf("theme %q derives an empty ChromaStyle", name)
-		}
+			for role, hex := range diffStrings {
+				if len(hex) != 7 || hex[0] != '#' {
+					t.Errorf("theme %q derives invalid %s = %q (want #rrggbb)", name, role, hex)
+				}
+			}
+			// THEME-7: every theme derives a surface background matching its
+			// palette Bg, and a Surface style that paints that background — so a
+			// light theme actually paints a light pane.
+			if s.SurfaceBg == "" {
+				t.Errorf("theme %q derives an empty SurfaceBg", name)
+			} else if s.SurfaceBg != themeFor(name).Bg {
+				t.Errorf("theme %q SurfaceBg = %q, want palette Bg %q", name, s.SurfaceBg, themeFor(name).Bg)
+			}
+			if bgHexString(s.Surface) != s.SurfaceBg {
+				t.Errorf("theme %q Surface style background = %q, want SurfaceBg %q", name, bgHexString(s.Surface), s.SurfaceBg)
+			}
+			if s.ChromaStyle == "" {
+				t.Errorf("theme %q derives an empty ChromaStyle", name)
+			}
 	}
 }
 
@@ -191,6 +204,92 @@ func TestDefaultThemeNameFallback(t *testing.T) {
 		if got := defaultThemeName(c.configTheme, c.hasDark); got != c.want {
 			t.Errorf("defaultThemeName(%q, %v) = %q, want %q", c.configTheme, c.hasDark, got, c.want)
 		}
+	}
+}
+
+// TestPaintBackground verifies the surface painter prepends a background,
+// re-asserts it after every reset (so styled lines stay backgrounded), and
+// leaves no trailing open background. It is the core of THEME-7: making a light
+// theme paint a light pane even across mid-line ANSI resets.
+func TestPaintBackground(t *testing.T) {
+	// Force a truecolor profile so hexToAnsiBackground emits 24-bit escapes
+	// (the CI/test environment defaults to ASCII and would strip them).
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	defer lipgloss.SetColorProfile(termenv.Ascii)
+
+	cases := []struct {
+		name     string
+		bg       string
+		text     string
+		wantSub  []string // substrings that must appear
+		notWant  []string // substrings that must not appear
+		trimSuff bool     // whether a trailing background is trimmed
+	}{
+		{
+			name:    "plain text prefixed",
+			bg:      "#ffffff",
+			text:    "hello",
+			wantSub: []string{"\x1b[48;2;255;255;255mhello"},
+		},
+		{
+			name:    "styled text reasserts after reset",
+			bg:      "#ffffff",
+			text:    "\x1b[38;2;51;51;51mx\x1b[0my",
+			wantSub: []string{"\x1b[48;2;255;255;255m", "\x1b[38;2;51;51;51mx\x1b[0m\x1b[48;2;255;255;255my"},
+		},
+		{
+			name:     "empty bg returns unchanged",
+			bg:       "",
+			text:     "hello",
+			trimSuff: true,
+		},
+		{
+			name:     "empty text returns unchanged",
+			bg:       "#ffffff",
+			text:     "",
+			trimSuff: true,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := paintBackground(c.bg, c.text)
+			for _, sub := range c.wantSub {
+				if !strings.Contains(got, sub) {
+					t.Errorf("paintBackground(%q, %q) missing %q; got %q", c.bg, c.text, sub, got)
+				}
+			}
+			for _, sub := range c.notWant {
+				if strings.Contains(got, sub) {
+					t.Errorf("paintBackground(%q, %q) unexpectedly contains %q; got %q", c.bg, c.text, sub, got)
+				}
+			}
+			if c.trimSuff {
+				if got != c.text {
+					t.Errorf("paintBackground(%q, %q) = %q, want unchanged %q", c.bg, c.text, got, c.text)
+				}
+			}
+		})
+	}
+
+	// The output must never end with an open background escape — the last thing
+	// emitted should be a clean reset so the next frame starts fresh.
+	for _, text := range []string{"plain", "\x1b[38;2;51;51;51mx\x1b[0m"} {
+		got := paintBackground("#ffffff", text)
+		if strings.HasSuffix(got, "\x1b[48;2;255;255;255m") {
+			t.Errorf("paintBackground left a trailing open background: %q", got)
+		}
+	}
+}
+
+// TestLightThemeSurfaceIsLight confirms the "light" theme paints a bright
+// surface (and the default a dark one), which is what actually makes /theme
+// light visually light rather than just swapping foregrounds.
+func TestLightThemeSurfaceIsLight(t *testing.T) {
+	if got := GetTheme("light").SurfaceBg; got != "#FFFFFF" {
+		t.Errorf("light theme SurfaceBg = %q, want #FFFFFF", got)
+	}
+	if got := GetTheme("default").SurfaceBg; got != "#1e1e1e" {
+		t.Errorf("default theme SurfaceBg = %q, want #1e1e1e", got)
 	}
 }
 

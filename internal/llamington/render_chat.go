@@ -119,6 +119,16 @@ func fgHexString(s lipgloss.Style) string {
 	return ""
 }
 
+// bgHexString returns the hex string of a lipgloss style's background color, or
+// "" if it is unset or not a plain hex color. Used to assert a style paints the
+// theme surface background (THEME-7).
+func bgHexString(s lipgloss.Style) string {
+	if c, ok := s.GetBackground().(lipgloss.Color); ok {
+		return string(c)
+	}
+	return ""
+}
+
 // renderMarkdown renders markdown content, falling back to plain text on error.
 func (m Model) renderMarkdown(content string) string {
 	if m.mdRenderer == nil {
@@ -260,34 +270,30 @@ func (m Model) renderChat() string {
 		// click-to-copy hit-testing; can never drift from the real layout.
 		startY := strings.Count(b.String(), "\n")
 
+		// Non-tool messages are assembled into msgStr and painted with the
+		// theme background (paintSurface) before writing, so every chat line
+		// reads as the theme's surface. Tool blocks carry their own tinted
+		// backgrounds (diff adds/removes) and are written as-is so those tints
+		// are not flattened by the surface paint.
+		var msgStr string
 		switch msg.Role {
 		case "banner":
-			b.WriteString(m.renderBanner())
+			msgStr = m.renderBanner()
 		case "user":
-			b.WriteString(m.styles.UserLabel.Render("❱ "))
-			wrapped := wordwrap.String(msg.Content, wrapWidth-5)
-			b.WriteString(m.styles.UserMessage.Render(wrapped))
+			msgStr = m.styles.UserLabel.Render("❱ ") + m.styles.UserMessage.Render(wordwrap.String(msg.Content, wrapWidth-5))
 		case "assistant":
-			b.WriteString(m.styles.AssistantLabel.UnsetBold().Render("⬢") + " ")
-			b.WriteString(indentContinuations(m.renderMarkdownCached(msg), 2))
+			msgStr = m.styles.AssistantLabel.UnsetBold().Render("⬢") + " " + indentContinuations(m.renderMarkdownCached(msg), 2)
 		case "system":
-			wrapped := wordwrap.String(msg.Content, wrapWidth)
-			b.WriteString(m.styles.SystemMessage.Render(wrapped))
+			msgStr = m.styles.SystemMessage.Render(wordwrap.String(msg.Content, wrapWidth))
 		case "command":
-			wrapped := wordwrap.String(msg.Content, wrapWidth-3) // Account for border
-			b.WriteString(m.styles.CommandOutput.Render(wrapped))
-			b.WriteString("\n")
+			msgStr = m.styles.CommandOutput.Render(wordwrap.String(msg.Content, wrapWidth-3)) + "\n" // Account for border
 		case "error":
-			wrapped := wordwrap.String(msg.Content, wrapWidth-3) // Account for border
-			b.WriteString(m.styles.ErrorBox.Render(wrapped))
-			b.WriteString("\n")
+			msgStr = m.styles.ErrorBox.Render(wordwrap.String(msg.Content, wrapWidth-3)) + "\n" // Account for border
 		case "reasoning":
 			// Dynamic reasoning RAG context (blue border)
 			header := m.styles.ReasoningLabel.Render("RAG Context")
-			wrapped := wordwrap.String(msg.Content, wrapWidth-3) // Account for border
-			content := m.styles.ReasoningText.Render(wrapped)
-			b.WriteString(m.styles.ReasoningBorder.Render(header + "\n" + content))
-			b.WriteString("\n")
+			content := m.styles.ReasoningText.Render(wordwrap.String(msg.Content, wrapWidth-3)) // Account for border
+			msgStr = m.styles.ReasoningBorder.Render(header + "\n" + content) + "\n"
 		case "tool":
 			if msg.ToolCall != nil {
 				// The tool block's own hit-box (click to expand/collapse),
@@ -298,6 +304,10 @@ func (m Model) renderChat() string {
 				b.WriteString(rendered)
 				msg.ToolCall.RenderHeight = strings.Count(rendered, "\n") + 1
 			}
+		}
+
+		if msg.Role != "tool" {
+			b.WriteString(m.paintSurface(msgStr))
 		}
 
 		// Record the message-level hit-box for click-to-copy. It spans from
@@ -318,13 +328,39 @@ func (m Model) renderChat() string {
 	return b.String()
 }
 
+// paintSurface paints a rendered block with the theme's background surface. It
+// prepends the surface background and re-asserts it after every ANSI reset
+// (via injectBackgroundAfterResets) so styled lines with mid-line resets stay
+// fully backgrounded instead of showing terminal-background slivers on a light
+// theme. A trailing background escape is trimmed so the last thing emitted is
+// a clean reset. Returns text unchanged if the theme has no surface color.
+func (m Model) paintSurface(text string) string {
+	return paintBackground(m.styles.SurfaceBg, text)
+}
+
+// paintBackground is the free-function form of paintSurface (no Model needed),
+// reused by renderStatus and renderStreamingBlock.
+func paintBackground(bg, text string) string {
+	bgAnsi := hexToAnsiBackground(bg)
+	if bgAnsi == "" || text == "" {
+		return text
+	}
+	out := bgAnsi + injectBackgroundAfterResets(text, bgAnsi)
+	// Don't leave an open background at the end (the final reset of text should
+	// be the last thing emitted so the next frame starts clean).
+	if strings.HasSuffix(out, bgAnsi) {
+		out = strings.TrimSuffix(out, bgAnsi)
+	}
+	return out
+}
+
 // renderStreamingBlock renders the in-progress assistant text held in
 // streamBuffer using the same label and markdown rendering as a committed
 // assistant message. It is composed onto the cached transcript prefix during
 // throttled live streaming.
 func (m Model) renderStreamingBlock() string {
 	label := m.styles.AssistantLabel.UnsetBold().Render("⬢") + " "
-	return label + indentContinuations(m.renderMarkdown(m.streamBuffer.String()), 2)
+	return m.paintSurface(label + indentContinuations(m.renderMarkdown(m.streamBuffer.String()), 2))
 }
 
 // indentContinuations prefixes every line of s except the first with n spaces,
@@ -630,7 +666,10 @@ func (m Model) renderStatus() string {
 
 	result := b.String()
 
-	return result
+	// Paint the whole status row with the theme surface so it reads as one
+	// continuous background strip (the fill/right/gradient segments already
+	// span to the terminal width; this fills the pane behind them).
+	return m.paintSurface(result)
 }
 
 // renderToast builds the transient-notice overlay: the copy confirmation and

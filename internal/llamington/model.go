@@ -267,9 +267,9 @@ func (m *Model) applyTheme(name string) {
 	m.spinner.Style = m.styles.Spinner
 	m.applyTextareaStyles()
 	m.updateMarkdownRenderer()
-	// Refresh the viewport's surface so its height/scroll padding carries the
-	// new theme's background even though no resize fired (/theme path).
-	m.viewport.Style = m.styles.Surface
+	// The viewport and textarea deliberately carry no background style: View()
+	// paints the theme surface over the whole composed frame in one pass (see
+	// surface.go), so /theme needs no per-component background refresh here.
 	// The cached streaming transcript prefix was rendered with the previous
 	// theme's styles and must be rebuilt (mirrors the resize path).
 	m.streamStaticValid = false
@@ -292,13 +292,6 @@ func (m *Model) invalidateMarkdownCaches() {
 // applyTextareaStyles themes the input textarea from the active palette so the
 // prompt gutter, typed text, placeholder and cursor follow /theme (THEME-8).
 func (m *Model) applyTextareaStyles() {
-	// Paint the whole input area with the theme surface. Base is inherited by
-	// every child style (text, prompt, placeholder, cursor line) and wraps the
-	// final render, so setting its background fills the box — and the textarea
-	// viewport's height padding — behind the typed text (THEME-7).
-	m.textarea.FocusedStyle.Base = m.styles.Surface
-	m.textarea.BlurredStyle.Base = m.styles.Surface
-
 	m.textarea.FocusedStyle.Prompt = m.styles.InputPrompt
 	m.textarea.FocusedStyle.Text = m.styles.InputText
 	m.textarea.FocusedStyle.Placeholder = m.styles.InputPlaceholder
@@ -523,7 +516,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		m.viewport = viewport.New(msg.Width, msg.Height-6)
-		m.viewport.Style = m.styles.Surface
 		m.textarea.SetWidth(msg.Width - 2)
 		m.updateMarkdownRenderer()
 		// Width changed: the cached streaming prefix was wrapped to the old

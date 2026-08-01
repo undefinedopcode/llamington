@@ -119,16 +119,6 @@ func fgHexString(s lipgloss.Style) string {
 	return ""
 }
 
-// bgHexString returns the hex string of a lipgloss style's background color, or
-// "" if it is unset or not a plain hex color. Used to assert a style paints the
-// theme surface background (THEME-7).
-func bgHexString(s lipgloss.Style) string {
-	if c, ok := s.GetBackground().(lipgloss.Color); ok {
-		return string(c)
-	}
-	return ""
-}
-
 // renderMarkdown renders markdown content, falling back to plain text on error.
 func (m Model) renderMarkdown(content string) string {
 	if m.mdRenderer == nil {
@@ -198,10 +188,15 @@ func (m Model) View() string {
 
 	// Overlay the single active dialog, if any.
 	if d := m.activeDialog(); d != nil {
-		return m.overlayDialog(out, d.Render(m))
+		out = m.overlayDialog(out, d.Render(m))
 	}
 
-	return out
+	// Paint the theme background last, over the whole composed frame. Doing it
+	// here — rather than per component — is what makes the surface even: every
+	// row of the frame, including tool blocks, block separators, viewport
+	// scroll padding, the input box and the rows below it, gets the same
+	// background out to the right edge. See surface.go.
+	return paintFrame(out, m.styles.SurfaceBg, m.width, m.height)
 }
 
 // overlayDialog centers a dialog on top of the output, preserving the chat
@@ -270,11 +265,11 @@ func (m Model) renderChat() string {
 		// click-to-copy hit-testing; can never drift from the real layout.
 		startY := strings.Count(b.String(), "\n")
 
-		// Non-tool messages are assembled into msgStr and painted with the
-		// theme background (paintSurface) before writing, so every chat line
-		// reads as the theme's surface. Tool blocks carry their own tinted
-		// backgrounds (diff adds/removes) and are written as-is so those tints
-		// are not flattened by the surface paint.
+		// Non-tool messages are assembled into msgStr and written below; tool
+		// blocks write themselves so they can record their own hit-box. Neither
+		// paints a background here — View() paints the whole composed frame in
+		// one pass (see surface.go), which is what keeps tool blocks, message
+		// separators and the right-hand margin on the same surface.
 		var msgStr string
 		switch msg.Role {
 		case "banner":
@@ -307,7 +302,7 @@ func (m Model) renderChat() string {
 		}
 
 		if msg.Role != "tool" {
-			b.WriteString(m.paintSurface(msgStr))
+			b.WriteString(msgStr)
 		}
 
 		// Record the message-level hit-box for click-to-copy. It spans from
@@ -328,39 +323,13 @@ func (m Model) renderChat() string {
 	return b.String()
 }
 
-// paintSurface paints a rendered block with the theme's background surface. It
-// prepends the surface background and re-asserts it after every ANSI reset
-// (via injectBackgroundAfterResets) so styled lines with mid-line resets stay
-// fully backgrounded instead of showing terminal-background slivers on a light
-// theme. A trailing background escape is trimmed so the last thing emitted is
-// a clean reset. Returns text unchanged if the theme has no surface color.
-func (m Model) paintSurface(text string) string {
-	return paintBackground(m.styles.SurfaceBg, text)
-}
-
-// paintBackground is the free-function form of paintSurface (no Model needed),
-// reused by renderStatus and renderStreamingBlock.
-func paintBackground(bg, text string) string {
-	bgAnsi := hexToAnsiBackground(bg)
-	if bgAnsi == "" || text == "" {
-		return text
-	}
-	out := bgAnsi + injectBackgroundAfterResets(text, bgAnsi)
-	// Don't leave an open background at the end (the final reset of text should
-	// be the last thing emitted so the next frame starts clean).
-	if strings.HasSuffix(out, bgAnsi) {
-		out = strings.TrimSuffix(out, bgAnsi)
-	}
-	return out
-}
-
 // renderStreamingBlock renders the in-progress assistant text held in
 // streamBuffer using the same label and markdown rendering as a committed
 // assistant message. It is composed onto the cached transcript prefix during
 // throttled live streaming.
 func (m Model) renderStreamingBlock() string {
 	label := m.styles.AssistantLabel.UnsetBold().Render("⬢") + " "
-	return m.paintSurface(label + indentContinuations(m.renderMarkdown(m.streamBuffer.String()), 2))
+	return label + indentContinuations(m.renderMarkdown(m.streamBuffer.String()), 2)
 }
 
 // indentContinuations prefixes every line of s except the first with n spaces,
@@ -621,29 +590,34 @@ func (m Model) renderStatus() string {
 		rightWidth = lipgloss.Width(rightStr)
 	}
 
-	// Calculate fill: ⬢(1) + space(1) + label + space(1) + fill + space(1) + info + space(1) + gradient(4)
-	usedWidth := leftWidth
-	if rightWidth > 0 {
-		usedWidth += 1 + rightWidth // " " + info
+	// Width budget for the row. The segments actually emitted below are
+	//   left [+ " " + fill] [+ " " + info] [+ " " + gradient]
+	// so the fill's own leading space has to be reserved alongside the segments
+	// themselves — leaving it out made the row render one column wider than the
+	// terminal, which the surface paint then padded and wrapped.
+	const gradientWidth = 4 // "░▒▓█"
+	fillFor := func(infoWidth, gradWidth int) int {
+		used := leftWidth + 1 // the space that precedes the fill
+		if infoWidth > 0 {
+			used += 1 + infoWidth
+		}
+		if gradWidth > 0 {
+			used += 1 + gradWidth
+		}
+		return m.width - used
 	}
-	usedWidth += 1 + 4 // " " + gradient
 
-	fillCount := m.width - usedWidth
+	fillCount := fillFor(rightWidth, gradientWidth)
 	// Narrow terminal: drop right info if fill < 3
 	if fillCount < 3 && rightWidth > 0 {
 		rightStr = ""
 		rightWidth = 0
-		usedWidth = leftWidth + 1 + 4
-		fillCount = m.width - usedWidth
+		fillCount = fillFor(rightWidth, gradientWidth)
 	}
 	// Still too narrow: drop gradient
 	if fillCount < 3 {
 		gradient = ""
-		usedWidth = leftWidth
-		if rightWidth > 0 {
-			usedWidth += 1 + rightWidth
-		}
-		fillCount = m.width - usedWidth
+		fillCount = fillFor(rightWidth, 0)
 	}
 	if fillCount < 0 {
 		fillCount = 0
@@ -664,12 +638,7 @@ func (m Model) renderStatus() string {
 		b.WriteString(accentStyle.Render(gradient))
 	}
 
-	result := b.String()
-
-	// Paint the whole status row with the theme surface so it reads as one
-	// continuous background strip (the fill/right/gradient segments already
-	// span to the terminal width; this fills the pane behind them).
-	return m.paintSurface(result)
+	return b.String()
 }
 
 // renderToast builds the transient-notice overlay: the copy confirmation and

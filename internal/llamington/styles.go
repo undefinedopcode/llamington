@@ -219,12 +219,13 @@ func githubDarkTheme() Theme {
 // so consumers across the package can read named roles without knowing the
 // palette. Every field is produced by BuildStyles.
 type Styles struct {
-	// App-wide background surface. Surface is the lipgloss style used to paint
-	// full-width backgrounds on the chat viewport, status line and input area;
-	// SurfaceBg is the raw hex for paths that hand-assemble ANSI (glamour
-	// margins, line padding). Both derive from t.Bg so a theme paints its
-	// background everywhere, not just its foregrounds.
-	Surface   lipgloss.Style
+	// App-wide background surface, as a raw hex color. View() paints it over
+	// every line of the composed frame (see surface.go), so a theme's Bg is an
+	// actual painted surface rather than just a contrast reference — which is
+	// what makes a light theme render light instead of only swapping
+	// foregrounds. Kept as hex rather than a lipgloss style because the painter
+	// hand-assembles ANSI to survive the mid-line resets lipgloss, glamour and
+	// chroma all emit.
 	SurfaceBg string
 
 	// Chat area
@@ -316,7 +317,6 @@ func BuildStyles(t Theme) Styles {
 		// The whole app paints its background from t.Bg so a light theme is
 		// actually light (THEME-7). Foreground roles on top keep their own
 		// palette colors; this just fills the pane behind them.
-		Surface:   lipgloss.NewStyle().Background(lipgloss.Color(t.Bg)),
 		SurfaceBg: t.Bg,
 
 		UserLabel:      fg(t.Accent).Bold(true),

@@ -23,13 +23,17 @@ import (
 //
 //  1. Pad it to the terminal width first, so the background reaches the right
 //     edge instead of stopping at the last glyph.
-//  2. Prepend the background and re-assert it after every ANSI reset. lipgloss,
-//     glamour and chroma all emit mid-line resets; without re-assertion each
-//     reset punches a hole back to the terminal's own background. A reset
-//     clears the foreground too, so re-asserting only the background leaves the
-//     content's own colors intact, and any background the content sets for
-//     itself (diff tints, badges, selected options) simply overrides ours until
-//     its own reset hands the line back to the surface.
+//  2. Prepend the surface colors and re-assert them after every ANSI reset.
+//     lipgloss, glamour and chroma all emit mid-line resets; without
+//     re-assertion each reset punches a hole back to the terminal's own colors.
+//     Whatever the content sets for itself afterwards — diff tints, badges,
+//     selected options, every styled foreground — simply overrides the surface
+//     until its own reset hands the line back.
+//
+// Both halves of the surface matter. The background is the visible one, but a
+// theme that only paints backgrounds leaves unstyled text (dialog key hints,
+// the command picker's filter line) rendering in the terminal's default
+// foreground — near-white on a dark terminal, invisible on a light theme.
 
 // paintFrame paints a fully composed frame with the theme surface background,
 // padding every line out to width so the background reaches the right edge and
@@ -44,16 +48,16 @@ import (
 // the input box. Padding here fills them without moving the layout — how many
 // rows the viewport gets is a separate question from whether the theme covers
 // the screen.
-func paintFrame(frame, bg string, width, height int) string {
-	bgAnsi := hexToAnsiBackground(bg)
-	if bgAnsi == "" {
+func paintFrame(frame string, s Surface, width, height int) string {
+	sgr := hexToAnsiBackground(s.Bg) + hexToAnsiForeground(s.Fg)
+	if sgr == "" {
 		return frame
 	}
 
 	lines := strings.Split(frame, "\n")
 
 	var b strings.Builder
-	b.Grow(len(frame) + len(lines)*2*len(bgAnsi))
+	b.Grow(len(frame) + len(lines)*2*len(sgr))
 	for i := 0; i < len(lines) || i < height; i++ {
 		if i > 0 {
 			b.WriteByte('\n')
@@ -62,24 +66,25 @@ func paintFrame(frame, bg string, width, height int) string {
 		if i < len(lines) {
 			line = lines[i]
 		}
-		writePaintedLine(&b, line, bgAnsi, width)
+		writePaintedLine(&b, line, sgr, width)
 	}
 	return b.String()
 }
 
-// paintLine paints a single already-rendered line: background first, re-asserted
-// after every ANSI reset, and a closing reset so the line never leaves a
-// background open for whatever the terminal draws next.
-func paintLine(line, bgAnsi string) string {
+// paintLine paints a single already-rendered line: the surface colors first,
+// re-asserted after every ANSI reset, and a closing reset so the line never
+// leaves a color open for whatever the terminal draws next.
+func paintLine(line, sgr string) string {
 	var b strings.Builder
-	writePaintedLine(&b, line, bgAnsi, 0)
+	writePaintedLine(&b, line, sgr, 0)
 	return b.String()
 }
 
 // writePaintedLine appends the painted form of line to b, right-padding it to
-// width first (width <= 0 pads nothing). It writes into a caller-owned builder
-// so a whole frame is assembled in one buffer rather than one string per line.
-func writePaintedLine(b *strings.Builder, line, bgAnsi string, width int) {
+// width first (width <= 0 pads nothing). sgr is the surface's escape sequences,
+// already assembled. It writes into a caller-owned builder so a whole frame is
+// assembled in one buffer rather than one string per line.
+func writePaintedLine(b *strings.Builder, line, sgr string, width int) {
 	const reset = "\x1b[0m"
 
 	pad := 0
@@ -89,12 +94,12 @@ func writePaintedLine(b *strings.Builder, line, bgAnsi string, width int) {
 		}
 	}
 	// Each escape sequence in the line may be a reset that costs another copy
-	// of the background. Sizing for that up front matters because glamour and
+	// of the surface. Sizing for that up front matters because glamour and
 	// chroma emit a reset per styled token, so a code-heavy line can carry
 	// hundreds of them and a growing builder would repeatedly realloc.
-	b.Grow(len(line) + pad + (strings.Count(line, "\x1b[")+2)*len(bgAnsi) + len(reset))
+	b.Grow(len(line) + pad + (strings.Count(line, "\x1b[")+2)*len(sgr) + len(reset))
 
-	b.WriteString(bgAnsi)
+	b.WriteString(sgr)
 	for i := 0; i < len(line); {
 		seq, isReset := ansiSequenceAt(line, i)
 		if seq == 0 {
@@ -105,7 +110,7 @@ func writePaintedLine(b *strings.Builder, line, bgAnsi string, width int) {
 		b.WriteString(line[i : i+seq])
 		i += seq
 		if isReset {
-			b.WriteString(bgAnsi)
+			b.WriteString(sgr)
 		}
 	}
 	for ; pad > 0; pad-- {

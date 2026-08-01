@@ -196,7 +196,7 @@ func (m Model) View() string {
 	// row of the frame, including tool blocks, block separators, viewport
 	// scroll padding, the input box and the rows below it, gets the same
 	// background out to the right edge. See surface.go.
-	return paintFrame(out, m.styles.SurfaceBg, m.width, m.height)
+	return paintFrame(out, m.styles.Surface, m.width, m.height)
 }
 
 // overlayDialog centers a dialog on top of the output, preserving the chat

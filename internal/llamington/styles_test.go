@@ -128,12 +128,14 @@ func TestEveryThemeDerivesNonEmptyFields(t *testing.T) {
 					t.Errorf("theme %q derives invalid %s = %q (want #rrggbb)", name, role, hex)
 				}
 			}
-			// THEME-7: every theme derives a surface background matching its
-			// palette Bg, so a light theme actually paints a light pane.
-			if s.SurfaceBg == "" {
-				t.Errorf("theme %q derives an empty SurfaceBg", name)
-			} else if s.SurfaceBg != themeFor(name).Bg {
-				t.Errorf("theme %q SurfaceBg = %q, want palette Bg %q", name, s.SurfaceBg, themeFor(name).Bg)
+			// THEME-7: every theme derives a surface from its palette Bg/Fg, so
+			// a light theme actually paints a light pane and unstyled text on
+			// it stays legible instead of falling back to the terminal default.
+			if want := (Surface{Fg: themeFor(name).Fg, Bg: themeFor(name).Bg}); s.Surface != want {
+				t.Errorf("theme %q Surface = %+v, want %+v", name, s.Surface, want)
+			}
+			if s.Surface.Fg == "" || s.Surface.Bg == "" {
+				t.Errorf("theme %q derives an incomplete Surface %+v", name, s.Surface)
 			}
 			if s.ChromaStyle == "" {
 				t.Errorf("theme %q derives an empty ChromaStyle", name)
@@ -202,14 +204,25 @@ func TestDefaultThemeNameFallback(t *testing.T) {
 }
 
 // TestLightThemeSurfaceIsLight confirms the "light" theme paints a bright
-// surface (and the default a dark one), which is what actually makes /theme
-// light visually light rather than just swapping foregrounds.
+// surface with dark default text (and the default theme the reverse), which is
+// what actually makes /theme light visually light rather than just swapping the
+// foregrounds of the text that happens to be styled.
 func TestLightThemeSurfaceIsLight(t *testing.T) {
-	if got := GetTheme("light").SurfaceBg; got != "#FFFFFF" {
-		t.Errorf("light theme SurfaceBg = %q, want #FFFFFF", got)
+	cases := map[string]Surface{
+		"light":   {Fg: "#333333", Bg: "#FFFFFF"},
+		"default": {Fg: "#FFFFFF", Bg: "#1e1e1e"},
 	}
-	if got := GetTheme("default").SurfaceBg; got != "#1e1e1e" {
-		t.Errorf("default theme SurfaceBg = %q, want #1e1e1e", got)
+	for name, want := range cases {
+		if got := GetTheme(name).Surface; got != want {
+			t.Errorf("%q theme Surface = %+v, want %+v", name, got, want)
+		}
+	}
+	for name := range cases {
+		s := GetTheme(name).Surface
+		if isLightHex(s.Fg) == isLightHex(s.Bg) {
+			t.Errorf("%q theme surface has no contrast: fg %q and bg %q are both %v",
+				name, s.Fg, s.Bg, map[bool]string{true: "light", false: "dark"}[isLightHex(s.Bg)])
+		}
 	}
 }
 

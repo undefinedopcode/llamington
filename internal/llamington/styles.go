@@ -215,18 +215,31 @@ func githubDarkTheme() Theme {
 
 // --- style derivation -------------------------------------------------------
 
+// Surface is the app-wide default foreground/background pair, as raw hex
+// colors. It is kept as hex rather than a lipgloss style because the painter
+// hand-assembles ANSI to survive the mid-line resets lipgloss, glamour and
+// chroma all emit — a lipgloss style can only wrap a string, it can't reassert
+// itself after a reset that appears inside one.
+//
+// Fg matters as much as Bg: text written without a style (dialog key hints, the
+// command picker's filter line) carries no foreground of its own and falls back
+// to the terminal's default, which on a dark terminal is near-white and so
+// vanishes against a light theme's painted background.
+type Surface struct {
+	Fg string
+	Bg string
+}
+
 // Styles holds all UI styles derived from a Theme. Its exported shape is stable
 // so consumers across the package can read named roles without knowing the
 // palette. Every field is produced by BuildStyles.
 type Styles struct {
-	// App-wide background surface, as a raw hex color. View() paints it over
-	// every line of the composed frame (see surface.go), so a theme's Bg is an
-	// actual painted surface rather than just a contrast reference — which is
-	// what makes a light theme render light instead of only swapping
-	// foregrounds. Kept as hex rather than a lipgloss style because the painter
-	// hand-assembles ANSI to survive the mid-line resets lipgloss, glamour and
-	// chroma all emit.
-	SurfaceBg string
+	// App-wide default colors. View() paints them over every line of the
+	// composed frame (see surface.go), so a theme's Bg/Fg are what the terminal
+	// actually shows wherever content doesn't set its own — which is what makes
+	// a light theme render light instead of only swapping the foregrounds of
+	// the text that happens to be styled.
+	Surface Surface
 
 	// Chat area
 	UserLabel      lipgloss.Style
@@ -314,10 +327,10 @@ func BuildStyles(t Theme) Styles {
 	s := Styles{
 		ChromaStyle: chroma,
 
-		// The whole app paints its background from t.Bg so a light theme is
-		// actually light (THEME-7). Foreground roles on top keep their own
-		// palette colors; this just fills the pane behind them.
-		SurfaceBg: t.Bg,
+		// The whole app paints these so a light theme is actually light
+		// (THEME-7). Styled roles on top keep their own palette colors; this is
+		// only what shows through where they don't.
+		Surface: Surface{Fg: t.Fg, Bg: t.Bg},
 
 		UserLabel:      fg(t.Accent).Bold(true),
 		UserMessage:    fg(t.Fg),

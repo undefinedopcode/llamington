@@ -261,11 +261,11 @@ func NewModel(client *Client, handlers *Handlers, config *Config, teaChan chan t
 // renderer, and it invalidates the cached streaming transcript. It is the one
 // place theming is applied, called from both NewModel and the /theme handler so
 // no stateful consumer can be missed.
-func (m *Model) applyTheme(name string) {
+func (m *Model) applyTheme(name string) tea.Cmd {
 	m.themeName = name
 	m.styles = GetTheme(name)
 	m.spinner.Style = m.styles.Spinner
-	m.applyTextareaStyles()
+	cmd := m.applyTextareaStyles()
 	m.updateMarkdownRenderer()
 	// The viewport and textarea deliberately carry no background style: View()
 	// paints the theme surface over the whole composed frame in one pass (see
@@ -277,6 +277,7 @@ func (m *Model) applyTheme(name string) {
 	// the cache key includes themeName so they'll miss on next render, but
 	// clearing mdCacheValid avoids holding stale rendered strings.
 	m.invalidateMarkdownCaches()
+	return cmd
 }
 
 // invalidateMarkdownCaches marks every committed message's cached markdown
@@ -291,16 +292,38 @@ func (m *Model) invalidateMarkdownCaches() {
 
 // applyTextareaStyles themes the input textarea from the active palette so the
 // prompt gutter, typed text, placeholder and cursor follow /theme (THEME-8).
-func (m *Model) applyTextareaStyles() {
+//
+// The trailing Focus/Blur call is load-bearing, not a state change. A bubbles
+// textarea renders through an unexported *Style pointer that Focus() and Blur()
+// aim at FocusedStyle or BlurredStyle; assigning to those fields afterwards
+// does not move the pointer. NewModel focuses the textarea before copying it
+// into the Model struct, so the pointer aimed at the pre-copy local's
+// FocusedStyle and every assignment here landed on a struct nothing rendered
+// from — the input drew with bubbles' stock styles (including an opaque black
+// cursor-line background) no matter what the theme said. Re-focusing re-aims
+// the pointer at this Model's styles.
+//
+// The returned Cmd restarts cursor blinking, which Focus() interrupts. Callers
+// that can thread a Cmd should return it; NewModel need not, because Init
+// issues textarea.Blink anyway.
+func (m *Model) applyTextareaStyles() tea.Cmd {
 	m.textarea.FocusedStyle.Prompt = m.styles.InputPrompt
 	m.textarea.FocusedStyle.Text = m.styles.InputText
 	m.textarea.FocusedStyle.Placeholder = m.styles.InputPlaceholder
 	m.textarea.FocusedStyle.CursorLine = m.styles.InputText
+	m.textarea.FocusedStyle.EndOfBuffer = m.styles.InputPlaceholder
 	m.textarea.BlurredStyle.Prompt = m.styles.StatusInfo
 	m.textarea.BlurredStyle.Text = m.styles.InputText
 	m.textarea.BlurredStyle.Placeholder = m.styles.InputPlaceholder
 	m.textarea.BlurredStyle.CursorLine = m.styles.InputText
+	m.textarea.BlurredStyle.EndOfBuffer = m.styles.InputPlaceholder
 	m.textarea.Cursor.Style = m.styles.InputCursor
+
+	if m.textarea.Focused() {
+		return m.textarea.Focus()
+	}
+	m.textarea.Blur()
+	return nil
 }
 
 // Init initializes the model.

@@ -121,8 +121,10 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 
 		// Rebuild every theme-dependent piece of state through the single
 		// applyTheme entry point (styles, spinner, textarea, markdown renderer,
-		// and cache invalidation) so no consumer is missed.
-		m.applyTheme(themeName)
+		// and cache invalidation) so no consumer is missed. Re-styling the
+		// textarea interrupts cursor blinking, so batch the Cmd that restarts
+		// it with the usual message listener.
+		blink := m.applyTheme(themeName)
 
 		// Persist to config
 		if err := m.config.SetTheme(themeName); err != nil {
@@ -140,7 +142,7 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 		}
 		m.viewport.SetContent(m.renderChat())
 		m.viewport.GotoBottom()
-		return true, *m, m.listenForMessages()
+		return true, *m, tea.Batch(m.listenForMessages(), blink)
 
 	case "/image":
 		if len(parts) < 2 {

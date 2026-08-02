@@ -76,12 +76,20 @@ func (m *Model) updateMarkdownRenderer() {
 	m.mdRenderer = renderer
 }
 
-// applyThemeToMarkdown overrides heading, link, blockquote and code-fence
-// colors on a glamour StyleConfig from the current theme's palette. Heading
-// colors reuse the assistant accent, links the user accent, blockquotes the
-// muted summary color, and code fences the theme's chroma style (THEME-2). Only
-// non-empty overrides are applied so the stock config supplies the rest.
+// applyThemeToMarkdown overrides body, heading, link, blockquote and code-fence
+// colors on a glamour StyleConfig from the current theme's palette. Body text
+// takes the surface foreground, heading colors reuse the assistant accent,
+// links the user accent, blockquotes the muted summary color, and code fences
+// the theme's chroma style (THEME-2). Only non-empty overrides are applied so
+// the stock config supplies the rest.
 func (m *Model) applyThemeToMarkdown(cfg *gansi.StyleConfig) {
+	// glamour's stock dark/light styles hardcode the document text color (252
+	// on dark, 234 on light) and every paragraph, list item and table cell
+	// inherits it. Left alone, assistant messages — the bulk of the chat —
+	// ignore the theme entirely: on "turbo" they came out glamour's gray rather
+	// than the IDE's yellow. Overriding Document is what makes body text a
+	// themed color instead of a coincidence.
+	body := m.styles.Surface.Fg
 	heading := fgHexString(m.styles.AssistantLabel)
 	link := fgHexString(m.styles.UserLabel)
 	quote := fgHexString(m.styles.ToolSummary)
@@ -94,6 +102,7 @@ func (m *Model) applyThemeToMarkdown(cfg *gansi.StyleConfig) {
 		p.Color = &c
 	}
 
+	setColor(&cfg.Document.StylePrimitive, body)
 	if heading != "" {
 		for _, h := range []*gansi.StyleBlock{&cfg.H1, &cfg.H2, &cfg.H3, &cfg.H4, &cfg.H5, &cfg.H6} {
 			setColor(&h.StylePrimitive, heading)

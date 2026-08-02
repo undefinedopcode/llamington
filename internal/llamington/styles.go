@@ -29,7 +29,7 @@ type Theme struct {
 }
 
 // ThemeNames returns all available theme names.
-var ThemeNames = []string{"default", "light", "dracula", "solarized", "monokai", "nord", "gruvbox", "tokyonight", "catppuccin", "onedark", "github", "shadesofpurple"}
+var ThemeNames = []string{"default", "light", "dracula", "solarized", "monokai", "nord", "gruvbox", "tokyonight", "catppuccin", "onedark", "github", "shadesofpurple", "seoul256", "seoul256-light", "turbo"}
 
 // themeFor returns the palette for the given theme name, falling back to the
 // default dark palette for unknown names.
@@ -57,6 +57,12 @@ func themeFor(name string) Theme {
 		return githubDarkTheme()
 	case "shadesofpurple":
 		return shadesOfPurpleTheme()
+	case "seoul256":
+		return seoul256Theme()
+	case "seoul256-light":
+		return seoul256LightTheme()
+	case "turbo":
+		return turboTheme()
 	default:
 		return defaultTheme()
 	}
@@ -231,15 +237,77 @@ func githubDarkTheme() Theme {
 // Selection reuses the gold: Shades of Purple highlights with it (cursor,
 // badges), and contrastText resolves dark-on-gold for selected options.
 //
-// Unlike the other themes, this one has no stock chroma style to point at, so
-// chromaShadesOfPurple registers one built from the same token colors — see
-// chroma_shadesofpurple.go.
+// Unlike most themes, this one has no stock chroma style to point at, so
+// chroma_styles.go registers one built from this palette.
 func shadesOfPurpleTheme() Theme {
 	return Theme{
 		Name: "shadesofpurple", IsLight: false, ChromaStyle: chromaShadesOfPurple,
 		Bg: "#2d2b55", Fg: "#ffffff", Muted: "#a599e9", Subtle: "#a599e9",
 		Accent: "#9effff", Warm: "#fad000", Green: "#a5ff90", Red: "#ec3a37",
 		Purple: "#b362ff", Selection: "#fad000",
+	}
+}
+
+// seoul256Theme is junegunn's seoul256 (vim) at its default dark background.
+// seoul256 is a 256-color scheme, so its palette is a set of xterm indices
+// rather than free hex values; each slot below notes the index it resolves
+// from. The scheme's character is low contrast and slightly desaturated —
+// deliberately so — which is why Muted and Subtle sit closer to the foreground
+// here than in the higher-contrast themes.
+//
+//	Bg 237  Fg 252  Muted 246  Subtle 242
+//	Accent 110 (blue)   Warm 179 (gold)     Green 107
+//	Red 168 (the signature pink-red)        Purple 176
+//
+// Selection is 109, the scheme's cyan; contrastText resolves dark-on-cyan.
+func seoul256Theme() Theme {
+	return Theme{
+		Name: "seoul256", IsLight: false, ChromaStyle: chromaSeoul256,
+		Bg: "#3a3a3a", Fg: "#d0d0d0", Muted: "#949494", Subtle: "#6c6c6c",
+		Accent: "#87afd7", Warm: "#d7af5f", Green: "#87af5f", Red: "#d75f87",
+		Purple: "#d787d7", Selection: "#87afaf",
+	}
+}
+
+// seoul256LightTheme is seoul256's light background (bg 253). The accents are
+// the same hues as the dark variant taken several steps darker down the xterm
+// cube, so they hold up against a light surface.
+//
+//	Bg 253  Fg 239  Muted 243  Subtle 245
+//	Accent 24 (blue)    Warm 130 (burnt orange)   Green 65
+//	Red 125             Purple 96                 Selection 66
+func seoul256LightTheme() Theme {
+	return Theme{
+		Name: "seoul256-light", IsLight: true, ChromaStyle: chromaSeoul256Light,
+		Bg: "#dadada", Fg: "#4e4e4e", Muted: "#767676", Subtle: "#8a8a8a",
+		Accent: "#005f87", Warm: "#af5f00", Green: "#5f875f", Red: "#af005f",
+		Purple: "#875f87", Selection: "#5f8787",
+	}
+}
+
+// turboTheme is the Borland Turbo Pascal / Turbo C++ IDE: yellow on blue, drawn
+// entirely from the EGA/CGA 16-color palette those DOS IDEs were limited to.
+// Nothing here is a modern approximation — every slot is one of the sixteen.
+//
+//	Bg      blue (1)          the editor's field of blue
+//	Fg      yellow (14)       Turbo Pascal's editor text, the thing everyone
+//	                          pictures when they think of this IDE
+//	Muted   light gray (7)    comments, and the color the IDE drew its own
+//	                          chrome in
+//	Subtle  light blue (9)    structural lines, which on a blue field read as
+//	                          dim rather than gray
+//	Accent  light cyan (11)   menu hotkeys and highlights
+//	Warm    white (15)        reserved words, the IDE's emphasis
+//
+// Purple carries dialog borders and titles, so it is light gray: a light-gray
+// frame with blue text is the Borland dialog. Selection is dark cyan (3), the
+// menu highlight bar, which contrastText resolves to yellow-on-cyan.
+func turboTheme() Theme {
+	return Theme{
+		Name: "turbo", IsLight: false, ChromaStyle: chromaTurbo,
+		Bg: "#0000aa", Fg: "#ffff55", Muted: "#aaaaaa", Subtle: "#5555ff",
+		Accent: "#55ffff", Warm: "#ffffff", Green: "#55ff55", Red: "#ff5555",
+		Purple: "#aaaaaa", Selection: "#00aaaa",
 	}
 }
 

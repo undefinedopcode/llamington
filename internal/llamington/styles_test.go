@@ -49,19 +49,21 @@ func TestChromaStyleNameFallback(t *testing.T) {
 	}
 }
 
-// TestLightThemeCoherence checks that IsLightTheme agrees with the actual
-// palette: only "light" is a light-background theme. In particular "solarized"
-// is Solarized Dark and must not be reported as light (THEME-5) — otherwise
-// glamour, chroma and the diff backgrounds all pick the wrong side.
+// TestLightThemeCoherence checks that every theme's IsLight flag agrees with
+// the luminance of its own background (THEME-5). The flag is what glamour,
+// chroma and the diff backgrounds branch on, so a theme that mislabels itself
+// gets the wrong side of all three — the failure "solarized" was originally
+// guarded against, being Solarized *Dark* despite the name.
+//
+// The expectation is derived from the palette rather than from a list of names
+// so that adding a theme can't quietly opt out of the check.
 func TestLightThemeCoherence(t *testing.T) {
 	for _, name := range ThemeNames {
-		light := IsLightTheme(name)
-		if name == "light" {
-			if !light {
-				t.Errorf("theme %q should be light", name)
-			}
-		} else if light {
-			t.Errorf("theme %q should not be light", name)
+		want := isLightHex(themeFor(name).Bg)
+		if got := IsLightTheme(name); got != want {
+			t.Errorf("theme %q reports IsLight=%v but its background %s reads as %s",
+				name, got, themeFor(name).Bg,
+				map[bool]string{true: "light", false: "dark"}[want])
 		}
 	}
 

@@ -326,6 +326,49 @@ func (m *Model) applyTextareaStyles() tea.Cmd {
 	return nil
 }
 
+// applyShellModePrompt recolors the textarea's left prompt bar (the thick
+// border strip the bubbles textarea draws as its Prompt) to flag shell mode.
+// When the current input begins with "!", submitting runs it in the local
+// shell rather than prompting the model — a destructive-enough change that
+// the subtle "Shell mode" status label alone is easy to miss. Turning the bar
+// red makes the mode change obvious at a glance.
+//
+// It is called from Update after the textarea has digested the latest
+// keystroke, so the recolor tracks the input character-by-character on the
+// next View(). It re-focuses the textarea for the same reason
+// applyTextareaStyles does: a bubbles textarea renders through an unexported
+// *Style pointer aimed at FocusedStyle by Focus(), and Update receives the
+// model by value, so the copy's pointer still aims at the previous copy's
+// FocusedStyle and assigning to this copy's FocusedStyle.Prompt would land
+// somewhere nothing renders from. Re-focusing re-aims it.
+//
+// Focus() also returns a fresh BlinkCmd, but we deliberately DROP it. The
+// textarea's own blink loop is already sustained by the cmd its Update returns
+// (threaded back at the call site). Re-issuing Focus()'s BlinkCmd here would
+// schedule an extra blink tick every time one fires, and because this branch
+// runs for every message — including BlinkMsg — the count doubles each tick
+// (1 -> 2 -> 4 -> ...), pegging the CPU within seconds. Only call Focus() for
+// its side effect of re-aiming the style pointer; never re-batch its cmd.
+//
+// The bar is only recolored while the textarea is actually interactive: when
+// a prompt is in flight (pendingPrompt) or the session is disconnected, the
+// input is not accepting a shell command, so the accent color is restored to
+// avoid a stale red bar.
+func (m *Model) applyShellModePrompt() {
+	shell := m.connected && !m.pendingPrompt && strings.HasPrefix(m.textarea.Value(), "!")
+	if shell {
+		m.textarea.FocusedStyle.Prompt = m.styles.ErrorStyle
+	} else {
+		m.textarea.FocusedStyle.Prompt = m.styles.InputPrompt
+	}
+	if m.textarea.Focused() {
+		// Re-aim the textarea's *Style pointer at this copy's FocusedStyle so
+		// the recolor reaches the renderer. Discard the returned BlinkCmd —
+		// see the docstring above.
+		_ = m.textarea.Focus()
+	}
+}
+
 // Init initializes the model.
 func (m Model) Init() tea.Cmd {
 	return tea.Batch(
@@ -973,6 +1016,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		m.textarea, cmd = m.textarea.Update(msg)
 		cmds = append(cmds, cmd)
+		// Recolor the prompt bar for shell mode now that the input has
+		// changed, and re-aim the textarea's style pointer at this copy's
+		// FocusedStyle so the recolor reaches the renderer. We deliberately
+		// do NOT batch the BlinkCmd Focus() returns — the textarea's own blink
+		// loop (sustained by cmd above) is already running, and re-issuing it
+		// here would double the pending blinks on every tick (1 -> 2 -> 4 ->
+		// ...), pegging the CPU. applyShellModePrompt drops it internally.
+		m.applyShellModePrompt()
 	}
 
 	// Update viewport — but only with mouse events.

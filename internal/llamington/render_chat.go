@@ -225,13 +225,25 @@ func (m Model) overlayDialog(output, dialog string) string {
 			dialogWidth = w
 		}
 	}
-	startY := (m.height - len(lines)) / 2
+
+	outputLines := strings.Split(output, "\n")
+
+	// Center the dialog within the actual frame height (len(outputLines)),
+	// not m.height. The frame View() emits is shorter than m.height: the
+	// viewport takes height-6 rows and the status row + input box account
+	// for a few more, so the last rows are never drawn. Centering against
+	// m.height pushes a tall dialog (e.g. the system-prompt editor, which is
+	// only a couple of lines shorter than the terminal) down past the last
+	// drawn row, dropping its bottom border and hints off-screen.
+	frameH := len(outputLines)
+	startY := (frameH - len(lines)) / 2
+	if startY < 0 {
+		startY = 0
+	}
 	startX := (m.width - dialogWidth) / 2
 	if startX < 0 {
 		startX = 0
 	}
-
-	outputLines := strings.Split(output, "\n")
 
 	for i, line := range lines {
 		y := startY + i

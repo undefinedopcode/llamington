@@ -785,13 +785,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			})
 			m.viewport.SetContent(m.renderChat())
 		} else {
-			// Create editor with the current prompt
+			// Create editor with the current prompt. Reserve vertical room
+			// for the dialog chrome: the DialogBox adds 2 border rows + 2
+			// padding rows, and Render adds the title, a blank line, a blank
+			// line after the editor, and the hints line (4 more). Height 16
+			// leaves the editor at roughly height-16 so the whole box sits
+			// comfortably inside the frame with margin top and bottom.
 			editor := textarea.New()
 			editor.SetValue(msg.Prompt)
 			editor.Focus()
 			editor.CharLimit = 0
 			editor.SetWidth(m.width - 10)
-			editor.SetHeight(m.height - 10)
+			editor.SetHeight(m.height - 16)
 			editor.ShowLineNumbers = false
 			m.promptDialog = &PromptDialog{Editor: editor}
 		}

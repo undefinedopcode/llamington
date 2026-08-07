@@ -2,6 +2,7 @@ package llamington
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,10 +28,16 @@ var Version = version.Version
 
 // ChatMessage represents a message in the chat.
 type ChatMessage struct {
-	Role      string // "user", "assistant", "system", "tool"
+	Role      string // "user", "assistant", "system", "tool", "image"
 	Content   string
 	Timestamp time.Time
 	ToolCall  *ToolCallState
+
+	// Preview is a pre-rendered ANSI image preview shown verbatim by renderChat
+	// for the "image" role (pasted/loaded images). It is not re-wrapped or
+	// re-styled; the surface painter leaves it alone so its per-cell colors win
+	// over the theme background.
+	Preview string
 
 	// Mouse hit-testing (click-to-copy). RenderY is the true line offset of
 	// this message's block within the rendered chat string; RenderHeight is its
@@ -161,6 +168,29 @@ type Model struct {
 	// Pending images queued for the next prompt (via /image or clipboard paste).
 	pendingImages []PendingImage
 
+	// Active plan, mirrored from the agent's plan_update notifications so the
+	// TUI can render a right-hand plan panel like the webui's PlanPanel. nil
+	// means no plan has been created (or it was cleared) — the panel is hidden.
+	plan *acp.PlanUpdate
+	// planCollapsed hides the panel body, leaving only the right-edge tab with
+	// a done/total count visible (mirrors the webui's .plan-panel.collapsed).
+	planCollapsed bool
+	// planPanelEnabled gates the entire plan-panel feature (the side-by-side
+	// panel and the collapsed tab). Off by default while the layout is being
+	// shaken out, so a stray plan_update never narrows the chat or overlays a
+	// tab. The plan state is still tracked (m.plan) so flipping this on later
+	// revives the panel without re-running the plan tools.
+	planPanelEnabled bool
+	// planWidth is the panel body width in columns. Fixed rather than
+	// percentage-of-width so the step list wraps predictably across resizes.
+	planWidth int
+	// planViewport scrolls the plan panel body. The panel is laid out
+	// side-by-side with the chat (not overlaid), so it gets the same row budget
+	// as the chat viewport and scrolls independently when the step list is
+	// taller than the available height. Zero-valued (uninitialized) until the
+	// first WindowSizeMsg.
+	planViewport viewport.Model
+
 	// Status line info
 	gitBranch        string
 	turnCount        int
@@ -185,7 +215,85 @@ type Model struct {
 	// interval when they trickle in or stall (gentler on the CPU, ~4 fps).
 	// Hysteresis (two thresholds) keeps the mode from flapping on every chunk.
 	streamTickFast bool      // current mode: true = fast interval
-	lastChunkAt   time.Time // arrival time of the most recent chunk
+	lastChunkAt    time.Time // arrival time of the most recent chunk
+	// streamFlushedIdx is the index in m.messages of the assistant message the
+	// most recent PromptDoneMsg flushed from streamBuffer. The final streaming
+	// chunk can be delivered to the UI after PromptDoneMsg (the two Cmd results
+	// race in bubbletea's batched-cmd delivery: notifyWG.Wait() guarantees the
+	// chunk is queued into teaChan before the RPC response returns, but the
+	// listenForMessages Cmd reading teaChan may not have delivered it yet when
+	// PromptDoneMsg is processed). Without this, that late chunk is dropped by
+	// the stray-chunk guard and the assistant message renders truncated. So a
+	// chunk arriving after the turn ends appends to this message instead of
+	// being discarded. Cleared on the next sendPrompt so it only catches the
+	// just-finished turn's stragglers. -1 means no message to merge into.
+	streamFlushedIdx int
+}
+
+// planPanelWidth is the fixed width of the right-hand plan panel body, in
+// columns. Wide enough for a one-line step title plus the status icon and
+// 2-colour border, narrow enough to leave the chat readable on an 80-col
+// terminal. The collapsed tab is drawn separately and does not consume this
+// width.
+const planPanelWidth = 32
+
+// chatViewportHeight is the row budget the chat viewport gets (terminal height
+// minus the status row + input box). The plan panel shares this budget so the
+// two sit side-by-side at the same height.
+const chatViewportHeightOff = 6
+
+// planPanelVisible reports whether the expanded plan panel currently claims
+// layout width (i.e. a plan is active, not collapsed, and the feature is
+// enabled). The collapsed tab is an overlay and does not narrow the chat.
+func (m Model) planPanelVisible() bool {
+	return m.planPanelEnabled && m.plan != nil && !m.planCollapsed
+}
+
+// planAllocation returns the columns the plan panel claims from the terminal
+// width when laid out side-by-side with the chat: the panel body width plus a
+// 1-column gap, or 0 when the panel is not visible. It never exceeds half the
+// terminal so the chat stays at least as wide as the panel.
+func (m Model) planAllocation() int {
+	if !m.planPanelVisible() {
+		return 0
+	}
+	gap := 1 // visual gutter between chat and panel
+	alloc := m.planWidth + gap
+	half := m.width / 2
+	if alloc > half {
+		alloc = half
+	}
+	return alloc
+}
+
+// chatWidth returns the width the chat viewport should be laid out at: the full
+// terminal width minus the plan panel allocation when the panel is visible.
+func (m Model) chatWidth() int {
+	w := m.width - m.planAllocation()
+	if w < 20 {
+		w = 20
+	}
+	return w
+}
+
+// applyPlanPanelResize re-lays-out the chat and plan viewports after the plan
+// panel appears, disappears, or toggles between expanded and collapsed. The
+// chat viewport must be rebuilt at the new chatWidth() (narrower when the
+// panel is visible) so wrapping follows the rendered width; the plan viewport
+// is sized to the panel body width at the chat height and fed the current
+// plan content. Callers re-render the chat afterwards. A no-op before the
+// first WindowSizeMsg (m.width == 0).
+func (m *Model) applyPlanPanelResize() {
+	if m.width == 0 {
+		return
+	}
+	chatH := m.height - chatViewportHeightOff
+	if chatH < 1 {
+		chatH = 1
+	}
+	m.viewport = viewport.New(m.chatWidth(), chatH)
+	m.planViewport = viewport.New(m.planWidth, chatH)
+	m.refreshPlanViewport()
 }
 
 // streamRenderIntervalFast is used while tokens arrive in a burst; the slow
@@ -235,20 +343,22 @@ func NewModel(client *Client, handlers *Handlers, config *Config, teaChan chan t
 	customCommands := LoadCommands(globalCmdDir, projectCmdDir)
 
 	m := Model{
-		client:         client,
-		handlers:       handlers,
-		config:         config,
-		teaChan:        teaChan,
-		cwd:            cwd,
-		acpPath:        acpPath,
-		messages:       []ChatMessage{},
-		streamBuffer:   &strings.Builder{},
-		toolCalls:      make(map[string]*ToolCallState),
-		textarea:       ta,
-		spinner:        sp,
-		history:        history,
-		customCommands: customCommands,
-		listening:      &atomic.Bool{},
+		client:           client,
+		handlers:         handlers,
+		config:           config,
+		teaChan:          teaChan,
+		cwd:              cwd,
+		acpPath:          acpPath,
+		messages:         []ChatMessage{},
+		streamBuffer:     &strings.Builder{},
+		toolCalls:        make(map[string]*ToolCallState),
+		textarea:         ta,
+		spinner:          sp,
+		history:          history,
+		customCommands:   customCommands,
+		listening:        &atomic.Bool{},
+		planWidth:        planPanelWidth,
+		streamFlushedIdx: -1,
 	}
 	// Install styles, spinner, textarea styling and the markdown renderer for
 	// the resolved theme through the single applyTheme entry point.
@@ -425,13 +535,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.pendingPrompt && m.sessionID != "" {
 				m.client.Cancel(context.Background(), m.sessionID)
 				m.pendingPrompt = false
-				// Flush any partial stream content before showing cancelled
+				// Flush any partial stream content before showing cancelled.
+				// Record the index so a late straggler chunk merges in
+				// (same race as PromptDoneMsg).
+				m.streamFlushedIdx = -1
 				if m.streamBuffer.Len() > 0 {
 					m.messages = append(m.messages, ChatMessage{
 						Role:      "assistant",
 						Content:   m.streamBuffer.String(),
 						Timestamp: time.Now(),
 					})
+					m.streamFlushedIdx = len(m.messages) - 1
 					m.streamBuffer.Reset()
 				}
 				m.messages = append(m.messages, ChatMessage{
@@ -457,6 +571,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.searchDialog == nil {
 				m.searchDialog = newSearchDialog()
 			}
+		case tea.KeyCtrlP:
+			// Toggle the right-hand plan panel between expanded and collapsed.
+			// Available any time a plan is active and the feature is enabled; a
+			// no-op otherwise. Toggling changes the chat width (the panel
+			// claims columns when expanded), so re-lay-out the viewports and
+			// re-render the chat.
+			if m.planPanelEnabled && m.plan != nil {
+				m.planCollapsed = !m.planCollapsed
+				m.applyPlanPanelResize()
+				m.viewport.SetContent(m.renderChat())
+				m.viewport.GotoBottom()
+			}
+			return m, nil
 		case tea.KeyEnter:
 			// Plain Enter sends message; Alt+Enter inserts newline
 			// Note: Shift+Enter detection varies by terminal - Alt+Enter is more reliable
@@ -474,11 +601,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				img, err := loadImageFromClipboard()
 				if err == nil && img != nil {
 					m.pendingImages = append(m.pendingImages, *img)
-					m.messages = append(m.messages, ChatMessage{
-						Role:      "command",
-						Content:   fmt.Sprintf("Image pasted from clipboard: %s", imageBadge(*img)),
-						Timestamp: time.Now(),
-					})
+					m.messages = append(m.messages, m.imageMessage(*img, "Image pasted from clipboard"))
 					m.viewport.SetContent(m.renderChat())
 					m.viewport.GotoBottom()
 					return m, m.listenForMessages()
@@ -571,17 +694,32 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 		}
-		// Handle scroll wheel
+		// Handle scroll wheel. When the plan panel is expanded and the cursor is
+		// over the panel region, scroll the plan viewport; otherwise scroll the
+		// chat. The panel region starts at chatWidth()+1 (chat + 1-col gutter).
 		if msg.Button == tea.MouseButtonWheelUp {
-			m.viewport.LineUp(3)
+			if m.planPanelVisible() && msg.X >= m.chatWidth()+1 {
+				m.planViewport.LineUp(3)
+			} else {
+				m.viewport.LineUp(3)
+			}
 		} else if msg.Button == tea.MouseButtonWheelDown {
-			m.viewport.LineDown(3)
+			if m.planPanelVisible() && msg.X >= m.chatWidth()+1 {
+				m.planViewport.LineDown(3)
+			} else {
+				m.viewport.LineDown(3)
+			}
 		}
 
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		m.viewport = viewport.New(msg.Width, msg.Height-6)
+		chatH := msg.Height - chatViewportHeightOff
+		if chatH < 1 {
+			chatH = 1
+		}
+		m.viewport = viewport.New(m.chatWidth(), chatH)
+		m.planViewport = viewport.New(m.planWidth, chatH)
 		m.textarea.SetWidth(msg.Width - 2)
 		m.updateMarkdownRenderer()
 		// Width changed: the cached streaming prefix was wrapped to the old
@@ -605,6 +743,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				acp.SlashCommand{
 					Name:        "exit",
 					Description: "Quit llamington",
+				},
+				acp.SlashCommand{
+					Name:        "plan",
+					Description: "Toggle the plan panel",
 				},
 			)
 		}
@@ -702,13 +844,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case PromptDoneMsg:
 		m.pendingPrompt = false
 		m.turnCount++
-		// Flush any remaining stream buffer
+		// Flush any remaining stream buffer. The final streaming chunk can
+		// arrive after PromptDoneMsg (the listenForMessages Cmd reading teaChan
+		// races this Cmd's result in bubbletea's batched delivery), so record
+		// the flushed message's index: a late agent_message_chunk appends to it
+		// instead of being dropped by the stray-chunk guard. Cleared on the
+		// next sendPrompt.
+		m.streamFlushedIdx = -1
 		if m.streamBuffer.Len() > 0 {
 			m.messages = append(m.messages, ChatMessage{
 				Role:      "assistant",
 				Content:   m.streamBuffer.String(),
 				Timestamp: time.Now(),
 			})
+			m.streamFlushedIdx = len(m.messages) - 1
 			m.streamBuffer.Reset()
 		}
 		// Surface an abnormal stop reason so the turn doesn't end silently
@@ -757,13 +906,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case ErrorMsg:
 		m.pendingPrompt = false
 		m.lastError = msg.Err.Error()
-		// Flush any partial stream content before showing the error
+		// Flush any partial stream content before showing the error. Record
+		// the index so a late straggler chunk merges in (same race as
+		// PromptDoneMsg).
+		m.streamFlushedIdx = -1
 		if m.streamBuffer.Len() > 0 {
 			m.messages = append(m.messages, ChatMessage{
 				Role:      "assistant",
 				Content:   m.streamBuffer.String(),
 				Timestamp: time.Now(),
 			})
+			m.streamFlushedIdx = len(m.messages) - 1
 			m.streamBuffer.Reset()
 		}
 		// Format a helpful error message
@@ -804,6 +957,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.pendingPrompt = true
 		m.streamStaticValid = false
+		m.streamFlushedIdx = -1
 		m.messages = append(m.messages, ChatMessage{
 			Role:      "user",
 			Content:   "! " + msg.Command,
@@ -1348,10 +1502,20 @@ func (m *Model) handleSessionUpdate(update acp.SessionUpdate) bool {
 		// Extract text from content
 		if cb, ok := update.Content.(map[string]any); ok {
 			if text, ok := cb["text"].(string); ok {
-				// Ignore stray chunks that arrive after the turn already ended.
-				// This can happen when a streaming chunk notification is in
-				// flight while the JSON-RPC response has already completed.
+				// Handle stray chunks that arrive after the turn ended. The
+				// final streaming chunk can land after PromptDoneMsg because
+				// the listenForMessages Cmd reading teaChan races the Prompt
+				// Cmd's result in bubbletea's batched delivery (notifyWG.Wait
+				// only guarantees the chunk was queued into teaChan before the
+				// RPC response returned, not that the UI processed it). If we
+				// flushed a message on PromptDoneMsg, append the late chunk to
+				// that message so the assistant reply isn't truncated;
+				// otherwise drop it as before.
 				if !m.pendingPrompt {
+					if text != "" && m.streamFlushedIdx >= 0 && m.streamFlushedIdx < len(m.messages) {
+						m.messages[m.streamFlushedIdx].Content += text
+						return true
+					}
 					return false
 				}
 				m.streamBuffer.WriteString(text)
@@ -1401,6 +1565,60 @@ func (m *Model) handleSessionUpdate(update acp.SessionUpdate) bool {
 		m.contextTokens = update.EstimatedTokens
 		m.contextMaxTokens = update.MaxTokens
 		return false
+
+	case acp.UpdateTypePlanUpdate:
+		// plan_update carries the agent's live plan state so a UI can render it
+		// without parsing tool-output text. The TUI keeps a copy and draws a
+		// right-hand panel in View() each frame (like the status line, the
+		// transcript itself is untouched). Content is the acp.PlanUpdate
+		// struct, but json.Unmarshal lands it as map[string]any, so decode it
+		// explicitly to recover the typed steps.
+		//
+		// When the panel's visibility changes (plan appears or is cleared) the
+		// chat viewport must be rebuilt at the new chatWidth() — the panel
+		// claims columns when visible — and the chat re-rendered, mirroring the
+		// Ctrl+P toggle. Without this the chat viewport keeps its old full-width
+		// content and the side-by-side join in View() overflows the frame,
+		// pushing the panel off the right edge. A mere step-status update (panel
+		// already visible) only refreshes the plan viewport so the user's chat
+		// scroll position is preserved.
+		wasVisible := m.planPanelVisible()
+		if pu, ok := decodePlanUpdate(update.Content); ok {
+			m.plan = &pu
+		} else {
+			// An empty/cleared plan (Title == "" and no steps) signals the plan
+			// was cleared; drop the panel entirely.
+			m.plan = nil
+		}
+		if m.planPanelVisible() != wasVisible {
+			m.applyPlanPanelResize()
+			m.viewport.SetContent(m.renderChat())
+			m.viewport.GotoBottom()
+		} else {
+			m.refreshPlanViewport()
+		}
+		return false
 	}
 	return false
+}
+
+// decodePlanUpdate normalises a plan_update Content payload into an
+// acp.PlanUpdate. The bridge sends an acp.PlanUpdate struct, which
+// json.Unmarshal unmarshals into a generic map[string]any when it lands in the
+// SessionUpdate.Content any field; this rebuilds the typed value so the
+// renderer can iterate steps without per-field type assertions.
+func decodePlanUpdate(content any) (acp.PlanUpdate, bool) {
+	raw, err := json.Marshal(content)
+	if err != nil {
+		return acp.PlanUpdate{}, false
+	}
+	var pu acp.PlanUpdate
+	if err := json.Unmarshal(raw, &pu); err != nil {
+		return acp.PlanUpdate{}, false
+	}
+	// An empty plan (no title and no steps) is the "cleared" signal.
+	if pu.Title == "" && len(pu.Steps) == 0 {
+		return acp.PlanUpdate{}, false
+	}
+	return pu, true
 }

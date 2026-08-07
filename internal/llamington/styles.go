@@ -406,6 +406,21 @@ type Styles struct {
 	// It is always a name registered in the chroma v2 styles registry; see
 	// chromaStyleName for the validated fallback behaviour.
 	ChromaStyle string
+
+	// Right-hand plan panel (mirrors the webui's PlanPanel). The panel is a
+	// bordered box overlaid over the right edge of the chat; the collapsed tab
+	// is a thin vertical strip shown when the body is hidden. Step-status icons
+	// reuse the same semantic colors as the tool blocks so the transcript and
+	// the panel agree.
+	PlanBox      lipgloss.Style // rounded border around the panel body
+	PlanTitle    lipgloss.Style // panel title line
+	PlanProgress lipgloss.Style // progress bar fill + "done/total" label
+	PlanStepDone    lipgloss.Style // completed/skipped step title (muted)
+	PlanStepActive  lipgloss.Style // in-progress step title (warm, bold)
+	PlanStepPending lipgloss.Style // pending step title (foreground)
+	PlanDesc        lipgloss.Style // step description (muted, dim)
+	PlanTab      lipgloss.Style // collapsed tab: icon + done/total
+	PlanTabLabel lipgloss.Style // collapsed tab "Plan" label
 }
 
 // fg is a small constructor for a foreground-only style. It lives in styles.go
@@ -510,6 +525,28 @@ func BuildStyles(t Theme) Styles {
 		BannerDir:     fg(t.Green),
 		BannerTip:     fg(t.Warm),
 		BannerBox:     lipgloss.NewStyle().Padding(0, 1),
+
+		// Right-hand plan panel. The border reuses the dialog accent (Purple) so
+		// the panel reads as the same chrome family as the modal dialogs; the
+		// body has no padding because overlayPanelRight splices it in column by
+		// column and internal padding would shift the content. Step titles reuse
+		// the semantic tool colors: done steps fade to muted, the active step
+		// takes the warm accent + bold (matching ToolEmphasis), and pending steps
+		// stay foreground so they read as "to do".
+		PlanBox: lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color(t.Purple)),
+		PlanTitle:    fg(t.Fg).Bold(true),
+		PlanProgress: fg(t.Accent),
+		PlanStepDone:    fg(t.Muted),
+		PlanStepActive:  fg(t.Warm).Bold(true),
+		PlanStepPending: fg(t.Fg),
+		PlanDesc:        fg(t.Subtle),
+		PlanTab: lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color(t.Purple)).
+			Padding(0, 1),
+		PlanTabLabel: fg(t.Muted),
 	}
 	return s
 }

@@ -83,6 +83,33 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 		m.viewport.GotoBottom()
 		return true, *m, m.listenForMessages()
 
+	case "/plan":
+		// Toggle the right-hand plan panel between expanded and collapsed. A
+		// no-op with a hint when no plan is active (the agent hasn't created
+		// one yet, or it was cleared). Ctrl+P is the keyboard equivalent.
+		if m.plan == nil {
+			m.messages = append(m.messages, ChatMessage{
+				Role:      "command",
+				Content:   "No active plan. The plan panel appears once the agent creates a plan.",
+				Timestamp: time.Now(),
+			})
+		} else {
+			m.planCollapsed = !m.planCollapsed
+			m.applyPlanPanelResize()
+			state := "expanded"
+			if m.planCollapsed {
+				state = "collapsed"
+			}
+			m.messages = append(m.messages, ChatMessage{
+				Role:      "command",
+				Content:   fmt.Sprintf("Plan panel %s. (Ctrl+P toggles.)", state),
+				Timestamp: time.Now(),
+			})
+		}
+		m.viewport.SetContent(m.renderChat())
+		m.viewport.GotoBottom()
+		return true, *m, m.listenForMessages()
+
 	case "/theme":
 		if len(parts) < 2 {
 			// Show available themes
@@ -197,11 +224,7 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 			return true, *m, m.listenForMessages()
 		}
 		m.pendingImages = append(m.pendingImages, *img)
-		m.messages = append(m.messages, ChatMessage{
-			Role:      "command",
-			Content:   fmt.Sprintf("Image queued: %s (%s)", imageBadge(*img), img.Filename),
-			Timestamp: time.Now(),
-		})
+		m.messages = append(m.messages, m.imageMessage(*img, "Image queued"))
 		m.viewport.SetContent(m.renderChat())
 		m.viewport.GotoBottom()
 		return true, *m, m.listenForMessages()
@@ -215,8 +238,10 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 				userArgs := strings.TrimSpace(text[len("/"+cc.Name):])
 				// Send the command's markdown content as a normal user prompt
 				m.pendingPrompt = true
-				// New turn: the previous turn's cached streaming prefix is stale.
+				// New turn: the previous turn's cached streaming prefix is stale,
+				// and any late-chunk merge target no longer applies.
 				m.streamStaticValid = false
+				m.streamFlushedIdx = -1
 				m.messages = append(m.messages, ChatMessage{
 					Role:      "user",
 					Content:   "/" + cc.Name,

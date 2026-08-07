@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 )
 
 // PendingImage is an image queued for the next prompt.
@@ -148,4 +149,57 @@ func formatImageSize(bytes int) string {
 func imageBadge(img PendingImage) string {
 	ext := strings.TrimPrefix(img.MediaType, "image/")
 	return fmt.Sprintf("[🖼 %s %s]", formatImageSize(img.Size), ext)
+}
+
+// imagePreview renders a colored inline preview for an image's raw bytes,
+// respecting the terminal's color profile and the configured max row count. It
+// returns the preview string and the number of terminal rows it occupies, or
+// ("", 0) when previews are disabled or the image can't be decoded. maxRows
+// caps the preview height; maxW is the available width (typically the chat
+// wrap width).
+func imagePreview(img PendingImage, maxW, maxRows int) (string, int) {
+	raw, err := base64.StdEncoding.DecodeString(img.Data)
+	if err != nil {
+		return "", 0
+	}
+	preview := renderImagePreview(raw, maxW, maxRows)
+	if preview == "" {
+		return "", 0
+	}
+	rows := strings.Count(preview, "\n") + 1
+	return preview, rows
+}
+
+// imageMessage builds a ChatMessage for a pasted/loaded image. When inline
+// image previews are enabled in the config and the image decodes, it returns
+// an "image"-role message whose Preview is the rendered ANSI art and whose
+// Content is the badge line shown above it. Otherwise it falls back to a
+// "command"-role message with just the badge, preserving the original
+// behaviour. The leading comment labels the image source (clipboard vs file).
+func (m *Model) imageMessage(img PendingImage, lead string) ChatMessage {
+	badge := imageBadge(img)
+	content := fmt.Sprintf("%s: %s (%s)", lead, badge, img.Filename)
+	if m.config == nil || m.config.TUI == nil || !m.config.TUI.InlineImages {
+		return ChatMessage{Role: "command", Content: content, Timestamp: time.Now()}
+	}
+	maxRows := m.config.TUI.MaxImageRows
+	if maxRows <= 0 {
+		maxRows = 18
+	}
+	// Width budget: the chat wrap width minus a couple of columns of margin so
+	// the preview doesn't butt against the right edge / plan panel.
+	maxW := m.width - 4
+	if maxW < 20 {
+		maxW = 20
+	}
+	preview, _ := imagePreview(img, maxW, maxRows)
+	if preview == "" {
+		return ChatMessage{Role: "command", Content: content, Timestamp: time.Now()}
+	}
+	return ChatMessage{
+		Role:      "image",
+		Content:   content,
+		Preview:   preview,
+		Timestamp: time.Now(),
+	}
 }

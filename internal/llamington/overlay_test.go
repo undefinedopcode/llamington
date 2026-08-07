@@ -255,3 +255,84 @@ func TestOverlayToastMultiLine(t *testing.T) {
 		t.Errorf("input changed: %q", rows[7])
 	}
 }
+
+// TestOverlayPanelRightPreservesLeft asserts that overlaying a right-hand
+// panel keeps the original chat content to its LEFT intact, that the panel
+// content occupies the right edge for its full width, and that rows above the
+// bottom-aligned panel are untouched. Regression guard for the same class of
+// bug TestOverlayDialogPreservesSides covers, but on the right edge.
+func TestOverlayPanelRightPreservesLeft(t *testing.T) {
+	const termW, termH = 80, 24
+
+	// Every row is its column markers so we can tell which cells survived.
+	output := buildMarkerGrid(termW, termH)
+
+	// A 20-wide panel, 5 tall. Bottom-aligned: rows termH-5 .. termH-1.
+	const panelW = 20
+	panel := strings.Repeat("P", panelW) + "\n" +
+		strings.Repeat("P", panelW) + "\n" +
+		strings.Repeat("P", panelW) + "\n" +
+		strings.Repeat("P", panelW) + "\n" +
+		strings.Repeat("P", panelW)
+
+	m := Model{width: termW, height: termH}
+	got := m.overlayPanelRight(output, panel)
+	rows := strings.Split(got, "\n")
+
+	if len(rows) != termH {
+		t.Fatalf("row count = %d, want %d", len(rows), termH)
+	}
+	startY := termH - 5
+	startX := termW - panelW
+
+	// Rows above the panel: untouched.
+	for i := 0; i < startY; i++ {
+		if rows[i] != strings.Split(output, "\n")[i] {
+			t.Errorf("row %d above panel was modified", i)
+		}
+	}
+
+	// Panel rows: left side preserved, panel content at the right edge.
+	for i := startY; i < termH; i++ {
+		row := rows[i]
+		if got := visibleWidth(row); got != termW {
+			t.Errorf("row %d visible width = %d, want %d", i, got, termW)
+		}
+		// Left portion must still be the original markers, not blanked.
+		leftPart := visibleCells(row, 0, startX)
+		if strings.TrimLeft(leftPart, " ") == "" {
+			t.Errorf("row %d left side blanked", i)
+		}
+		// Right panel region must be the panel (all P's).
+		mid := visibleCells(row, startX, startX+panelW)
+		if strings.Trim(mid, "P") != "" {
+			t.Errorf("row %d panel region = %q, want %d P's", i, mid, panelW)
+		}
+	}
+}
+
+// TestOverlayPanelRightNarrowerThanFrame checks that when the panel is narrower
+// than the terminal, original content beyond the panel's right edge also
+// survives (the overlay must not blank the far-right columns). With a panel
+// narrower than termW this is the normal case, but assert it explicitly.
+func TestOverlayPanelRightNarrowerThanFrame(t *testing.T) {
+	const termW = 40
+	// 3-row panel, 10 wide, bottom-aligned.
+	output := buildMarkerGrid(termW, 3)
+	const panelW = 10
+	panel := strings.Repeat("X", panelW) + "\n" + strings.Repeat("X", panelW) + "\n" + strings.Repeat("X", panelW)
+
+	m := Model{width: termW, height: 3}
+	got := m.overlayPanelRight(output, panel)
+	rows := strings.Split(got, "\n")
+	startX := termW - panelW
+	for i, row := range rows {
+		// Content to the right of the panel (startX+panelW .. termW) survives.
+		// Since the panel ends exactly at termW here, the right portion is
+		// empty; instead verify the left portion up to startX is intact.
+		left := visibleCells(row, 0, startX)
+		if strings.TrimLeft(left, " ") == "" {
+			t.Errorf("row %d left blanked", i)
+		}
+	}
+}

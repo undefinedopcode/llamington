@@ -34,8 +34,10 @@ func (m Model) sendPrompt() (tea.Model, tea.Cmd) {
 	}
 
 	m.pendingPrompt = true
-	// New turn: the previous turn's cached streaming prefix is stale.
+	// New turn: the previous turn's cached streaming prefix is stale, and any
+	// late-chunk merge target from the prior turn no longer applies.
 	m.streamStaticValid = false
+	m.streamFlushedIdx = -1
 
 	// Build user message content with image badges if present.
 	userContent := text

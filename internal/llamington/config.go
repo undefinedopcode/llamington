@@ -17,6 +17,7 @@ type (
 	ModelConfig    = config.ModelConfig
 	RAGConfig      = config.RAGConfig
 	AutoModeConfig = config.AutoModeConfig
+	TUIConfig      = config.TUIConfig
 )
 
 // LoadConfig loads the unified configuration for the TUI, applying the legacy

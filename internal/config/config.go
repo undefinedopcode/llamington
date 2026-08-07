@@ -201,6 +201,23 @@ func (n *NotificationsConfig) ToNotify() notify.Config {
 	}
 }
 
+// TUIConfig holds TUI-only display options that don't affect the agent. A nil
+// config (the default) resolves to the enabled-by-defaults via finalizeDefaults,
+// so a user who omits the block still gets inline image previews.
+type TUIConfig struct {
+	// InlineImages renders pasted/loaded images as a colored ASCII/Unicode
+	// preview inline in the transcript instead of just a "[🖼 12KB png]" badge.
+	// On by default; disable for terminals without truecolor/256-color support
+	// or where the preview is unwanted.
+	InlineImages bool `json:"inlineImages" yaml:"inlineImages"`
+
+	// MaxImageRows caps the rendered preview height in terminal rows. A full
+	// screenshot would otherwise eat the whole viewport; the default keeps the
+	// preview to a glanceable strip. The preview keeps aspect ratio within
+	// (terminal width, MaxImageRows).
+	MaxImageRows int `json:"maxImageRows,omitempty" yaml:"maxImageRows"`
+}
+
 // ModelConfig defines a selectable model with an optional provider URL and key.
 type ModelConfig struct {
 	// Name is a short display name for selection (e.g., "granite", "llama3").
@@ -323,6 +340,10 @@ type Config struct {
 	// the top-level Model/ProviderURL/APIKey/ContextSize via ForModel.
 	Models []ModelConfig `json:"models,omitempty" yaml:"models"`
 
+	// TUI holds TUI-only display options (inline image previews, preview row
+	// cap). Nil falls back to the enabled-by-defaults via finalizeDefaults.
+	TUI *TUIConfig `json:"tui,omitempty" yaml:"tui"`
+
 	// ---- runtime-only (never serialized) ----
 
 	// selectedIndex tracks the currently active model.
@@ -367,6 +388,10 @@ func DefaultConfig() *Config {
 			TurnEnd:           true,
 			AskQuestion:       true,
 			PermissionRequest: true,
+		},
+		TUI: &TUIConfig{
+			InlineImages: true,
+			MaxImageRows: 18,
 		},
 		MaxSubagentDepth: 3,
 	}
@@ -467,6 +492,17 @@ func finalizeDefaults(cfg *Config) {
 			if !cfg.Notifications.PermissionRequest {
 				cfg.Notifications.PermissionRequest = d.PermissionRequest
 			}
+		}
+	}
+
+	// TUI defaults: a nil block enables inline image previews with the default
+	// row cap. A partially-set block keeps its explicit values and fills the
+	// rest from the defaults.
+	if cfg.TUI == nil {
+		cfg.TUI = defaults.TUI
+	} else if d := defaults.TUI; d != nil {
+		if cfg.TUI.MaxImageRows == 0 {
+			cfg.TUI.MaxImageRows = d.MaxImageRows
 		}
 	}
 }

@@ -40,6 +40,17 @@ func TestDefaultConfig(t *testing.T) {
 	if cfg.RAG.MinSimilarity != 0.4 {
 		t.Errorf("expected MinSimilarity 0.4, got %f", cfg.RAG.MinSimilarity)
 	}
+
+	// TUI defaults: inline image previews on, with the default row cap.
+	if cfg.TUI == nil {
+		t.Fatal("expected TUI config to be set")
+	}
+	if !cfg.TUI.InlineImages {
+		t.Error("expected TUI.InlineImages to be true")
+	}
+	if cfg.TUI.MaxImageRows != 18 {
+		t.Errorf("expected TUI.MaxImageRows 18, got %d", cfg.TUI.MaxImageRows)
+	}
 }
 
 func TestDefaultConfigPath(t *testing.T) {

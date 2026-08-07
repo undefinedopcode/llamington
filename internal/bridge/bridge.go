@@ -1293,7 +1293,8 @@ func memoryRecallAdapter(m *memory.Manager) agent.MemoryRecallFunc {
 		if len(entries) == 0 {
 			return ""
 		}
-		return memory.FormatEntries(entries)
+		return memory.FormatEntries(entries) +
+			"\n(If anything you learn this turn contradicts a memory above, correct it with memory_update using its id.)"
 	}
 }
 

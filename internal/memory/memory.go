@@ -23,6 +23,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -260,11 +261,18 @@ func (m *Manager) Remember(ctx context.Context, args RememberArgs) (*Entry, bool
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	// Dedup: search for a near-duplicate among existing entries.
-	if hits := m.queryLocked(ctx, args.Content, 1); len(hits) > 0 {
-		if hits[0].Similarity >= m.config.DedupSimilarity {
-			slog.Debug("memory: dedup nudge", "existing", hits[0].ID, "sim", hits[0].Similarity)
-			return hits[0], false, nil
+	// Dedup: search for a near-duplicate among existing entries. Compare raw
+	// cosine similarity, not the blended rank score — the score discounts by
+	// importance and recency, so an identical string stored at importance 0.5
+	// would otherwise never reach the threshold. Scan a few candidates because
+	// the blended ordering can rank an important-but-less-similar entry above
+	// the true near-duplicate.
+	for _, h := range m.searchLocked(ctx, args.Content, 5) {
+		if h.similarity >= m.config.DedupSimilarity {
+			slog.Debug("memory: dedup nudge", "existing", h.entry.ID, "sim", h.similarity)
+			cp := *h.entry
+			cp.Similarity = h.similarity
+			return &cp, false, nil
 		}
 	}
 
@@ -304,18 +312,46 @@ func (m *Manager) Remember(ctx context.Context, args RememberArgs) (*Entry, bool
 
 // Recall returns the top-k entries relevant to query, ranked by combined
 // similarity, importance, and recency. Access metadata is updated for returned
-// entries (and persisted lazily).
+// entries (and persisted lazily). The returned entries are copies; Similarity
+// holds the raw cosine similarity from the vector store.
 func (m *Manager) Recall(ctx context.Context, query string, k int) []*Entry {
 	if !m.enabled || m.store == nil {
 		return nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.queryLocked(ctx, query, k)
+
+	ranked := m.searchLocked(ctx, query, k)
+	if len(ranked) == 0 {
+		return nil
+	}
+	now := time.Now()
+	out := make([]*Entry, 0, len(ranked))
+	for _, s := range ranked {
+		s.entry.LastAccessed = now
+		s.entry.AccessCount++
+		cp := *s.entry
+		cp.Similarity = s.similarity
+		out = append(out, &cp)
+	}
+	if err := m.saveIndex(); err != nil {
+		slog.Debug("memory: failed to persist access stats", "error", err)
+	}
+	return out
 }
 
-// queryLocked performs a recall assuming the write lock is held.
-func (m *Manager) queryLocked(ctx context.Context, query string, k int) []*Entry {
+// scored pairs an index entry with its raw vector similarity and the blended
+// rank score used for ordering.
+type scored struct {
+	entry      *Entry
+	similarity float32
+	score      float32
+}
+
+// searchLocked queries the vector store and returns up to k entries ordered by
+// blended score, filtered by MinSimilarity. It has no side effects: access
+// stats are untouched and nothing is persisted. Assumes the lock is held.
+func (m *Manager) searchLocked(ctx context.Context, query string, k int) []scored {
 	if k <= 0 {
 		k = m.config.MaxResults
 	}
@@ -348,10 +384,6 @@ func (m *Manager) queryLocked(ctx context.Context, query string, k int) []*Entry
 		return nil
 	}
 
-	type scored struct {
-		entry *Entry
-		score float32
-	}
 	var ranked []scored
 	now := time.Now()
 	for _, r := range results {
@@ -364,40 +396,16 @@ func (m *Manager) queryLocked(ctx context.Context, query string, k int) []*Entry
 			continue
 		}
 		ranked = append(ranked, scored{
-			entry: entry,
-			score: m.rank(r.Similarity, entry, now),
+			entry:      entry,
+			similarity: r.Similarity,
+			score:      m.rank(r.Similarity, entry, now),
 		})
 	}
-
-	// Sort by combined score descending.
-	for i := 0; i < len(ranked)-1; i++ {
-		for j := i + 1; j < len(ranked); j++ {
-			if ranked[j].score > ranked[i].score {
-				ranked[i], ranked[j] = ranked[j], ranked[i]
-			}
-		}
+	sort.Slice(ranked, func(i, j int) bool { return ranked[i].score > ranked[j].score })
+	if len(ranked) > k {
+		ranked = ranked[:k]
 	}
-
-	out := make([]*Entry, 0, k)
-	touched := false
-	for i, s := range ranked {
-		if i >= k {
-			break
-		}
-		e := s.entry
-		// Populate the ephemeral similarity for callers and bump access stats.
-		e.Similarity = s.score
-		e.LastAccessed = now
-		e.AccessCount++
-		out = append(out, e)
-		touched = true
-	}
-	if touched {
-		if err := m.saveIndex(); err != nil {
-			slog.Debug("memory: failed to persist access stats", "error", err)
-		}
-	}
-	return out
+	return ranked
 }
 
 // rank combines similarity, importance, and recency into a single score.
@@ -406,26 +414,28 @@ func (m *Manager) queryLocked(ctx context.Context, query string, k int) []*Entry
 func (m *Manager) rank(similarity float32, e *Entry, now time.Time) float32 {
 	// Importance contributes up to 40% of the score.
 	score := similarity * (0.6 + 0.4*e.Importance)
+	return score * float32(m.decayFactor(e, now))
+}
 
+// decayFactor returns the age-based decay multiplier for an entry: 1.0 for
+// non-decaying kinds (facts, preferences, decisions), exp(-ln2·age/halfLife)
+// for tasks and episodes. Half-lives come from config (TaskHalfLifeDays and
+// HalfLifeDays respectively), with defaults of 2 and 14 days.
+func (m *Manager) decayFactor(e *Entry, now time.Time) float64 {
 	var halfLifeDays float64
 	switch e.Kind {
 	case KindTask:
-		halfLifeDays = taskHalfLifeOrConfig(m.config.TaskHalfLifeDays)
+		halfLifeDays = halfLifeOrDefault(m.config.TaskHalfLifeDays, 2)
 	case KindEpisode:
-		halfLifeDays = 14.0
+		halfLifeDays = halfLifeOrDefault(m.config.HalfLifeDays, 14)
 	default:
-		return score
-	}
-	if halfLifeDays <= 0 {
-		return score
+		return 1
 	}
 	days := now.Sub(e.CreatedAt).Hours() / 24
 	if days < 0 {
 		days = 0
 	}
-	lambda := math.Ln2 / halfLifeDays
-	factor := math.Exp(-lambda * days)
-	return score * float32(factor)
+	return math.Exp(-math.Ln2 / halfLifeDays * days)
 }
 
 // Update modifies an existing entry's content and importance, re-embedding it.
@@ -472,6 +482,12 @@ func (m *Manager) Update(ctx context.Context, id string, content string, importa
 			},
 		}
 		if err := m.store.AddDocument(ctx, doc); err != nil {
+			// Restore the old vector (best effort) so the entry doesn't become
+			// permanently unrecallable — the delete above already succeeded.
+			doc.Content = entry.Content
+			if rerr := m.store.AddDocument(ctx, doc); rerr != nil {
+				slog.Warn("memory: entry left without vector after failed update", "id", id, "error", rerr)
+			}
 			return nil, fmt.Errorf("re-add on update: %w", err)
 		}
 	}
@@ -521,10 +537,12 @@ func (m *Manager) List() []*Entry {
 	return out
 }
 
-// Decay applies importance decay to decaying-kind entries based on age, and
-// prunes entries below a floor. Facts, preferences, and decisions are immune.
-// This is intended to be called periodically (e.g. on session start) or via a
-// dedicated slash command.
+// Decay prunes decaying-kind entries whose age-discounted importance has
+// fallen below a floor. Facts, preferences, and decisions are immune. Stored
+// importance is never mutated — the decay factor is applied virtually here and
+// at recall time by rank() — so repeated calls are idempotent for a given age
+// rather than compounding. Safe to call periodically (e.g. on session start)
+// or via a dedicated slash command.
 func (m *Manager) Decay(ctx context.Context) (int, error) {
 	if !m.enabled {
 		return 0, nil
@@ -534,23 +552,11 @@ func (m *Manager) Decay(ctx context.Context) (int, error) {
 	now := time.Now()
 	removed := 0
 	for id, e := range m.index {
-		var halfLifeDays float64
-		switch e.Kind {
-		case KindTask:
-			halfLifeDays = taskHalfLifeOrConfig(m.config.TaskHalfLifeDays)
-		case KindEpisode:
-			halfLifeDays = 14.0
-		default:
+		factor := m.decayFactor(e, now)
+		if factor >= 1 {
 			continue
 		}
-		days := now.Sub(e.CreatedAt).Hours() / 24
-		if days < 0 {
-			days = 0
-		}
-		lambda := math.Ln2 / halfLifeDays
-		factor := math.Exp(-lambda * days)
-		e.Importance = e.Importance * float32(factor)
-		if e.Importance < 0.02 {
+		if e.Importance*float32(factor) < 0.02 {
 			delete(m.index, id)
 			if err := m.store.Delete(ctx, id); err != nil {
 				slog.Debug("memory: decay delete failed", "id", id, "error", err)
@@ -670,6 +676,8 @@ func (s Status) FormatStatus() string {
 }
 
 // FormatEntries renders a list of entries as a compact, model-friendly string.
+// Each line carries the entry's id so the model can target it with
+// memory_update / memory_forget.
 func FormatEntries(entries []*Entry) string {
 	if len(entries) == 0 {
 		return "No memories."
@@ -680,7 +688,7 @@ func FormatEntries(entries []*Entry) string {
 		if len(e.Tags) > 0 {
 			tags = " [" + strings.Join(e.Tags, ", ") + "]"
 		}
-		sb.WriteString(fmt.Sprintf("%d. [%s] %s%s\n", i+1, e.Kind, e.Content, tags))
+		sb.WriteString(fmt.Sprintf("%d. [%s] (id=%s) %s%s\n", i+1, e.Kind, e.ID, e.Content, tags))
 	}
 	return strings.TrimRight(sb.String(), "\n")
 }
@@ -691,11 +699,11 @@ func newID(content string, kind Kind) string {
 	return hex.EncodeToString(h[:8])
 }
 
-func taskHalfLifeOrConfig(cfg float64) float64 {
+func halfLifeOrDefault(cfg, def float64) float64 {
 	if cfg > 0 {
 		return cfg
 	}
-	return 2.0
+	return def
 }
 
 // Close flushes any pending state. Persistent DB is flushed per-write, so this

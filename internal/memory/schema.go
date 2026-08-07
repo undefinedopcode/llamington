@@ -12,9 +12,9 @@ const (
 // ToolDescriptions returns human-readable descriptions for each memory tool,
 // keyed by tool name. Mirrors the toolDescriptions map used by the bridge.
 var ToolDescriptions = map[string]string{
-	ToolRemember: "Store a fact, decision, or preference worth keeping across sessions. Use only for genuinely reusable knowledge, not transient task state. Recall first to avoid duplicates.",
-	ToolRecall:   "Retrieve memories previously stored with memory_remember. Returns the most relevant entries (facts, decisions, preferences).",
-	ToolUpdate:   "Modify an existing memory entry's content and/or importance by ID. Use to refine or correct a remembered fact.",
+	ToolRemember: "Store a fact, decision, or preference worth keeping across sessions. Use only for genuinely reusable knowledge, not transient task state. Recall first to avoid duplicates; if the new knowledge contradicts or supersedes an existing memory, use memory_update on that entry's id instead of storing a conflicting one.",
+	ToolRecall:   "Retrieve memories previously stored with memory_remember. Returns the most relevant entries (facts, decisions, preferences), each with its id. If anything you learn later contradicts a recalled memory, correct it with memory_update (or memory_forget) using that id.",
+	ToolUpdate:   "Modify an existing memory entry's content and/or importance by ID (shown as id=... in recall results). Use to refine or correct a remembered fact, or to replace one that new information has contradicted.",
 	ToolForget:   "Permanently delete a memory entry by ID. Use when a memory is outdated or wrong. Destructive — prefer memory_update when possible.",
 }
 

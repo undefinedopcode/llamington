@@ -33,6 +33,7 @@ var defaultToolKinds = map[string]acp.ToolKind{
 	// Search / discovery
 	"recall":          acp.ToolKindSearch,
 	"memory_recall":   acp.ToolKindSearch, // read-only retrieval from memory store
+	"memory_list":     acp.ToolKindSearch, // read-only enumeration of memory store
 	"memory_remember": acp.ToolKindSearch, // writes to local memory store only, no project impact
 	"glob":            acp.ToolKindSearch,
 	"grep":            acp.ToolKindSearch,

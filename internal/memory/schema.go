@@ -7,6 +7,7 @@ const (
 	ToolRecall   = "memory_recall"
 	ToolUpdate   = "memory_update"
 	ToolForget   = "memory_forget"
+	ToolList     = "memory_list"
 )
 
 // ToolDescriptions returns human-readable descriptions for each memory tool,
@@ -16,6 +17,7 @@ var ToolDescriptions = map[string]string{
 	ToolRecall:   "Retrieve memories previously stored with memory_remember. Returns the most relevant entries (facts, decisions, preferences), each with its id. If anything you learn later contradicts a recalled memory, correct it with memory_update (or memory_forget) using that id.",
 	ToolUpdate:   "Modify an existing memory entry's content and/or importance by ID (shown as id=... in recall results). Use to refine or correct a remembered fact, or to replace one that new information has contradicted.",
 	ToolForget:   "Permanently delete a memory entry by ID. Use when a memory is outdated or wrong. Destructive — prefer memory_update when possible.",
+	ToolList:     "Enumerate stored memories newest-first (no semantic search), optionally filtered by kind and/or tags. Shows each entry's id, importance, and age. Use to audit or clean up the store; use memory_recall for relevance-ranked lookup.",
 }
 
 // SchemaRemember is the JSON Schema for the memory_remember tool.
@@ -58,9 +60,41 @@ const SchemaRecall = `{
 			"type": "integer",
 			"description": "Maximum number of memories to return (optional, default 5).",
 			"minimum": 1
+		},
+		"kind": {
+			"type": "string",
+			"description": "Only return memories of this kind (optional).",
+			"enum": ["fact", "preference", "decision", "task", "episode"]
+		},
+		"tags": {
+			"type": "array",
+			"items": { "type": "string" },
+			"description": "Only return memories carrying at least one of these tags (optional)."
 		}
 	},
 	"required": ["query"]
+}`
+
+// SchemaList is the JSON Schema for the memory_list tool.
+const SchemaList = `{
+	"type": "object",
+	"properties": {
+		"kind": {
+			"type": "string",
+			"description": "Only list memories of this kind (optional).",
+			"enum": ["fact", "preference", "decision", "task", "episode"]
+		},
+		"tags": {
+			"type": "array",
+			"items": { "type": "string" },
+			"description": "Only list memories carrying at least one of these tags (optional)."
+		},
+		"limit": {
+			"type": "integer",
+			"description": "Maximum number of entries to return (optional, default 20).",
+			"minimum": 1
+		}
+	}
 }`
 
 // SchemaUpdate is the JSON Schema for the memory_update tool.

@@ -6,8 +6,10 @@ package memory
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -220,5 +222,155 @@ func TestFormatEntriesIncludesID(t *testing.T) {
 	out := FormatEntries([]*Entry{{ID: "abc123", Kind: KindFact, Content: "x", Tags: []string{"t"}}})
 	if !strings.Contains(out, "(id=abc123)") {
 		t.Fatalf("FormatEntries output missing id: %q", out)
+	}
+}
+
+// TestRecallFilteredByKindAndTags verifies metadata filters narrow semantic
+// recall.
+func TestRecallFilteredByKindAndTags(t *testing.T) {
+	// Disable dedup (threshold above any cosine) so two overlapping-wording
+	// entries can coexist for the filter to distinguish.
+	m := newUnitManager(t, func(c *Config) { c.DedupSimilarity = 1.1 })
+	ctx := context.Background()
+	if _, _, err := m.Remember(ctx, RememberArgs{Kind: KindFact, Content: "the gateway listens on port eight thousand", Tags: []string{"net"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.Remember(ctx, RememberArgs{Kind: KindDecision, Content: "the gateway listens on port eight thousand for now", Tags: []string{"decision-log"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	hits := m.RecallFiltered(ctx, "gateway port", 5, Filter{Kind: KindDecision})
+	if len(hits) != 1 || hits[0].Kind != KindDecision {
+		t.Fatalf("kind filter: got %d hits, want exactly the decision entry", len(hits))
+	}
+	hits = m.RecallFiltered(ctx, "gateway port", 5, Filter{Tags: []string{"net", "unused"}})
+	if len(hits) != 1 || hits[0].Tags[0] != "net" {
+		t.Fatalf("tag filter: got %d hits, want exactly the net-tagged entry", len(hits))
+	}
+	if hits = m.RecallFiltered(ctx, "gateway port", 5, Filter{Kind: KindTask}); len(hits) != 0 {
+		t.Fatalf("non-matching kind filter returned %d hits, want 0", len(hits))
+	}
+}
+
+// TestListFiltered verifies list filtering and the limit cap.
+func TestListFiltered(t *testing.T) {
+	m := newUnitManager(t, nil)
+	ctx := context.Background()
+	for i, c := range []string{"alpha fact one", "bravo fact two", "charlie fact three"} {
+		kind := KindFact
+		if i == 2 {
+			kind = KindTask
+		}
+		if _, _, err := m.Remember(ctx, RememberArgs{Kind: kind, Content: c}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := m.ListFiltered(Filter{Kind: KindFact}, 0); len(got) != 2 {
+		t.Fatalf("kind filter: got %d entries, want 2", len(got))
+	}
+	if got := m.ListFiltered(Filter{}, 2); len(got) != 2 {
+		t.Fatalf("limit: got %d entries, want 2", len(got))
+	}
+}
+
+// TestDedupMergesTagsAndImportance verifies a dedup nudge folds the new call's
+// tags and importance into the existing entry instead of dropping them.
+func TestDedupMergesTagsAndImportance(t *testing.T) {
+	m := newUnitManager(t, nil)
+	ctx := context.Background()
+	content := "the ci pipeline runs on github actions"
+
+	first, _, err := m.Remember(ctx, RememberArgs{Kind: KindFact, Content: content, Importance: 0.4, Tags: []string{"ci"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged, created, err := m.Remember(ctx, RememberArgs{Kind: KindFact, Content: content, Importance: 0.9, Tags: []string{"ci", "infra"}})
+	if err != nil || created {
+		t.Fatalf("expected dedup nudge, created=%v err=%v", created, err)
+	}
+	if merged.Importance != 0.9 {
+		t.Fatalf("importance not raised on merge: got %v, want 0.9", merged.Importance)
+	}
+	if len(merged.Tags) != 2 {
+		t.Fatalf("tags not merged: %v", merged.Tags)
+	}
+	if got := m.index[first.ID]; got.Importance != 0.9 || len(got.Tags) != 2 {
+		t.Fatalf("merge not persisted to index: imp=%v tags=%v", got.Importance, got.Tags)
+	}
+}
+
+// TestRememberNormalizesUnknownKind verifies arbitrary kinds fold to fact so
+// decay/display behaviour stays predictable.
+func TestRememberNormalizesUnknownKind(t *testing.T) {
+	m := newUnitManager(t, nil)
+	e, _, err := m.Remember(context.Background(), RememberArgs{Kind: Kind("convention"), Content: "slash commands need three registration sites"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Kind != KindFact {
+		t.Fatalf("unknown kind stored as %q, want fact", e.Kind)
+	}
+}
+
+// TestOpenSharedReturnsSameManagerPerDir verifies the process-wide registry
+// hands concurrent sessions over the same project a single Manager.
+func TestOpenSharedReturnsSameManagerPerDir(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.EmbeddingModel = "granite-embedding"
+	dirA, dirB := t.TempDir(), t.TempDir()
+
+	a1 := OpenShared(context.Background(), cfg, dirA)
+	a2 := OpenShared(context.Background(), cfg, dirA)
+	b := OpenShared(context.Background(), cfg, dirB)
+	if a1 != a2 {
+		t.Fatal("same project dir returned distinct managers")
+	}
+	if a1 == b {
+		t.Fatal("different project dirs share a manager")
+	}
+}
+
+// TestAccessStatsThrottledAndFlushedOnClose verifies pure recalls don't
+// rewrite the index every query, and Close persists what's pending.
+func TestAccessStatsThrottledAndFlushedOnClose(t *testing.T) {
+	m := newUnitManager(t, nil)
+	ctx := context.Background()
+	content := "transcripts are written as line delimited json"
+	e, _, err := m.Remember(ctx, RememberArgs{Kind: KindFact, Content: content})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	diskCount := func() int {
+		t.Helper()
+		var entries []*Entry
+		data, err := os.ReadFile(m.indexPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, &entries); err != nil {
+			t.Fatal(err)
+		}
+		for _, de := range entries {
+			if de.ID == e.ID {
+				return de.AccessCount
+			}
+		}
+		t.Fatal("entry missing from disk index")
+		return -1
+	}
+
+	// Remember's save opened the throttle window, so neither recall may
+	// rewrite the index; the bumps stay in memory until Close flushes them.
+	m.Recall(ctx, content, 1)
+	m.Recall(ctx, content, 1)
+	if got := diskCount(); got != 0 {
+		t.Fatalf("recall within throttle window rewrote index: disk AccessCount=%d, want 0", got)
+	}
+	if err := m.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if got := diskCount(); got != 2 {
+		t.Fatalf("Close did not flush pending stats: disk AccessCount=%d, want 2", got)
 	}
 }

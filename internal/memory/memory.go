@@ -23,6 +23,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -109,6 +110,12 @@ type Manager struct {
 	enabled   bool
 	loadErr   error
 
+	// Access-stat persistence is throttled: pure recalls only bump in-memory
+	// counters and the index is rewritten at most once per statsSaveInterval
+	// (mutating operations always save, which also flushes pending stats).
+	statsDirty    bool
+	lastStatsSave time.Time
+
 	// newEmbeddingFunc builds the base (un-prefixed) embedding func for a model
 	// and URL. Defaults to Ollama (via embedstore); overridable in tests.
 	newEmbeddingFunc func(model, url string) chromem.EmbeddingFunc
@@ -126,26 +133,59 @@ func NewManager(config Config) *Manager {
 	}
 }
 
+// resolveDir returns the on-disk memory directory for a project dir: project
+// scoped when one is given, otherwise a global home directory location.
+func resolveDir(projectDir string) string {
+	if projectDir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			home = os.TempDir()
+		}
+		return filepath.Join(home, ".llamington", "memory")
+	}
+	return filepath.Join(projectDir, ".llamington", "memory")
+}
+
+// Process-wide registry of open managers, keyed by resolved memory dir.
+var (
+	sharedMu sync.Mutex
+	shared   = make(map[string]*Manager)
+)
+
+// OpenShared returns the process-wide Manager for the directory projectDir
+// resolves to, opening one on first use. Concurrent sessions in the same
+// project must share a single Manager: each holds the authoritative index in
+// memory and persists it with whole-file rewrites, so two independent
+// instances over the same dir would silently drop each other's writes
+// (last-write-wins). The first opener's config wins for the lifetime of the
+// process. Shared managers are never shut down; Close() on one only flushes
+// pending state, so per-session Close calls are safe.
+func OpenShared(ctx context.Context, cfg Config, projectDir string) *Manager {
+	dir := resolveDir(projectDir)
+	sharedMu.Lock()
+	defer sharedMu.Unlock()
+	if m, ok := shared[dir]; ok {
+		return m
+	}
+	m := NewManager(cfg)
+	if err := m.Open(ctx, projectDir); err != nil {
+		// Open soft-disables on failure and returns nil today; guard anyway.
+		slog.Warn("memory: open failed", "dir", dir, "error", err)
+	}
+	shared[dir] = m
+	return m
+}
+
 // Open initializes the persistent DB and loads the metadata index from disk.
 // projectDir scopes memory to .llamington/memory/; global memory lives under
-// ~/.llamington/memory/.
+// ~/.llamington/memory/. Most callers should prefer OpenShared so concurrent
+// sessions over the same directory share one index.
 func (m *Manager) Open(ctx context.Context, projectDir string) error {
 	if !m.enabled {
 		return nil
 	}
 
-	// Resolve the on-disk directory. Prefer project-scoped memory; fall back to
-	// a global home directory location when no project dir is provided.
-	dir := projectDir
-	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			home = os.TempDir()
-		}
-		dir = filepath.Join(home, ".llamington", "memory")
-	} else {
-		dir = filepath.Join(dir, ".llamington", "memory")
-	}
+	dir := resolveDir(projectDir)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		m.loadErr = fmt.Errorf("create memory dir: %w", err)
 		m.enabled = false
@@ -224,7 +264,14 @@ func (m *Manager) saveIndex() error {
 	if err := os.WriteFile(tmp, data, 0o644); err != nil {
 		return err
 	}
-	return os.Rename(tmp, m.indexPath)
+	if err := os.Rename(tmp, m.indexPath); err != nil {
+		return err
+	}
+	// Any successful save writes the full index, so pending access stats are
+	// flushed as a side effect.
+	m.statsDirty = false
+	m.lastStatsSave = time.Now()
+	return nil
 }
 
 // RememberArgs holds parameters for a write.
@@ -254,9 +301,7 @@ func (m *Manager) Remember(ctx context.Context, args RememberArgs) (*Entry, bool
 	} else if args.Importance > 1 {
 		args.Importance = 1
 	}
-	if args.Kind == "" {
-		args.Kind = KindFact
-	}
+	args.Kind = normalizeKind(args.Kind)
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -267,10 +312,29 @@ func (m *Manager) Remember(ctx context.Context, args RememberArgs) (*Entry, bool
 	// would otherwise never reach the threshold. Scan a few candidates because
 	// the blended ordering can rank an important-but-less-similar entry above
 	// the true near-duplicate.
-	for _, h := range m.searchLocked(ctx, args.Content, 5) {
+	for _, h := range m.searchLocked(ctx, args.Content, 5, Filter{}) {
 		if h.similarity >= m.config.DedupSimilarity {
 			slog.Debug("memory: dedup nudge", "existing", h.entry.ID, "sim", h.similarity)
-			cp := *h.entry
+			// Fold the new call's metadata into the existing entry rather than
+			// dropping it: union the tags and keep the higher importance.
+			e := h.entry
+			changed := false
+			for _, t := range args.Tags {
+				if !slices.Contains(e.Tags, t) {
+					e.Tags = append(e.Tags, t)
+					changed = true
+				}
+			}
+			if args.Importance > e.Importance {
+				e.Importance = args.Importance
+				changed = true
+			}
+			if changed {
+				if err := m.saveIndex(); err != nil {
+					slog.Warn("memory: failed to persist index", "error", err)
+				}
+			}
+			cp := *e
 			cp.Similarity = h.similarity
 			return &cp, false, nil
 		}
@@ -310,18 +374,44 @@ func (m *Manager) Remember(ctx context.Context, args RememberArgs) (*Entry, bool
 	return entry, true, nil
 }
 
+// Filter narrows recall and list results by entry metadata.
+type Filter struct {
+	Kind Kind     // empty = all kinds
+	Tags []string // non-empty = entry must carry at least one listed tag
+}
+
+func (f Filter) matches(e *Entry) bool {
+	if f.Kind != "" && e.Kind != f.Kind {
+		return false
+	}
+	if len(f.Tags) == 0 {
+		return true
+	}
+	for _, want := range f.Tags {
+		if slices.Contains(e.Tags, want) {
+			return true
+		}
+	}
+	return false
+}
+
 // Recall returns the top-k entries relevant to query, ranked by combined
 // similarity, importance, and recency. Access metadata is updated for returned
 // entries (and persisted lazily). The returned entries are copies; Similarity
 // holds the raw cosine similarity from the vector store.
 func (m *Manager) Recall(ctx context.Context, query string, k int) []*Entry {
+	return m.RecallFiltered(ctx, query, k, Filter{})
+}
+
+// RecallFiltered is Recall restricted to entries matching the filter.
+func (m *Manager) RecallFiltered(ctx context.Context, query string, k int, filter Filter) []*Entry {
 	if !m.enabled || m.store == nil {
 		return nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	ranked := m.searchLocked(ctx, query, k)
+	ranked := m.searchLocked(ctx, query, k, filter)
 	if len(ranked) == 0 {
 		return nil
 	}
@@ -334,11 +424,21 @@ func (m *Manager) Recall(ctx context.Context, query string, k int) []*Entry {
 		cp.Similarity = s.similarity
 		out = append(out, &cp)
 	}
-	if err := m.saveIndex(); err != nil {
-		slog.Debug("memory: failed to persist access stats", "error", err)
+	// Access stats are the only change here; don't rewrite the whole index on
+	// every query. They persist on the next mutation, the next interval tick,
+	// or Close().
+	m.statsDirty = true
+	if time.Since(m.lastStatsSave) >= statsSaveInterval {
+		if err := m.saveIndex(); err != nil {
+			slog.Debug("memory: failed to persist access stats", "error", err)
+		}
 	}
 	return out
 }
+
+// statsSaveInterval bounds how often pure recalls may rewrite the index just
+// to persist access statistics.
+const statsSaveInterval = time.Minute
 
 // scored pairs an index entry with its raw vector similarity and the blended
 // rank score used for ordering.
@@ -349,9 +449,10 @@ type scored struct {
 }
 
 // searchLocked queries the vector store and returns up to k entries ordered by
-// blended score, filtered by MinSimilarity. It has no side effects: access
-// stats are untouched and nothing is persisted. Assumes the lock is held.
-func (m *Manager) searchLocked(ctx context.Context, query string, k int) []scored {
+// blended score, filtered by MinSimilarity and the metadata filter. It has no
+// side effects: access stats are untouched and nothing is persisted. Assumes
+// the lock is held.
+func (m *Manager) searchLocked(ctx context.Context, query string, k int, filter Filter) []scored {
 	if k <= 0 {
 		k = m.config.MaxResults
 	}
@@ -367,6 +468,12 @@ func (m *Manager) searchLocked(ctx context.Context, query string, k int) []score
 	queryK := k * 4
 	if queryK < 10 {
 		queryK = 10
+	}
+	// A metadata filter discards an unknowable fraction of hits, so rank the
+	// whole collection rather than risk dropping matches past the over-fetch
+	// window (bounded by MaxEntries; a full cosine scan at that size is cheap).
+	if filter.Kind != "" || len(filter.Tags) > 0 {
+		queryK = m.store.Count()
 	}
 	// chromem-go requires nResults <= the number of documents in the collection,
 	// otherwise Query returns an error. Cap to the live document count (and at
@@ -393,6 +500,9 @@ func (m *Manager) searchLocked(ctx context.Context, query string, k int) []score
 			continue
 		}
 		if r.Similarity < m.config.MinSimilarity {
+			continue
+		}
+		if !filter.matches(entry) {
 			continue
 		}
 		ranked = append(ranked, scored{
@@ -519,20 +629,25 @@ func (m *Manager) Forget(ctx context.Context, id string) error {
 
 // List returns all entries (a snapshot copy), ordered by created-at descending.
 func (m *Manager) List() []*Entry {
+	return m.ListFiltered(Filter{}, 0)
+}
+
+// ListFiltered returns entries matching the filter (snapshot copies), newest
+// first, capped at limit when limit > 0.
+func (m *Manager) ListFiltered(filter Filter, limit int) []*Entry {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	out := make([]*Entry, 0, len(m.index))
 	for _, e := range m.index {
-		copy := *e
-		out = append(out, &copy)
-	}
-	// Newest first.
-	for i := 0; i < len(out)-1; i++ {
-		for j := i + 1; j < len(out); j++ {
-			if out[j].CreatedAt.After(out[i].CreatedAt) {
-				out[i], out[j] = out[j], out[i]
-			}
+		if !filter.matches(e) {
+			continue
 		}
+		cp := *e
+		out = append(out, &cp)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
 	}
 	return out
 }
@@ -590,13 +705,7 @@ func (m *Manager) pruneLocked() {
 		ageDays := time.Since(e.CreatedAt).Hours() / 24
 		cands = append(cands, cand{id, e, float64(e.Importance) - ageDays/365.0})
 	}
-	for i := 0; i < len(cands)-1; i++ {
-		for j := i + 1; j < len(cands); j++ {
-			if cands[j].key < cands[i].key {
-				cands[i], cands[j] = cands[j], cands[i]
-			}
-		}
-	}
+	sort.Slice(cands, func(i, j int) bool { return cands[i].key < cands[j].key })
 	ctx := context.Background()
 	for i := 0; i < overflow && i < len(cands); i++ {
 		delete(m.index, cands[i].id)
@@ -693,10 +802,45 @@ func FormatEntries(entries []*Entry) string {
 	return strings.TrimRight(sb.String(), "\n")
 }
 
+// FormatEntriesVerbose renders entries with the bookkeeping fields (importance,
+// created date, access count) that help the model audit and curate the store.
+// Used by memory_list; recall output stays compact via FormatEntries.
+func FormatEntriesVerbose(entries []*Entry) string {
+	if len(entries) == 0 {
+		return "No memories."
+	}
+	var sb strings.Builder
+	for i, e := range entries {
+		tags := ""
+		if len(e.Tags) > 0 {
+			tags = " [" + strings.Join(e.Tags, ", ") + "]"
+		}
+		sb.WriteString(fmt.Sprintf("%d. [%s] (id=%s, importance=%.2f, created=%s, recalled=%dx)%s\n   %s\n",
+			i+1, e.Kind, e.ID, e.Importance, e.CreatedAt.Format("2006-01-02"), e.AccessCount, tags, e.Content))
+	}
+	return strings.TrimRight(sb.String(), "\n")
+}
+
 // newID derives a stable, content-addressed ID for an entry.
 func newID(content string, kind Kind) string {
 	h := sha256.Sum256([]byte(string(kind) + "\x00" + content))
 	return hex.EncodeToString(h[:8])
+}
+
+// normalizeKind maps an empty or unrecognized kind to KindFact. The tool
+// schema constrains the model to the known enum, but direct callers (and older
+// stores) can carry arbitrary strings; folding them to fact keeps decay and
+// display behaviour predictable.
+func normalizeKind(k Kind) Kind {
+	switch k {
+	case KindFact, KindPreference, KindDecision, KindTask, KindEpisode:
+		return k
+	case "":
+		return KindFact
+	default:
+		slog.Warn("memory: unknown kind, storing as fact", "kind", k)
+		return KindFact
+	}
 }
 
 func halfLifeOrDefault(cfg, def float64) float64 {
@@ -706,8 +850,15 @@ func halfLifeOrDefault(cfg, def float64) float64 {
 	return def
 }
 
-// Close flushes any pending state. Persistent DB is flushed per-write, so this
-// is mostly a no-op for now.
+// Close flushes pending access stats to the index. The persistent vector DB is
+// flushed per-write. Close does not shut the Manager down — shared managers
+// (OpenShared) are closed by every session that used them, and must keep
+// serving the others.
 func (m *Manager) Close() error {
-	return nil
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.statsDirty || m.indexPath == "" {
+		return nil
+	}
+	return m.saveIndex()
 }

@@ -601,19 +601,20 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 		if memCfg.EmbeddingModel == "" && effectiveRAG != nil && effectiveRAG.EmbeddingModel != "" {
 			memCfg.EmbeddingModel = effectiveRAG.EmbeddingModel
 		}
-		memMgr := memory.NewManager(memCfg)
-		if err := memMgr.Open(ctx, sess.CWD); err != nil {
-			slog.Warn("memory initialization failed", "error", err)
-		}
+		// Shared per-directory: concurrent sessions in the same project must
+		// use one Manager, or their whole-file index rewrites clobber each
+		// other (last-write-wins).
+		memMgr := memory.OpenShared(ctx, memCfg, sess.CWD)
 		// Always store so /memory can show status.
 		sess.SetMemoryManager(memMgr)
 		if memMgr.Enabled() {
 			slog.Debug("memory enabled for session", "session", sess.ID, "entries", memMgr.Status().EntryCount)
-			// Register the four memory tools.
+			// Register the memory tools.
 			tools = append(tools, b.createMemoryRememberTool(memMgr, sess.ID))
 			tools = append(tools, b.createMemoryRecallTool(memMgr))
 			tools = append(tools, b.createMemoryUpdateTool(memMgr))
 			tools = append(tools, b.createMemoryForgetTool(memMgr))
+			tools = append(tools, b.createMemoryListTool(memMgr))
 			// Opt-in auto-recall: inject top memories before each chat call.
 			if memCfg.AutoRecall {
 				memOpts = append(memOpts, agent.WithMemory(memoryRecallAdapter(memMgr), memCfg.MaxResults))
@@ -1355,11 +1356,48 @@ func (b *Bridge) createMemoryRecallTool(m *memory.Manager) agent.Tool {
 			if v, ok := args["k"].(float64); ok {
 				k = int(v)
 			}
-			entries := m.Recall(ctx, query, k)
+			entries := m.RecallFiltered(ctx, query, k, memoryFilterFromArgs(args))
 			if len(entries) == 0 {
 				return "No memories found for: " + query, nil
 			}
 			return fmt.Sprintf("Memories for %q:\n\n%s", query, memory.FormatEntries(entries)), nil
+		},
+	}
+}
+
+// memoryFilterFromArgs extracts the optional kind/tags filter shared by the
+// memory_recall and memory_list schemas.
+func memoryFilterFromArgs(args map[string]any) memory.Filter {
+	var f memory.Filter
+	if s, ok := args["kind"].(string); ok {
+		f.Kind = memory.Kind(s)
+	}
+	if raw, ok := args["tags"].([]any); ok {
+		for _, t := range raw {
+			if s, ok := t.(string); ok && s != "" {
+				f.Tags = append(f.Tags, s)
+			}
+		}
+	}
+	return f
+}
+
+// createMemoryListTool builds the memory_list tool.
+func (b *Bridge) createMemoryListTool(m *memory.Manager) agent.Tool {
+	return agent.Tool{
+		Name:        memory.ToolList,
+		Description: memory.ToolDescriptions[memory.ToolList],
+		Parameters:  json.RawMessage(memory.SchemaList),
+		Handler: func(ctx context.Context, args map[string]any) (string, error) {
+			limit := 20
+			if v, ok := args["limit"].(float64); ok && v > 0 {
+				limit = int(v)
+			}
+			entries := m.ListFiltered(memoryFilterFromArgs(args), limit)
+			if len(entries) == 0 {
+				return "No memories stored.", nil
+			}
+			return memory.FormatEntriesVerbose(entries), nil
 		},
 	}
 }

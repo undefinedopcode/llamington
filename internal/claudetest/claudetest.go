@@ -198,19 +198,45 @@ func (s *Session) Next() (*Event, error) {
 // --- Typed input messages --------------------------------------------------
 
 type userMessage struct {
-	Type    string        `json:"type"`
-	Message messageBody    `json:"message"`
+	Type    string      `json:"type"`
+	Message messageBody  `json:"message"`
 }
 
+// messageBody carries a user turn. Content is `any` so it can be a plain
+// string ({"role":"user","content":"..."}) or an array of ContentBlock
+// ({"role":"user","content":[{"type":"text",...},{"type":"image",...}]}).
 type messageBody struct {
 	Role    string `json:"role"`
-	Content string `json:"content"`
+	Content any    `json:"content"`
 }
 
-// SendUser sends a user turn. It blocks until the message is written; events
-// arrive later via Next.
+// SendUser sends a user turn with plain-text content.
 func (s *Session) SendUser(content string) error {
 	return s.send(userMessage{Type: "user", Message: messageBody{Role: "user", Content: content}})
+}
+
+// SendUserBlocks sends a user turn whose content is an array of content blocks
+// (text + images). Use this to attach base64 images, per the Anthropic
+// Messages API ContentBlockParam shape.
+func (s *Session) SendUserBlocks(blocks []ContentBlockInput) error {
+	return s.send(userMessage{Type: "user", Message: messageBody{Role: "user", Content: blocks}})
+}
+
+// ContentBlockInput is a content block sent on stdin: a text block or a
+// base64/URL image block, matching the Anthropic Messages API shape claude
+// passes straight through to the model.
+type ContentBlockInput struct {
+	Type   string         `json:"type"`   // "text" or "image"
+	Text   string         `json:"text,omitempty"`
+	Source *ImageSource    `json:"source,omitempty"` // image only
+}
+
+// ImageSource is the source field of an image content block.
+type ImageSource struct {
+	Type      string `json:"type"`       // "base64" or "url"
+	MediaType string `json:"media_type,omitempty"` // base64 only
+	Data      string `json:"data,omitempty"`       // base64 only
+	URL       string `json:"url,omitempty"`        // url only
 }
 
 // ControlResponse is the host's answer to a control_request the CLI sent on

@@ -361,17 +361,20 @@ func (p *ClaudeCodeProvider) routePermission(req ccperm.Request) ccperm.Response
 	return ccperm.Response{Behavior: "allow", UpdatedInput: req.Input}
 }
 
-// lastUserMessageReq extracts the most recent user message text from the
-// request. Claude code is stateful via --session-id, so only the new user turn
-// is sent; prior history is already in claude's session.
-func lastUserMessageReq(req *ChatRequest) (string, error) {
+// lastUserMessageReq extracts the most recent user message text and its images
+// from the request. Claude code is stateful via --session-id, so only the new
+// user turn is sent; prior history is already in claude's session.
+func lastUserMessageReq(req *ChatRequest) (text string, images []ImageContent, err error) {
 	for i := len(req.Messages) - 1; i >= 0; i-- {
 		m := req.Messages[i]
-		if m.Role == RoleUser && m.Content != "" {
-			return m.Content, nil
+		if m.Role == RoleUser {
+			if m.Content == "" && len(m.Images) == 0 {
+				continue
+			}
+			return m.Content, m.Images, nil
 		}
 	}
-	return "", fmt.Errorf("claude code: no user message in request")
+	return "", nil, fmt.Errorf("claude code: no user message in request")
 }
 
 // Chat implements Provider.Chat. It sends the latest user turn to the running
@@ -402,7 +405,7 @@ func (p *ClaudeCodeProvider) run(ctx context.Context, req *ChatRequest, cb Strea
 	handler := p.handler
 	p.mu.Unlock()
 
-	prompt, err := lastUserMessageReq(req)
+	prompt, images, err := lastUserMessageReq(req)
 	if err != nil {
 		return nil, err
 	}
@@ -415,8 +418,31 @@ func (p *ClaudeCodeProvider) run(ctx context.Context, req *ChatRequest, cb Strea
 	}
 	_ = turnCtx // context is observed by the subprocess via exec.CommandContext
 
-	if err := sess.SendUser(prompt); err != nil {
-		return nil, fmt.Errorf("claude code: send user: %w", err)
+	// Send the user turn. When images are attached, claude's stream-json input
+	// requires content to be an array of content blocks (text + image), per
+	// the Anthropic Messages API ContentBlockParam shape — geany's old
+	// cli_session.c built exactly this. A plain string is fine otherwise.
+	if len(images) > 0 {
+		blocks := []claudetest.ContentBlockInput{
+			{Type: "text", Text: prompt},
+		}
+		for _, img := range images {
+			media := img.MediaType
+			if media == "" {
+				media = "image/png"
+			}
+			blocks = append(blocks, claudetest.ContentBlockInput{
+				Type:   "image",
+				Source: &claudetest.ImageSource{Type: "base64", MediaType: media, Data: img.Data},
+			})
+		}
+		if err := sess.SendUserBlocks(blocks); err != nil {
+			return nil, fmt.Errorf("claude code: send user: %w", err)
+		}
+	} else {
+		if err := sess.SendUser(prompt); err != nil {
+			return nil, fmt.Errorf("claude code: send user: %w", err)
+		}
 	}
 
 	// With --verbose each assistant event is the FULL cumulative snapshot. We

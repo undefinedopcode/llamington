@@ -142,3 +142,18 @@ func TestContextSizerAssertion(t *testing.T) {
 
 // compile-time guarantee that *OllamaProvider implements ContextSizer.
 var _ ContextSizer = (*OllamaProvider)(nil)
+
+// TestNewProvider_ClaudeCodePrefix verifies that "claude:" and "claude-code:"
+// model specs route to the ClaudeCodeProvider (regardless of providerURL/apiKey,
+// which the CLI provider ignores — it reads ANTHROPIC_API_KEY from the env).
+func TestNewProvider_ClaudeCodePrefix(t *testing.T) {
+	for _, spec := range []string{"claude:sonnet", "claude-code:opus", "claude:"} {
+		p, err := NewProvider(spec, "https://api.anthropic.com", "key")
+		if err != nil {
+			t.Fatalf("NewProvider(%q): %v", spec, err)
+		}
+		if _, ok := p.(*ClaudeCodeProvider); !ok {
+			t.Fatalf("NewProvider(%q) = %T, want *ClaudeCodeProvider", spec, p)
+		}
+	}
+}

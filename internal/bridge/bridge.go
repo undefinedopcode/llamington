@@ -71,6 +71,7 @@ type Bridge struct {
 	showAllTools      bool
 	ragConfig         *rag.Config
 	memoryConfig      *memory.Config
+	claudeCodeConfig  *agent.ClaudeCodeOptions
 	planner           *planner.Planner
 	notifier          *notify.Notifier
 
@@ -266,6 +267,18 @@ func (b *Bridge) SetRAGConfig(cfg *rag.Config) {
 // SetMemoryConfig sets the memory configuration for new sessions.
 func (b *Bridge) SetMemoryConfig(cfg *memory.Config) {
 	b.memoryConfig = cfg
+}
+
+// SetClaudeCodeConfig sets the Claude Code CLI provider options, applied when
+// the active model is a "claude:" / "claude-code:" spec. nil = defaults.
+func (b *Bridge) SetClaudeCodeConfig(cfg *agent.ClaudeCodeOptions) {
+	b.claudeCodeConfig = cfg
+}
+
+// isClaudeCodeModel reports whether the model spec routes to the Claude Code
+// CLI provider (matches the prefix check in agent.NewProvider).
+func isClaudeCodeModel(modelSpec string) bool {
+	return strings.HasPrefix(modelSpec, "claude:") || strings.HasPrefix(modelSpec, "claude-code:")
 }
 
 // Notifier returns the desktop notifier wired into the bridge. May be nil when
@@ -488,15 +501,34 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 
 	// Create provider via the single factory, which parses the provider: prefix
 	// and reconciles it with URL heuristics (and defaults an empty URL from the
-	// model spec).
-	provider, err := agent.NewProvider(b.model, b.providerURL, b.apiKey)
-	if err != nil {
-		return fmt.Errorf("create provider: %w", err)
+	// model spec). For the Claude Code CLI provider, build it with the bridge's
+	// configured options instead of the bare factory (which has no way to pass
+	// them); the factory's prefix routing still applies.
+	var provider agent.Provider
+	if isClaudeCodeModel(b.model) {
+		opts := agent.ClaudeCodeOptions{Bare: true}
+		if b.claudeCodeConfig != nil {
+			opts = *b.claudeCodeConfig
+		}
+		if opts.WorkingDir == "" {
+			opts.WorkingDir = sess.CWD
+		}
+		provider = agent.NewClaudeCodeProvider(opts)
+	} else {
+		var err error
+		provider, err = agent.NewProvider(b.model, b.providerURL, b.apiKey)
+		if err != nil {
+			return fmt.Errorf("create provider: %w", err)
+		}
 	}
 
-	// Validate connectivity to model endpoint
-	if _, err := b.ListModels(); err != nil {
-		return fmt.Errorf("cannot connect to model provider at %s: %w", b.effectiveProviderURL(b.model), err)
+	// Validate connectivity to model endpoint. The Claude Code provider wraps
+	// the CLI (no HTTP endpoint to probe); skip the check — spawn errors
+	// surface lazily from the first Chat call.
+	if !isClaudeCodeModel(b.model) {
+		if _, err := b.ListModels(); err != nil {
+			return fmt.Errorf("cannot connect to model provider at %s: %w", b.effectiveProviderURL(b.model), err)
+		}
 	}
 
 	// Wrap tools with permission checking

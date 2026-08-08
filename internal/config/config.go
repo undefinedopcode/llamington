@@ -170,6 +170,34 @@ type VisionProxyConfig struct {
 	AlwaysProxy bool `json:"alwaysProxy,omitempty" yaml:"alwaysProxy"`
 }
 
+// ClaudeCodeConfig holds settings for the Claude Code CLI provider, used when
+// the active model spec has a "claude:" or "claude-code:" prefix. The provider
+// spawns the `claude` CLI in stream-json mode; these settings control
+// streaming, tool exposure, and permission routing. See internal/agent
+// ClaudeCodeProvider.
+type ClaudeCodeConfig struct {
+	// PartialMessages enables token-by-token streaming via claude's
+	// --include-partial-messages flag. Recommended for live output.
+	PartialMessages bool `json:"partialMessages,omitempty" yaml:"partialMessages"`
+
+	// ExposeACPTools adds the ollama-acp-tools stdio MCP server to claude's
+	// --mcp-config so claude can call ollama-acp's tool surface (read, edit,
+	// bash, grep, …) under the mcp__acp-tools__ prefix.
+	ExposeACPTools bool `json:"exposeAcpTools,omitempty" yaml:"exposeAcpTools"`
+
+	// CcpermBinary overrides the path to the ccperm stdio MCP server binary
+	// (used for --permission-prompt-tool routing). Empty = auto-resolve.
+	CcpermBinary string `json:"ccpermBinary,omitempty" yaml:"ccpermBinary"`
+
+	// ACPToolsBinary overrides the path to the ollama-acp-tools binary. Empty
+	// = auto-resolve.
+	ACPToolsBinary string `json:"acpToolsBinary,omitempty" yaml:"acpToolsBinary"`
+
+	// Binary overrides the path to the claude executable. Empty = "claude" on
+	// PATH.
+	Binary string `json:"binary,omitempty" yaml:"binary"`
+}
+
 // NotificationsConfig controls OS-level desktop notifications. Each toggle
 // gates one event; Enabled is the master switch (false disables all). A nil
 // config falls back to the defaults via finalizeDefaults.
@@ -323,6 +351,12 @@ type Config struct {
 
 	// VisionProxy configures the image-captioning fallback for non-vision models.
 	VisionProxy *VisionProxyConfig `json:"visionProxy,omitempty" yaml:"visionProxy"`
+
+	// ClaudeCode holds settings for the Claude Code CLI provider (model specs
+	// with the "claude:" / "claude-code:" prefix). When present and the active
+	// model is a claude code spec, the bridge passes these options to the
+	// ClaudeCodeProvider. When nil, sensible defaults are used.
+	ClaudeCode *ClaudeCodeConfig `json:"claudeCode,omitempty" yaml:"claudeCode"`
 
 	// Notifications configures desktop (OS-level) notifications. When enabled
 	// the agent fires a toast at the end of a turn, when it asks a question,

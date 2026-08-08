@@ -36,21 +36,35 @@ func DefaultProviderURL(modelSpec string) string {
 // parses the "provider:" prefix (ollama: / openai: / anthropic: / mistral:) and
 // reconciles it with URL-based heuristics.
 //
-// Selection rules (order matters — Anthropic is checked before OpenAI because
-// the OpenAI "/v1" URL heuristic is broad and would otherwise swallow Anthropic
-// endpoints):
+// Selection rules (order matters — Claude Code is checked first because it
+// wraps the CLI rather than an HTTP endpoint; then Anthropic before OpenAI
+// since the OpenAI "/v1" URL heuristic is broad and would otherwise swallow
+// Anthropic endpoints):
 //
-//   - anthropic: prefix, or a URL containing "anthropic.com"      -> Anthropic
+//   - claude: / claude-code: prefix                          -> Claude Code CLI
+//   - anthropic: prefix, or a URL containing "anthropic.com" -> Anthropic
 //   - openai:/mistral: prefix, or a URL containing "openai.com",
-//     "mistral.ai", or "/v1"                                      -> OpenAI-compatible
-//   - otherwise                                                   -> Ollama
+//     "mistral.ai", or "/v1"                                  -> OpenAI-compatible
+//   - otherwise                                               -> Ollama
 //
 // If providerURL is empty, it is defaulted from the model spec via
 // DefaultProviderURL. The API key is used as-is; key resolution from the
 // environment is the caller's responsibility (see internal/config.ResolveAPIKey).
+//
+// For the Claude Code provider, providerURL and apiKey are ignored — the CLI
+// reads ANTHROPIC_API_KEY from the environment itself, and the model spec
+// after the prefix is passed to claude's --model flag.
 func NewProvider(modelSpec, providerURL, apiKey string) (Provider, error) {
 	if modelSpec == "" {
 		return nil, fmt.Errorf("model spec is required")
+	}
+
+	switch {
+	case strings.HasPrefix(modelSpec, "claude:") || strings.HasPrefix(modelSpec, "claude-code:"):
+		return NewClaudeCodeProvider(ClaudeCodeOptions{
+			Model: claudeModelSpec(modelSpec),
+			Bare:  true,
+		}), nil
 	}
 
 	if providerURL == "" {

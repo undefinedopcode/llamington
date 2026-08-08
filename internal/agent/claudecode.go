@@ -1,0 +1,622 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/undefinedopcode/ollama-acp/internal/ccperm"
+	"github.com/undefinedopcode/ollama-acp/internal/claudetest"
+)
+
+// ClaudeCodeProvider implements Provider by wrapping the Claude Code CLI in
+// stream-json mode. Unlike the HTTP providers (Ollama/Anthropic/OpenAI), which
+// return a single LLM turn and let this package's agent loop execute tools,
+// Claude Code runs its OWN internal agentic loop (Bash/Read/Edit/…) and emits
+// a final `result` event when the turn is complete.
+//
+// Consequently Chat/ChatStream return a ChatResponse with Content set to the
+// final result text and NO ToolCalls — claude code already executed them. To
+// the agent loop this looks like a turn that finished with FinishReason "stop",
+// so our own tool set is never invoked and claude's built-ins are used
+// instead. The provider holds a single long-running `claude -p` process
+// (with --session-id) so multi-turn conversations stay continuous.
+//
+// Permission handling: this provider implements ToolEventProvider. When the
+// agent sets an OnApproval callback, the provider switches to
+// --permission-mode default and routes claude's can_use_tool control_request
+// events to that callback, translating the decision back into a
+// control_response on stdin. When no OnApproval is set, it falls back to
+// --permission-mode bypassPermissions so claude never blocks.
+type ClaudeCodeProvider struct {
+	opts    ClaudeCodeOptions
+	mu      sync.Mutex
+	sess    *claudetest.Session
+	started bool
+	// handler is set per-turn by the agent (via SetToolEventHandler) before
+	// Chat/ChatStream. It carries OnToolCall/OnToolResult/OnApproval for the
+	// internal tool loop. Accessed under mu.
+	handler ToolEventHandler
+	// permissionModeResolved records the mode the running session was started
+	// with, so a handler change between turns (nil → set) can restart the
+	// process with the right mode.
+	permissionModeResolved string
+	// permListener hosts the Unix socket the ccperm MCP server calls back to.
+	// Non-nil only when an OnApproval handler is set (so permissions route).
+	permListener *ccperm.Listener
+	// ccpermBinary is the resolved path to the ccperm binary used for the
+	// current session; recorded so a restart reuses it.
+	ccpermBinary string
+}
+
+// SetToolEventHandler implements ToolEventProvider. The agent calls this
+// before each Chat/ChatStream to hand over its tool-lifecycle callbacks. A nil
+// handler (or one without OnApproval) means the provider should run with
+// bypassPermissions; a handler with OnApproval means route permissions.
+func (p *ClaudeCodeProvider) SetToolEventHandler(h ToolEventHandler) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.handler = h
+}
+
+// ClaudeCodeOptions configures the claude code CLI subprocess.
+type ClaudeCodeOptions struct {
+	// Binary is the path to the claude executable. Empty = "claude".
+	Binary string
+	// WorkingDir is the cwd for the claude process. Empty = current dir.
+	WorkingDir string
+	// Model selects the claude model (passed as --model). Empty = claude's default.
+	Model string
+	// PermissionMode overrides the auto-selected permission mode. When empty,
+	// the provider picks "default" if an OnApproval handler is set (so
+	// permission prompts fire) or "bypassPermissions" otherwise. Set this to
+	// force a specific mode (e.g. "acceptEdits", "plan").
+	PermissionMode string
+	// InitTimeout bounds the wait for the initialize control_response.
+	InitTimeout time.Duration
+	// TurnTimeout bounds a single Chat/ChatStream call. 0 = no bound (rely on ctx).
+	TurnTimeout time.Duration
+	// Bare enables --bare (skip hooks/skills/CLAUDE.md; requires ANTHROPIC_API_KEY).
+	Bare bool
+	// CcpermBinary is the path to the ccperm stdio MCP server binary
+	// (cmd/ccperm). Required to route OnApproval; when empty and an OnApproval
+	// handler is set, the provider resolves it via exec.LookPath("ccperm") and
+	// falls back to a path next to the running binary.
+	CcpermBinary string
+}
+
+// NewClaudeCodeProvider constructs a provider that spawns the claude CLI on
+// first use. The subprocess is started lazily so constructing the provider is
+// cheap and never fails; spawn errors surface from Chat/ChatStream.
+func NewClaudeCodeProvider(opts ClaudeCodeOptions) (provs *ClaudeCodeProvider) {
+	if opts.InitTimeout == 0 {
+		opts.InitTimeout = 20 * time.Second
+	}
+	return &ClaudeCodeProvider{opts: opts}
+}
+
+// resolvePermissionMode picks the --permission-mode value for this turn based
+// on the configured override and whether an OnApproval handler is present.
+func (p *ClaudeCodeProvider) resolvePermissionMode() string {
+	if p.opts.PermissionMode != "" {
+		return p.opts.PermissionMode
+	}
+	if p.handler.OnApproval != nil {
+		return "default"
+	}
+	return "bypassPermissions"
+}
+
+// ensureStarted lazily spawns the claude subprocess and runs the initialize
+// handshake. The same process is reused for every subsequent Chat call so
+// conversation history accumulates inside claude's session. Caller must hold
+// the mutex.
+//
+// If the resolved permission mode changed since the last start (e.g. a
+// handler was added between turns), the running process is torn down and a
+// fresh one is started, since --permission-mode and --mcp-config are fixed at
+// spawn time.
+//
+// When an OnApproval handler is set, the provider hosts a Unix domain socket
+// (via ccperm.Listener) and passes the ccperm MCP server to claude via
+// --mcp-config + --permission-prompt-tool, so claude's internal tool calls
+// route to OnApproval. --bare is required for this: the user's
+// ~/.claude/settings.json allow rules short-circuit before the prompt tool.
+func (p *ClaudeCodeProvider) ensureStarted(ctx context.Context) error {
+	wantMode := p.resolvePermissionMode()
+	wantPerm := p.handler.OnApproval != nil
+	// Restart if the mode or the permission-routing setup changed.
+	if p.started && (p.permissionModeResolved != wantMode || p.wantsPerm() != wantPerm) {
+		slog.Info("claude code: permission config changed, restarting session",
+			"mode_from", p.permissionModeResolved, "mode_to", wantMode,
+			"perm_from", p.wantsPerm(), "perm_to", wantPerm)
+		p.teardown()
+	}
+	if p.started {
+		return nil
+	}
+
+	// Start the permission socket listener first so the MCP config can
+	// reference its path. The listener routes calls to OnApproval.
+	var permSocket string
+	if wantPerm {
+		bin, err := p.resolveCcpermBinary()
+		if err != nil {
+			return fmt.Errorf("claude code: permission routing: %w", err)
+		}
+		p.ccpermBinary = bin
+		ln, sock, err := ccperm.Listen(p.routePermission)
+		if err != nil {
+			return fmt.Errorf("claude code: permission socket: %w", err)
+		}
+		p.permListener = ln
+		permSocket = sock
+		slog.Info("claude code: permission bridge started", "socket", sock, "binary", p.ccpermBinary)
+		go ln.Serve(ctx)
+	}
+
+	extra := []string{"--permission-mode", wantMode}
+	if p.opts.Model != "" {
+		extra = append(extra, "--model", p.opts.Model)
+	}
+	if wantPerm {
+		// Build the MCP config pointing at the ccperm binary. The server name
+		// "ccperm" is fixed; claude calls mcp__ccperm__permission_prompt.
+		mcpCfg := map[string]any{
+			"mcpServers": map[string]any{
+				"ccperm": map[string]any{
+					"command": p.ccpermBinary,
+					"args":    []string{},
+					"env":     map[string]any{ccperm.SocketEnvVar: permSocket},
+				},
+			},
+		}
+		cfgBytes, _ := json.Marshal(mcpCfg)
+		extra = append(extra, "--strict-mcp-config", "--mcp-config", string(cfgBytes),
+			"--permission-prompt-tool", ccperm.ToolName("ccperm"))
+	}
+	sopts := claudetest.Options{
+		Binary:     p.opts.Binary,
+		WorkingDir: p.opts.WorkingDir,
+		Verbose:    true,
+		Bare:       p.opts.Bare,
+		ExtraArgs:  extra,
+	}
+	sess, err := claudetest.Start(ctx, sopts)
+	if err != nil {
+		p.teardown()
+		return fmt.Errorf("claude code: start: %w", err)
+	}
+	p.sess = sess
+	if _, err := sess.Initialize(ctx, p.opts.InitTimeout); err != nil {
+		p.teardown()
+		return fmt.Errorf("claude code: initialize: %w", err)
+	}
+	// When the permission bridge is active, claude spawns the ccperm MCP
+	// subprocess during init. Give it a brief moment to connect before we send
+	// the first user message, or claude may exit early (EOF) if the server
+	// isn't ready yet.
+	if wantPerm {
+		time.Sleep(1500 * time.Millisecond)
+	}
+	p.started = true
+	p.permissionModeResolved = wantMode
+	return nil
+}
+
+// wantsPerm reports whether the running session was set up with the permission
+// bridge (a non-nil permListener).
+func (p *ClaudeCodeProvider) wantsPerm() bool { return p.permListener != nil }
+
+// teardown closes the session and the permission listener, resetting to the
+// pre-start state so ensureStarted can start fresh. Caller must hold the mutex.
+func (p *ClaudeCodeProvider) teardown() {
+	if p.sess != nil {
+		p.sess.Close()
+		p.sess = nil
+	}
+	if p.permListener != nil {
+		p.permListener.Close()
+		p.permListener = nil
+	}
+	p.started = false
+}
+
+// resolveCcpermBinary finds the ccperm stdio MCP server binary: the configured
+// path, then PATH lookup, then a sibling of the running binary. Returns an
+// absolute, cleaned path so claude's mcp-config loader can find it regardless
+// of the cwd it resolves relative paths against.
+func (p *ClaudeCodeProvider) resolveCcpermBinary() (string, error) {
+	if p.opts.CcpermBinary != "" {
+		if abs, err := filepath.Abs(p.opts.CcpermBinary); err == nil {
+			if _, err := os.Stat(abs); err == nil {
+				return abs, nil
+			}
+		}
+	}
+	if bin, err := exec.LookPath("ccperm"); err == nil {
+		if abs, err := filepath.Abs(bin); err == nil {
+			return abs, nil
+		}
+		return bin, nil
+	}
+	if exe, err := os.Executable(); err == nil {
+		sibling := filepath.Join(filepath.Dir(exe), "ccperm")
+		if _, err := os.Stat(sibling); err == nil {
+			return sibling, nil
+		}
+	}
+	return "", fmt.Errorf("ccperm binary not found (set CcpermBinary or put ccperm on PATH)")
+}
+
+// routePermission is the ccperm.Listener handler: it converts the socket
+// Request into a ToolCall and calls OnApproval, returning the decision. It
+// reads p.handler under the mutex (OnApproval may be set per-turn).
+func (p *ClaudeCodeProvider) routePermission(req ccperm.Request) ccperm.Response {
+	p.mu.Lock()
+	h := p.handler
+	p.mu.Unlock()
+	if h.OnApproval == nil {
+		// Defensive: no handler → allow (shouldn't happen; we only start the
+		// listener when OnApproval is set).
+		return ccperm.Response{Behavior: "allow"}
+	}
+	var input json.RawMessage
+	if req.Input != nil {
+		input, _ = json.Marshal(req.Input)
+	}
+	call := ToolCall{ID: req.ToolUseID, Name: req.ToolName, Args: input}
+	approved, reason, err := h.OnApproval(call)
+	if err != nil {
+		return ccperm.Response{Behavior: "deny", Message: err.Error()}
+	}
+	if !approved {
+		return ccperm.Response{Behavior: "deny", Message: reason}
+	}
+	return ccperm.Response{Behavior: "allow", UpdatedInput: req.Input}
+}
+
+// lastUserMessageReq extracts the most recent user message text from the
+// request. Claude code is stateful via --session-id, so only the new user turn
+// is sent; prior history is already in claude's session.
+func lastUserMessageReq(req *ChatRequest) (string, error) {
+	for i := len(req.Messages) - 1; i >= 0; i-- {
+		m := req.Messages[i]
+		if m.Role == RoleUser && m.Content != "" {
+			return m.Content, nil
+		}
+	}
+	return "", fmt.Errorf("claude code: no user message in request")
+}
+
+// Chat implements Provider.Chat. It sends the latest user turn to the running
+// claude process and blocks until the terminal `result` event, returning the
+// final text. Tool calls are not surfaced (claude runs its own). Streaming
+// chunks are not delivered — use ChatStream for incremental output.
+func (p *ClaudeCodeProvider) Chat(ctx context.Context, req *ChatRequest) (*ChatResponse, error) {
+	return p.run(ctx, req, nil)
+}
+
+// ChatStream implements Provider.ChatStream. It behaves like Chat but forwards
+// each assistant text delta to cb as it arrives.
+func (p *ClaudeCodeProvider) ChatStream(ctx context.Context, req *ChatRequest, cb StreamCallback) (*ChatResponse, error) {
+	return p.run(ctx, req, cb)
+}
+
+// run is the shared core: lazy-start, send the user turn, drain events until
+// the result, streaming text deltas to cb when non-nil. It also forwards
+// claude's internal tool calls/results to the handler (if set) and routes
+// permission prompts (can_use_tool control_requests) through OnApproval.
+func (p *ClaudeCodeProvider) run(ctx context.Context, req *ChatRequest, cb StreamCallback) (*ChatResponse, error) {
+	p.mu.Lock()
+	if err := p.ensureStartedLocked(ctx); err != nil {
+		p.mu.Unlock()
+		return nil, err
+	}
+	sess := p.sess
+	handler := p.handler
+	p.mu.Unlock()
+
+	prompt, err := lastUserMessageReq(req)
+	if err != nil {
+		return nil, err
+	}
+
+	turnCtx := ctx
+	var cancel context.CancelFunc
+	if p.opts.TurnTimeout > 0 {
+		turnCtx, cancel = context.WithTimeout(ctx, p.opts.TurnTimeout)
+		defer cancel()
+	}
+	_ = turnCtx // context is observed by the subprocess via exec.CommandContext
+
+	if err := sess.SendUser(prompt); err != nil {
+		return nil, fmt.Errorf("claude code: send user: %w", err)
+	}
+
+	// With --verbose each assistant event is the FULL cumulative snapshot. We
+	// stream only the newly-seen trailing text by remembering how much we've
+	// already emitted.
+	var (
+		emitted       int
+		finalText     string
+		// toolUseByID maps tool_use IDs to their ToolCall so we can pair the
+		// tool_result user events with the originating call for OnToolResult.
+		toolUseByID = make(map[string]ToolCall)
+		// seenToolUse tracks tool_use IDs we've already fired OnToolCall for,
+		// since --verbose snapshots repeat them across assistant events.
+		seenToolUse = make(map[string]bool)
+	)
+	for {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		ev, err := sess.Next()
+		if err != nil {
+			return nil, fmt.Errorf("claude code: read event: %w", err)
+		}
+		switch ev.Type {
+		case "system":
+			// system/init etc. — informational.
+		case "control_request":
+			// CC is asking for permission to use a tool (can_use_tool) or, less
+			// commonly, another host-callback subtype. Route can_use_tool to
+			// OnApproval; ignore unknown subtypes (they'll time out on CC's side).
+			p.handleControlRequest(ctx, ev, sess, handler)
+		case "assistant":
+			var a claudetest.AssistantEvent
+			if err := json.Unmarshal(ev.Raw, &a); err != nil {
+				continue
+			}
+			text := a.TextBlocks()
+			// Stream the delta beyond what we've already emitted. With cumulative
+			// snapshots, text only grows; the new suffix is text[emitted:].
+			if cb != nil && len(text) > emitted {
+				cb(StreamChunk{Content: text[emitted:]})
+			}
+			if len(text) > emitted {
+				emitted = len(text)
+			}
+			finalText = text
+			// Forward any tool_use blocks to OnToolCall (once each).
+			if handler.OnToolCall != nil {
+				for _, b := range a.Blocks() {
+					if b.Type != "tool_use" || seenToolUse[b.ID] {
+						continue
+					}
+					seenToolUse[b.ID] = true
+					tc := ToolCall{ID: b.ID, Name: b.Name, Args: json.RawMessage(b.Input)}
+					toolUseByID[b.ID] = tc
+					handler.OnToolCall(tc)
+				}
+			}
+		case "user":
+			// tool_result echo — claude ran a tool; pair with the originating
+			// call and forward to OnToolResult if set.
+			if handler.OnToolResult != nil {
+				p.forwardToolResult(ev, toolUseByID, handler)
+			}
+		case "result":
+			var r claudetest.ResultEvent
+			if err := json.Unmarshal(ev.Raw, &r); err != nil {
+				return nil, fmt.Errorf("claude code: parse result: %w", err)
+			}
+			r.Raw = ev.Raw
+			if r.IsError {
+				return nil, fmt.Errorf("claude code: turn failed: %s", r.UnwrapResult())
+			}
+			// Prefer the unwrapped result text; fall back to streamed text.
+			out := r.UnwrapResult()
+			if out == "" {
+				out = finalText
+			}
+			if cb != nil {
+				cb(StreamChunk{Done: true})
+			}
+			return &ChatResponse{
+				Content:      out,
+				FinishReason: "stop",
+				Usage:        claudeUsageFromResult(r),
+			}, nil
+		}
+	}
+}
+
+// handleControlRequest routes a can_use_tool control_request to the OnApproval
+// handler and writes the decision back as a control_response on stdin. If no
+// handler is set, it allows the call (the session should be running with
+// bypassPermissions in that case, so this is a defensive default).
+func (p *ClaudeCodeProvider) handleControlRequest(ctx context.Context, ev *claudetest.Event, sess *claudetest.Session, h ToolEventHandler) {
+	var creq claudetest.ControlRequestEvent
+	if err := json.Unmarshal(ev.Raw, &creq); err != nil {
+		slog.Debug("claude code: parse control_request failed", "error", err)
+		return
+	}
+	creq.Raw = ev.Raw
+	subtype, fields := creq.Request()
+	if subtype != "can_use_tool" {
+		slog.Debug("claude code: ignoring non-can_use_tool control_request", "subtype", subtype)
+		return
+	}
+	// Build the ToolCall the handler expects.
+	toolName, _ := fields["tool"].(string)
+	var input json.RawMessage
+	if v, ok := fields["input"]; ok {
+		b, err := json.Marshal(v)
+		if err == nil {
+			input = b
+		}
+	}
+	toolUseID, _ := fields["toolUseID"].(string)
+	if toolUseID == "" {
+		toolUseID, _ = fields["tool_use_id"].(string)
+	}
+	call := ToolCall{ID: toolUseID, Name: toolName, Args: input}
+
+	// Ask the host. No handler → allow (defensive; should be bypassPermissions).
+	if h.OnApproval == nil {
+		_ = sess.SendControlResponse(creq.RequestID, "can_use_tool", true, "", nil)
+		return
+	}
+	approved, reason, err := h.OnApproval(call)
+	if err != nil {
+		// Treat an error as a deny with the error message.
+		reason = err.Error()
+		approved = false
+	}
+	_ = sess.SendControlResponse(creq.RequestID, "can_use_tool", approved, reason, nil)
+}
+
+// forwardToolResult extracts tool_result blocks from a `user` event and fires
+// OnToolResult, pairing each with its originating tool_use call.
+func (p *ClaudeCodeProvider) forwardToolResult(ev *claudetest.Event, toolUseByID map[string]ToolCall, h ToolEventHandler) {
+	var ue struct {
+		Message struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(ev.Raw, &ue); err != nil {
+		return
+	}
+	// content is polymorphic: string, array, or null. Only arrays carry
+	// tool_result blocks.
+	if len(ue.Message.Content) == 0 || ue.Message.Content[0] != '[' {
+		return
+	}
+	var blocks []struct {
+		Type      string          `json:"type"`
+		ToolUseID string          `json:"tool_use_id"`
+		Content   json.RawMessage `json:"content"`
+		IsError   bool            `json:"is_error"`
+	}
+	if err := json.Unmarshal(ue.Message.Content, &blocks); err != nil {
+		return
+	}
+	for _, b := range blocks {
+		if b.Type != "tool_result" {
+			continue
+		}
+		call, ok := toolUseByID[b.ToolUseID]
+		if !ok {
+			call = ToolCall{ID: b.ToolUseID}
+		}
+		// content may be a string or an array of text blocks; collapse to text.
+		result := collapseToolResultContent(b.Content)
+		h.OnToolResult(call, result, "", b.IsError)
+	}
+}
+
+// collapseToolResultContent turns a polymorphic tool_result content field
+// (string, array of {type:text,text}, or null) into a flat string.
+func collapseToolResultContent(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	if raw[0] == '"' {
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			return s
+		}
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &blocks) == nil {
+		var sb strings.Builder
+		for _, b := range blocks {
+			sb.WriteString(b.Text)
+		}
+		return sb.String()
+	}
+	return string(raw)
+}
+
+// claudeUsageFromResult maps the result event's modelUsage into our Usage. We
+// sum across models (claude may use a fast model for routing + the main model
+// for the answer).
+func claudeUsageFromResult(r claudetest.ResultEvent) *Usage {
+	// The result event's top-level usage field (claude 2.1.x) is the richest
+	// source; modelUsage is keyed by model. We sum input/output across models.
+	type modelUsage struct {
+		InputTokens              int `json:"inputTokens"`
+		OutputTokens             int `json:"outputTokens"`
+		CacheReadInputTokens     int `json:"cacheReadInputTokens"`
+		CacheCreationInputTokens int `json:"cacheCreationInputTokens"`
+	}
+	// Re-parse the raw event for the usage field (ResultEvent doesn't expose it).
+	var raw struct {
+		Usage struct {
+			InputTokens              int `json:"input_tokens"`
+			OutputTokens             int `json:"output_tokens"`
+			CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+			CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+		} `json:"usage"`
+		ModelUsage map[string]modelUsage `json:"modelUsage"`
+	}
+	_ = json.Unmarshal(r.Raw, &raw)
+	// Prefer the top-level usage; fall back to summing modelUsage.
+	u := &Usage{
+		PromptTokens:     raw.Usage.InputTokens,
+		CompletionTokens: raw.Usage.OutputTokens,
+		CacheWriteTokens: raw.Usage.CacheCreationInputTokens,
+		CacheReadTokens:  raw.Usage.CacheReadInputTokens,
+	}
+	if u.PromptTokens == 0 && u.CompletionTokens == 0 && len(raw.ModelUsage) > 0 {
+		for _, mu := range raw.ModelUsage {
+			u.PromptTokens += mu.InputTokens + mu.CacheReadInputTokens
+			u.CompletionTokens += mu.OutputTokens
+			u.CacheWriteTokens += mu.CacheCreationInputTokens
+			u.CacheReadTokens += mu.CacheReadInputTokens
+		}
+	}
+	u.TotalTokens = u.PromptTokens + u.CompletionTokens
+	if u.PromptTokens == 0 && u.CompletionTokens == 0 {
+		return nil
+	}
+	return u
+}
+
+// Close tears down the underlying claude subprocess. Safe to call multiple
+// times. It is NOT required to call this — the subprocess is killed when the
+// context passed to Start is cancelled — but explicit close lets the provider
+// be reused with a fresh session after a failure.
+func (p *ClaudeCodeProvider) Close() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.teardown()
+	return nil
+}
+
+// ensureStartedLocked is the locked guard for ensureStarted. It keeps the
+// mutex held across spawn + initialize so concurrent Chat calls don't race
+// the startup.
+func (p *ClaudeCodeProvider) ensureStartedLocked(ctx context.Context) error {
+	if p.started {
+		return nil
+	}
+	if err := p.ensureStarted(ctx); err != nil {
+		slog.Warn("claude code provider failed to start", "error", err)
+		return err
+	}
+	return nil
+}
+
+// modelSpec strips any "claude:" / "claude-code:" prefix from a model spec and
+// returns the model name to pass to --model. Empty result means "use claude's
+// default".
+func claudeModelSpec(modelSpec string) string {
+	for _, p := range []string{"claude-code:", "claude:"} {
+		if strings.HasPrefix(modelSpec, p) {
+			return strings.TrimPrefix(modelSpec, p)
+		}
+	}
+	return modelSpec
+}

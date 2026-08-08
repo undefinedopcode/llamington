@@ -144,3 +144,35 @@ type AgentCallbacks struct {
 	OnContextTruncated func(result TruncateResult)
 	OnCompacted        func(summary string, tokensBefore, tokensAfter int)
 }
+
+// ToolEventHandler carries the agent's tool-lifecycle callbacks into a Provider
+// that runs its OWN internal agentic loop (e.g. ClaudeCodeProvider, where the
+// CLI executes tools itself rather than surfacing ToolCalls to this package's
+// agent loop). A provider that wants these events implements ToolEventProvider;
+// the agent type-asserts and sets the handler before each Chat/ChatStream call.
+//
+// All fields are optional (nil = the provider ignores that event kind).
+type ToolEventHandler struct {
+	// OnToolCall fires when the provider's internal loop requests a tool call.
+	// For claude code this is an assistant `tool_use` block. The provider may
+	// block on a permission decision before returning.
+	OnToolCall func(call ToolCall)
+	// OnToolResult fires when the internal loop has a tool result, paired with
+	// the original call. For claude code this is a `user` event's tool_result
+	// block.
+	OnToolResult func(call ToolCall, result, display string, isError bool)
+	// OnApproval asks for permission to run a tool the internal loop is about
+	// to execute. The provider translates this into the host's permission
+	// protocol (e.g. claude code's can_use_tool control_response). Returns
+	// approved=true to allow, or approved=false with a reason to deny.
+	OnApproval func(call ToolCall) (approved bool, reason string, err error)
+}
+
+// ToolEventProvider is an optional interface a Provider may implement to receive
+// the agent's tool-lifecycle callbacks. Providers that run their own tool loop
+// (like ClaudeCodeProvider) implement it so the host's permission gating and
+// UI tool-call display reflect what the internal loop is doing. The agent sets
+// the handler via SetToolEventHandler before each Chat/ChatStream call.
+type ToolEventProvider interface {
+	SetToolEventHandler(h ToolEventHandler)
+}

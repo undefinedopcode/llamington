@@ -331,6 +331,18 @@ func (a *Agent) RunStreaming(ctx context.Context, prompt string, images []ImageC
 			req.NumCtx = &a.numCtx
 		}
 
+		// If this provider runs its own internal tool loop (e.g. Claude Code),
+		// forward the agent's tool-lifecycle callbacks so its internal tool
+		// calls/results and permission prompts surface to the host UI. The
+		// provider uses OnApproval to gate its internal tool execution.
+		if tep, ok := a.provider.(ToolEventProvider); ok && callbacks != nil {
+			tep.SetToolEventHandler(ToolEventHandler{
+				OnToolCall:   callbacks.OnToolCall,
+				OnToolResult: callbacks.OnToolResult,
+				OnApproval:   callbacks.OnApproval,
+			})
+		}
+
 		var resp *ChatResponse
 		var err error
 

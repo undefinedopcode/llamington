@@ -95,6 +95,28 @@ type ClaudeCodeOptions struct {
 	// then forwards token-by-token chunks instead of one chunk per cumulative
 	// assistant snapshot. Recommended when the caller wants live streaming.
 	PartialMessages bool
+	// ExposeACPTools, when true, adds the ollama-acp-tools stdio MCP server
+	// (the companion binary exposing read/edit/bash/grep/…) to claude's
+	// --mcp-config so claude can call ollama-acp's tool surface. The binary is
+	// resolved via ACPToolsBinary, then GetToolsBinaryPath, then a sibling of
+	// the running binary. Use this to let claude operate on the project with
+	// the same tool set ollama-acp uses.
+	ExposeACPTools bool
+	// ACPToolsBinary overrides the ollama-acp-tools binary path. Empty = auto.
+	ACPToolsBinary string
+	// MCPConfig is a map of server-name -> config merged into claude's
+	// --mcp-config alongside the ccperm permission server (when permission
+	// routing is active). Each value follows the mcpServers shape: {"command",
+	// "args", "env"}. Use this to expose additional MCP servers to claude.
+	MCPConfig map[string]MCPEntry
+}
+
+// MCPEntry is one MCP server in the --mcp-config. It maps to the
+// mcpServers.<name> object claude accepts.
+type MCPEntry struct {
+	Command string         `json:"command"`
+	Args    []string       `json:"args,omitempty"`
+	Env     map[string]any `json:"env,omitempty"`
 }
 
 // NewClaudeCodeProvider constructs a provider that spawns the claude CLI on
@@ -171,21 +193,45 @@ func (p *ClaudeCodeProvider) ensureStarted(ctx context.Context) error {
 	if p.opts.Model != "" {
 		extra = append(extra, "--model", p.opts.Model)
 	}
+	// Build the --mcp-config: merge the ccperm permission server (when routing
+	// permissions), the ollama-acp-tools server (when requested), and any
+	// caller-provided MCPConfig entries. When permission routing is active we
+	// must use --strict-mcp-config (so the user's ~/.claude settings don't
+	// short-circuit the prompt tool) and --permission-prompt-tool.
+	servers := map[string]MCPEntry{}
 	if wantPerm {
-		// Build the MCP config pointing at the ccperm binary. The server name
-		// "ccperm" is fixed; claude calls mcp__ccperm__permission_prompt.
-		mcpCfg := map[string]any{
-			"mcpServers": map[string]any{
-				"ccperm": map[string]any{
-					"command": p.ccpermBinary,
-					"args":    []string{},
-					"env":     map[string]any{ccperm.SocketEnvVar: permSocket},
-				},
-			},
+		servers["ccperm"] = MCPEntry{
+			Command: p.ccpermBinary,
+			Env:     map[string]any{ccperm.SocketEnvVar: permSocket},
 		}
+	}
+	if p.opts.ExposeACPTools {
+		toolsEnv := map[string]any{}
+		if p.opts.WorkingDir != "" {
+			toolsEnv["ACP_SESSION_CWD"] = p.opts.WorkingDir
+		}
+		toolsBin := p.opts.ACPToolsBinary
+		if toolsBin == "" {
+			toolsBin = p.resolveACPToolsBinary()
+		}
+		servers["acp-tools"] = MCPEntry{
+			Command: toolsBin,
+			Env:     toolsEnv,
+		}
+	}
+	for name, e := range p.opts.MCPConfig {
+		if name == "ccperm" || name == "acp-tools" {
+			continue // reserved
+		}
+		servers[name] = e
+	}
+	if wantPerm || p.opts.ExposeACPTools || len(p.opts.MCPConfig) > 0 {
+		mcpCfg := map[string]any{"mcpServers": servers}
 		cfgBytes, _ := json.Marshal(mcpCfg)
-		extra = append(extra, "--strict-mcp-config", "--mcp-config", string(cfgBytes),
-			"--permission-prompt-tool", ccperm.ToolName("ccperm"))
+		extra = append(extra, "--strict-mcp-config", "--mcp-config", string(cfgBytes))
+		if wantPerm {
+			extra = append(extra, "--permission-prompt-tool", ccperm.ToolName("ccperm"))
+		}
 	}
 	sopts := claudetest.Options{
 		Binary:                p.opts.Binary,
@@ -260,6 +306,32 @@ func (p *ClaudeCodeProvider) resolveCcpermBinary() (string, error) {
 		}
 	}
 	return "", fmt.Errorf("ccperm binary not found (set CcpermBinary or put ccperm on PATH)")
+}
+
+// resolveACPToolsBinary finds the ollama-acp-tools stdio MCP server binary,
+// mirroring resolveCcpermBinary: configured path, then GetToolsBinaryPath,
+// then a sibling of the running binary. Returns an absolute path.
+func (p *ClaudeCodeProvider) resolveACPToolsBinary() string {
+	if bin := GetToolsBinaryPath(); bin != "ollama-acp-tools" {
+		if abs, err := filepath.Abs(bin); err == nil {
+			return abs
+		}
+		return bin
+	}
+	if bin, err := exec.LookPath("ollama-acp-tools"); err == nil {
+		if abs, err := filepath.Abs(bin); err == nil {
+			return abs
+		}
+		return bin
+	}
+	// Fallback to sibling of the running binary (test builds co-locate).
+	if exe, err := os.Executable(); err == nil {
+		sibling := filepath.Join(filepath.Dir(exe), "ollama-acp-tools")
+		if _, err := os.Stat(sibling); err == nil {
+			return sibling
+		}
+	}
+	return "ollama-acp-tools"
 }
 
 // routePermission is the ccperm.Listener handler: it converts the socket

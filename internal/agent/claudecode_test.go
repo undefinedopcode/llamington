@@ -17,9 +17,20 @@ import (
 // source dir internal/ccperm would otherwise short-circuit the search).
 func findCcpermBinary(t *testing.T) string {
 	t.Helper()
+	return findRepoBinary(t, "ccperm")
+}
+
+// findACPToolsBinary locates the ollama-acp-tools binary at the repo root.
+func findACPToolsBinary(t *testing.T) string {
+	t.Helper()
+	return findRepoBinary(t, "ollama-acp-tools")
+}
+
+func findRepoBinary(t *testing.T, name string) string {
+	t.Helper()
 	dir, _ := os.Getwd()
 	for i := 0; i < 8; i++ {
-		cand := filepath.Join(dir, "ccperm")
+		cand := filepath.Join(dir, name)
 		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
 			return cand
 		}
@@ -29,7 +40,7 @@ func findCcpermBinary(t *testing.T) string {
 		}
 		dir = parent
 	}
-	t.Skip("ccperm binary not found (run `make` first)")
+	t.Skipf("%s binary not found (run `make` first)", name)
 	return ""
 }
 
@@ -541,4 +552,80 @@ func min(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// TestClaudeCodeProvider_ExposeACPTools verifies that with ExposeACPTools set,
+// claude can call the ollama-acp-tools MCP server (e.g. mcp__acp-tools__read)
+// to operate on the project. We ask claude to read a file via that server.
+func TestClaudeCodeProvider_ExposeACPTools(t *testing.T) {
+	if os.Getenv("CLAUDETEST_SKIP") != "" {
+		t.Skip("CLAUDETEST_SKIP set")
+	}
+	if os.Getenv("ANTHROPIC_API_KEY") == "" {
+		t.Skip("ANTHROPIC_API_KEY not set (bare mode requires API-key auth)")
+	}
+	if _, err := exec.LookPath("claude"); err != nil {
+		t.Skipf("claude binary not found on PATH: %v", err)
+	}
+	ccpermBin := findCcpermBinary(t)
+	acpToolsBin := findACPToolsBinary(t)
+
+	// Write a target file in a temp cwd so acp-tools can read it.
+	tmpDir := t.TempDir()
+	target := filepath.Join(tmpDir, "acp_tools_target.txt")
+	if err := os.WriteFile(target, []byte("acp-tools-probe-marker"), 0o644); err != nil {
+		t.Fatalf("write target: %v", err)
+	}
+
+	prov := NewClaudeCodeProvider(ClaudeCodeOptions{
+		Bare:            true,
+		WorkingDir:      tmpDir,
+		InitTimeout:     20 * time.Second,
+		TurnTimeout:     90 * time.Second,
+		ExposeACPTools:  true,
+		ACPToolsBinary:  acpToolsBin,
+		CcpermBinary:    ccpermBin,
+	})
+	defer prov.Close()
+
+	var (
+		mu        sync.Mutex
+		toolCalls []string
+	)
+	prov.SetToolEventHandler(ToolEventHandler{
+		OnToolCall: func(call ToolCall) {
+			mu.Lock(); toolCalls = append(toolCalls, call.Name); mu.Unlock()
+		},
+		OnApproval: func(call ToolCall) (bool, string, error) { return true, "", nil },
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	resp, err := prov.Chat(ctx, &ChatRequest{
+		Model: "claude:",
+		Messages: []Message{{
+			Role:    RoleUser,
+			Content: "Use the read tool from the acp-tools MCP server to read the file acp_tools_target.txt and tell me its exact contents. The tool is named mcp__acp-tools__read.",
+		}},
+	})
+	if err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+	t.Logf("content: %q", resp.Content)
+	t.Logf("toolCalls: %v", toolCalls)
+	// The result should contain the file's contents.
+	if !strings.Contains(resp.Content, "acp-tools-probe-marker") {
+		t.Errorf("result did not contain the file contents: %q", resp.Content)
+	}
+	// We should have seen a call to the acp-tools read tool.
+	found := false
+	for _, n := range toolCalls {
+		if n == "mcp__acp-tools__read" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("OnToolCall never saw mcp__acp-tools__read (got %v)", toolCalls)
+	}
 }

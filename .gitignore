@@ -1,6 +1,7 @@
 # Binaries
 /ollama-acp
 /ollama-acp-tools
+/ccperm
 /llamington
 /cmd/ollama-acp/ollama-acp
 /main.go

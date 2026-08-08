@@ -467,3 +467,78 @@ func TestClaudeCodeProvider_PermissionBridgeDeny(t *testing.T) {
 		t.Errorf("deny did not prevent the edit: file contains 'leaked': %q", string(after))
 	}
 }
+
+// TestClaudeCodeProvider_PartialMessages verifies that with PartialMessages
+// enabled, ChatStream delivers many small token-delta chunks (one per
+// text_delta) rather than one big cumulative-snapshot chunk. We count chunks
+// for a response that should produce several tokens and assert >1 chunk.
+func TestClaudeCodeProvider_PartialMessages(t *testing.T) {
+	if os.Getenv("CLAUDETEST_SKIP") != "" {
+		t.Skip("CLAUDETEST_SKIP set")
+	}
+	if os.Getenv("ANTHROPIC_API_KEY") == "" {
+		t.Skip("ANTHROPIC_API_KEY not set (bare mode requires API-key auth)")
+	}
+	if _, err := exec.LookPath("claude"); err != nil {
+		t.Skipf("claude binary not found on PATH: %v", err)
+	}
+	prov := NewClaudeCodeProvider(ClaudeCodeOptions{
+		Bare:            true,
+		InitTimeout:     20 * time.Second,
+		TurnTimeout:     60 * time.Second,
+		PartialMessages: true,
+	})
+	defer prov.Close()
+
+	req := &ChatRequest{
+		Model: "claude:",
+		Messages: []Message{{
+			Role:    RoleUser,
+			Content: "Write a 4-line poem about the ocean. Just the poem, nothing else.",
+		}},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	var chunks []string
+	var gotDone bool
+	resp, err := prov.ChatStream(ctx, req, func(c StreamChunk) {
+		if c.Done {
+			gotDone = true
+			return
+		}
+		if c.Content != "" {
+			chunks = append(chunks, c.Content)
+		}
+	})
+	if err != nil {
+		t.Fatalf("ChatStream: %v", err)
+	}
+	if !gotDone {
+		t.Errorf("no Done chunk")
+	}
+	if resp.Content == "" {
+		t.Fatalf("empty final content")
+	}
+	t.Logf("partial: %d chunks, final len=%d", len(chunks), len(resp.Content))
+	joined := strings.Join(chunks, "")
+	t.Logf("joined len=%d final=%q", len(joined), resp.Content[:min(80, len(resp.Content))])
+	// A 4-line poem should produce many tokens, so we expect many chunks.
+	// The non-partial path delivers ~1 chunk per cumulative snapshot; partial
+	// mode delivers one per text_delta (per token). Assert a meaningful count.
+	if len(chunks) < 5 {
+		t.Errorf("expected many token-delta chunks with partial messages, got %d", len(chunks))
+	}
+	// The joined streamed text should match (or be a prefix of) the final
+	// content; they come from the same underlying stream.
+	if joined != "" && !strings.HasPrefix(resp.Content, joined) && !strings.HasPrefix(joined, resp.Content) {
+		t.Logf("note: streamed text diverged from final content")
+	}
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}

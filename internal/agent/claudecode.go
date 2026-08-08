@@ -90,6 +90,11 @@ type ClaudeCodeOptions struct {
 	// handler is set, the provider resolves it via exec.LookPath("ccperm") and
 	// falls back to a path next to the running binary.
 	CcpermBinary string
+	// PartialMessages enables --include-partial-messages so claude emits
+	// stream_event entries with raw API deltas (text_delta, …). ChatStream
+	// then forwards token-by-token chunks instead of one chunk per cumulative
+	// assistant snapshot. Recommended when the caller wants live streaming.
+	PartialMessages bool
 }
 
 // NewClaudeCodeProvider constructs a provider that spawns the claude CLI on
@@ -183,11 +188,12 @@ func (p *ClaudeCodeProvider) ensureStarted(ctx context.Context) error {
 			"--permission-prompt-tool", ccperm.ToolName("ccperm"))
 	}
 	sopts := claudetest.Options{
-		Binary:     p.opts.Binary,
-		WorkingDir: p.opts.WorkingDir,
-		Verbose:    true,
-		Bare:       p.opts.Bare,
-		ExtraArgs:  extra,
+		Binary:                p.opts.Binary,
+		WorkingDir:            p.opts.WorkingDir,
+		Verbose:               true,
+		Bare:                  p.opts.Bare,
+		IncludePartialMessages: p.opts.PartialMessages,
+		ExtraArgs:             extra,
 	}
 	sess, err := claudetest.Start(ctx, sopts)
 	if err != nil {
@@ -365,6 +371,33 @@ func (p *ClaudeCodeProvider) run(ctx context.Context, req *ChatRequest, cb Strea
 		switch ev.Type {
 		case "system":
 			// system/init etc. — informational.
+		case "stream_event":
+			// Only emitted with --include-partial-messages. Forward text deltas
+			// to the streaming callback for token-by-token output. The
+			// cumulative assistant snapshot still arrives separately and is
+			// used to track tool_use blocks + finalText; we DON'T stream from
+			// the snapshot when partial messages are active (it would double-
+			// stream the same text).
+			if cb == nil {
+				continue
+			}
+			var se claudetest.StreamEvent
+			if err := json.Unmarshal(ev.Raw, &se); err != nil {
+				continue
+			}
+			if se.Event.Type != "content_block_delta" {
+				continue
+			}
+			var d claudetest.StreamDelta
+			if err := json.Unmarshal(se.Event.Delta, &d); err != nil {
+				continue
+			}
+			if d.Type == "text_delta" && d.Text != "" {
+				cb(StreamChunk{Content: d.Text})
+				// Track emitted text so the assistant-snapshot path doesn't
+				// re-stream it (partial mode streams the canonical text).
+				emitted += len(d.Text)
+			}
 		case "control_request":
 			// CC is asking for permission to use a tool (can_use_tool) or, less
 			// commonly, another host-callback subtype. Route can_use_tool to
@@ -376,15 +409,18 @@ func (p *ClaudeCodeProvider) run(ctx context.Context, req *ChatRequest, cb Strea
 				continue
 			}
 			text := a.TextBlocks()
-			// Stream the delta beyond what we've already emitted. With cumulative
-			// snapshots, text only grows; the new suffix is text[emitted:].
-			if cb != nil && len(text) > emitted {
+			finalText = text
+			// Stream the delta beyond what we've already emitted. With
+			// cumulative snapshots (no partial messages), text only grows and
+			// the new suffix is text[emitted:]. With partial messages active,
+			// text deltas were already streamed via stream_event, so emitted
+			// tracks them and text[emitted:] is empty (avoid double-stream).
+			if cb != nil && p.opts.PartialMessages == false && len(text) > emitted {
 				cb(StreamChunk{Content: text[emitted:]})
 			}
 			if len(text) > emitted {
 				emitted = len(text)
 			}
-			finalText = text
 			// Forward any tool_use blocks to OnToolCall (once each).
 			if handler.OnToolCall != nil {
 				for _, b := range a.Blocks() {

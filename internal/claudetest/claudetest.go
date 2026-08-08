@@ -50,6 +50,12 @@ type Options struct {
 	WorkingDir string
 	// Verbose enables --verbose (cumulative assistant snapshots). Defaults true.
 	Verbose bool
+	// IncludePartialMessages enables --include-partial-messages, which emits
+	// stream_event entries carrying raw Anthropic API SSE deltas (text_delta,
+	// thinking_delta, input_json_delta, …) for token-by-token streaming. When
+	// false, only cumulative assistant snapshots arrive (one chunk per turn
+	// update, not per token).
+	IncludePartialMessages bool
 	// Bare enables --bare (skip hooks/skills/CLAUDE.md auto-discovery). Recommended
 	// for scripted use; requires ANTHROPIC_API_KEY (no subscription OAuth).
 	Bare bool
@@ -81,6 +87,9 @@ func Start(ctx context.Context, opts Options) (*Session, error) {
 	}
 	if opts.Verbose {
 		args = append(args, "--verbose")
+	}
+	if opts.IncludePartialMessages {
+		args = append(args, "--include-partial-messages")
 	}
 	if opts.Bare {
 		args = append(args, "--bare")
@@ -332,6 +341,25 @@ type AssistantEvent struct {
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
 	StopReason string `json:"stop_reason,omitempty"`
+}
+
+// StreamEvent is a typed view of a `stream_event` entry, emitted only with
+// --include-partial-messages. It wraps a raw Anthropic API SSE delta. The
+// interesting delta types: text_delta (assistant text), thinking_delta
+// (extended thinking), input_json_delta (tool-call argument JSON).
+type StreamEvent struct {
+	Event struct {
+		Type         string          `json:"type"` // content_block_start/delta/stop, message_start/delta/stop
+		Index        int             `json:"index,omitempty"`
+		ContentBlock json.RawMessage `json:"content_block,omitempty"`
+		Delta        json.RawMessage `json:"delta,omitempty"`
+	} `json:"event"`
+}
+
+// StreamDelta is the inner delta of a content_block_delta stream_event.
+type StreamDelta struct {
+	Type string `json:"type"` // text_delta, thinking_delta, input_json_delta, signature_delta
+	Text string `json:"text,omitempty"`
 }
 
 // ContentBlock is one element of an assistant message content array.

@@ -71,11 +71,26 @@ type Session struct {
 	stdout *bufio.Reader
 	closed bool
 	mu     sync.Mutex
+	// readMu serializes stdout reads so a cancelled NextCtx goroutine (still
+	// blocked on ReadBytes) drains before the next read starts, preventing two
+	// goroutines from racing on the same bufio.Reader. Held for the duration of
+	// a single line read.
+	readMu sync.Mutex
 }
 
 // Start spawns the claude subprocess in stream-json mode and returns a Session
 // ready to send messages. The caller must call Close to release the process.
+//
+// The subprocess is started with context.Background(), NOT the caller's ctx:
+// the claude stream-json process is long-lived and reused across multiple
+// turns, so it must not be killed when a single turn's context is cancelled
+// (as happens in session.Prompt, which cancels its per-turn promptCtx on
+// return — exec.CommandContext would then SIGKILL claude, and the next turn
+// would see EOF/broken pipe). The caller controls the process lifetime via
+// Close, not via the context. The ctx parameter is kept for API compatibility
+// and only gates the InitTimeout in the caller's Initialize handshake.
 func Start(ctx context.Context, opts Options) (*Session, error) {
+	_ = ctx // see doc comment: the subprocess outlives any single turn's ctx.
 	bin := opts.Binary
 	if bin == "" {
 		bin = ClaudeBinary
@@ -96,7 +111,7 @@ func Start(ctx context.Context, opts Options) (*Session, error) {
 	}
 	args = append(args, opts.ExtraArgs...)
 
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := exec.CommandContext(context.Background(), bin, args...)
 	if opts.WorkingDir != "" {
 		cmd.Dir = opts.WorkingDir
 	}
@@ -180,6 +195,62 @@ func (s *Session) Next() (*Event, error) {
 	if err != nil {
 		return nil, err
 	}
+	return s.parseLine(line)
+}
+
+// NextCtx is like Next but aborts the read when ctx is cancelled. It returns
+// ctx.Err() when the context is cancelled mid-read; crucially, it does NOT
+// close the subprocess or its stdout — the read goroutine is abandoned but the
+// process keeps running, so the next turn can resume reading. (The partial line
+// read into the bufio.Reader's buffer is lost on cancellation, but claude emits
+// complete NDJSON lines and a cancelled turn means we no longer care about the
+// in-flight response anyway.)
+//
+// This is the read primitive the ClaudeCodeProvider uses per turn: the per-turn
+// prompt context is cancelled at the end of session.Prompt, and we must not let
+// that kill the long-lived claude process (see Start's doc comment).
+//
+// Reads are serialized by readMu so a previously-cancelled NextCtx (whose
+// goroutine is still blocked on ReadBytes) finishes its read before the next
+// call starts one. This prevents two goroutines from racing on the shared
+// bufio.Reader: the next call blocks on readMu until the stale read completes,
+// then issues its own read. The stale line is discarded by the caller (it
+// belongs to the cancelled turn's response, which we no longer want).
+func (s *Session) NextCtx(ctx context.Context) (*Event, error) {
+	type result struct {
+		ev  *Event
+		err error
+	}
+	// Acquire the read lock BEFORE checking ctx so a stale read goroutine from a
+	// previously-cancelled call gets to drain: the next caller waits here until
+	// that read finishes, then proceeds. Without this, two reads could race on
+	// s.stdout.
+	ch := make(chan result, 1)
+	go func() {
+		s.readMu.Lock()
+		defer s.readMu.Unlock()
+		line, err := s.stdout.ReadBytes('\n')
+		if err != nil {
+			ch <- result{nil, err}
+			return
+		}
+		ev, err := s.parseLine(line)
+		ch <- result{ev, err}
+	}()
+	select {
+	case r := <-ch:
+		return r.ev, r.err
+	case <-ctx.Done():
+		// Leave the goroutine running; it will release readMu when its ReadBytes
+		// returns (claude emits a line or closes stdout eventually). The next
+		// NextCtx call waits on readMu for that to happen.
+		return nil, ctx.Err()
+	}
+}
+
+// parseLine trims and unmarshals one NDJSON line into an Event. Shared by Next
+// and NextCtx.
+func (s *Session) parseLine(line []byte) (*Event, error) {
 	// Trim trailing whitespace (the \n and any \r).
 	for len(line) > 0 && (line[len(line)-1] == '\n' || line[len(line)-1] == '\r') {
 		line = line[:len(line)-1]

@@ -952,6 +952,16 @@ func (a *Agent) CacheStats() CacheStats {
 	return a.cacheStats
 }
 
+// Close releases agent resources, including any provider that owns OS
+// resources (e.g. the ClaudeCodeProvider's long-lived claude subprocess). HTTP
+// providers have no Close, so this is a no-op for them. Providers that implement
+// Close() error get closed here; the Agent does not otherwise own the provider
+// lifecycle. Without this, a ClaudeCodeProvider's subprocess — now started with
+// context.Background() so it survives between turns — would leak when its
+// session closes, since nothing else terminates it.
 func (a *Agent) Close() error {
+	if c, ok := a.provider.(interface{ Close() error }); ok {
+		return c.Close()
+	}
 	return nil
 }

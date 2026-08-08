@@ -439,7 +439,12 @@ func (p *ClaudeCodeProvider) run(ctx context.Context, req *ChatRequest, cb Strea
 		turnCtx, cancel = context.WithTimeout(ctx, p.opts.TurnTimeout)
 		defer cancel()
 	}
-	_ = turnCtx // context is observed by the subprocess via exec.CommandContext
+	// turnCtx bounds the read loop below (NextCtx aborts on turnCtx.Done()). It
+	// does NOT own the subprocess: claude is started with context.Background()
+	// (see claudetest.Start) so a turn timeout or the per-turn prompt context
+	// being cancelled at the end of session.Prompt does not kill the process —
+	// it only bails out of the current read, leaving claude alive for the next
+	// turn.
 
 	// Send the user turn. When images are attached, claude's stream-json input
 	// requires content to be an array of content blocks (text + image), per
@@ -482,10 +487,17 @@ func (p *ClaudeCodeProvider) run(ctx context.Context, req *ChatRequest, cb Strea
 		seenToolUse = make(map[string]bool)
 	)
 	for {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+		if turnCtx.Err() != nil {
+			return nil, turnCtx.Err()
 		}
-		ev, err := sess.Next()
+		// NextCtx aborts the read on turnCtx cancellation WITHOUT killing the
+		// subprocess: the claude process is long-lived and reused across
+		// turns, but the per-turn prompt context is cancelled at the end of
+		// session.Prompt. Using Next (a plain blocking read) would either
+		// block forever past the turn or, with the old exec.CommandContext
+		// wiring, get the process killed on cancel. NextCtx lets us bail
+		// out of a cancelled turn while leaving claude running for the next.
+		ev, err := sess.NextCtx(turnCtx)
 		if err != nil {
 			return nil, fmt.Errorf("claude code: read event: %w", err)
 		}

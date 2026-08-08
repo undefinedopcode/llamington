@@ -54,6 +54,10 @@ type ClaudeCodeProvider struct {
 	// ccpermBinary is the resolved path to the ccperm binary used for the
 	// current session; recorded so a restart reuses it.
 	ccpermBinary string
+	// systemPrompt is the system prompt the running session was started with
+	// (via --append-system-prompt), so a change between turns triggers a
+	// restart (the flag is fixed at spawn time).
+	systemPrompt string
 }
 
 // SetToolEventHandler implements ToolEventProvider. The agent calls this
@@ -146,24 +150,25 @@ func (p *ClaudeCodeProvider) resolvePermissionMode() string {
 // conversation history accumulates inside claude's session. Caller must hold
 // the mutex.
 //
-// If the resolved permission mode changed since the last start (e.g. a
-// handler was added between turns), the running process is torn down and a
-// fresh one is started, since --permission-mode and --mcp-config are fixed at
-// spawn time.
+// If the resolved permission mode, the permission-routing setup, or the system
+// prompt changed since the last start, the running process is torn down and a
+// fresh one is started, since --permission-mode, --mcp-config, and
+// --append-system-prompt are fixed at spawn time.
 //
 // When an OnApproval handler is set, the provider hosts a Unix domain socket
 // (via ccperm.Listener) and passes the ccperm MCP server to claude via
 // --mcp-config + --permission-prompt-tool, so claude's internal tool calls
 // route to OnApproval. --bare is required for this: the user's
 // ~/.claude/settings.json allow rules short-circuit before the prompt tool.
-func (p *ClaudeCodeProvider) ensureStarted(ctx context.Context) error {
+func (p *ClaudeCodeProvider) ensureStarted(ctx context.Context, systemPrompt string) error {
 	wantMode := p.resolvePermissionMode()
 	wantPerm := p.handler.OnApproval != nil
-	// Restart if the mode or the permission-routing setup changed.
-	if p.started && (p.permissionModeResolved != wantMode || p.wantsPerm() != wantPerm) {
-		slog.Info("claude code: permission config changed, restarting session",
+	// Restart if the mode, the permission-routing setup, or the system prompt changed.
+	if p.started && (p.permissionModeResolved != wantMode || p.wantsPerm() != wantPerm || p.systemPrompt != systemPrompt) {
+		slog.Info("claude code: session config changed, restarting session",
 			"mode_from", p.permissionModeResolved, "mode_to", wantMode,
-			"perm_from", p.wantsPerm(), "perm_to", wantPerm)
+			"perm_from", p.wantsPerm(), "perm_to", wantPerm,
+			"system_prompt_changed", p.systemPrompt != systemPrompt)
 		p.teardown()
 	}
 	if p.started {
@@ -192,6 +197,9 @@ func (p *ClaudeCodeProvider) ensureStarted(ctx context.Context) error {
 	extra := []string{"--permission-mode", wantMode}
 	if p.opts.Model != "" {
 		extra = append(extra, "--model", p.opts.Model)
+	}
+	if systemPrompt != "" {
+		extra = append(extra, "--append-system-prompt", systemPrompt)
 	}
 	// Build the --mcp-config: merge the ccperm permission server (when routing
 	// permissions), the ollama-acp-tools server (when requested), and any
@@ -260,6 +268,7 @@ func (p *ClaudeCodeProvider) ensureStarted(ctx context.Context) error {
 	}
 	p.started = true
 	p.permissionModeResolved = wantMode
+	p.systemPrompt = systemPrompt
 	return nil
 }
 
@@ -377,6 +386,19 @@ func lastUserMessageReq(req *ChatRequest) (text string, images []ImageContent, e
 	return "", nil, fmt.Errorf("claude code: no user message in request")
 }
 
+// systemPromptFromReq extracts the leading system message, if any. Claude code
+// receives it via --append-system-prompt (added on top of claude's defaults),
+// fixed at spawn time.
+func systemPromptFromReq(req *ChatRequest) string {
+	if len(req.Messages) == 0 {
+		return ""
+	}
+	if req.Messages[0].Role == RoleSystem {
+		return req.Messages[0].Content
+	}
+	return ""
+}
+
 // Chat implements Provider.Chat. It sends the latest user turn to the running
 // claude process and blocks until the terminal `result` event, returning the
 // final text. Tool calls are not surfaced (claude runs its own). Streaming
@@ -396,8 +418,9 @@ func (p *ClaudeCodeProvider) ChatStream(ctx context.Context, req *ChatRequest, c
 // claude's internal tool calls/results to the handler (if set) and routes
 // permission prompts (can_use_tool control_requests) through OnApproval.
 func (p *ClaudeCodeProvider) run(ctx context.Context, req *ChatRequest, cb StreamCallback) (*ChatResponse, error) {
+	sysPrompt := systemPromptFromReq(req)
 	p.mu.Lock()
-	if err := p.ensureStartedLocked(ctx); err != nil {
+	if err := p.ensureStartedLocked(ctx, sysPrompt); err != nil {
 		p.mu.Unlock()
 		return nil, err
 	}
@@ -731,12 +754,13 @@ func (p *ClaudeCodeProvider) Close() error {
 
 // ensureStartedLocked is the locked guard for ensureStarted. It keeps the
 // mutex held across spawn + initialize so concurrent Chat calls don't race
-// the startup.
-func (p *ClaudeCodeProvider) ensureStartedLocked(ctx context.Context) error {
-	if p.started {
+// the startup. The systemPrompt is extracted from the ChatRequest by the
+// caller (run) so ensureStarted can restart when it changes.
+func (p *ClaudeCodeProvider) ensureStartedLocked(ctx context.Context, systemPrompt string) error {
+	if p.started && p.systemPrompt == systemPrompt {
 		return nil
 	}
-	if err := p.ensureStarted(ctx); err != nil {
+	if err := p.ensureStarted(ctx, systemPrompt); err != nil {
 		slog.Warn("claude code provider failed to start", "error", err)
 		return err
 	}

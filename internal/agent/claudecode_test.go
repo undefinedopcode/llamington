@@ -701,3 +701,42 @@ func mustRedGreenPNG(t *testing.T) string {
 	}
 	return base64.StdEncoding.EncodeToString(buf.Bytes())
 }
+
+// TestClaudeCodeProvider_SystemPrompt verifies that the leading system message
+// in a ChatRequest is forwarded to claude via --append-system-prompt and
+// influences its behavior. We instruct claude (in the system prompt) to prefix
+// every reply with a marker, then confirm the reply carries it.
+func TestClaudeCodeProvider_SystemPrompt(t *testing.T) {
+	if os.Getenv("CLAUDETEST_SKIP") != "" {
+		t.Skip("CLAUDETEST_SKIP set")
+	}
+	if os.Getenv("ANTHROPIC_API_KEY") == "" {
+		t.Skip("ANTHROPIC_API_KEY not set (bare mode requires API-key auth)")
+	}
+	if _, err := exec.LookPath("claude"); err != nil {
+		t.Skipf("claude binary not found on PATH: %v", err)
+	}
+	prov := NewClaudeCodeProvider(ClaudeCodeOptions{
+		Bare:        true,
+		InitTimeout: 20 * time.Second,
+		TurnTimeout: 60 * time.Second,
+	})
+	defer prov.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	resp, err := prov.Chat(ctx, &ChatRequest{
+		Model: "claude:",
+		Messages: []Message{
+			{Role: RoleSystem, Content: "You MUST begin every single reply with the exact token SYSMARKER. This is a hard requirement that overrides all other formatting preferences."},
+			{Role: RoleUser, Content: "Say hello in one word."},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+	t.Logf("content: %q", resp.Content)
+	if !strings.HasPrefix(resp.Content, "SYSMARKER") {
+		t.Errorf("system prompt was not honored: reply does not start with SYSMARKER: %q", resp.Content)
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 )
 
@@ -70,6 +71,9 @@ type openaiImageURL struct {
 }
 
 type openaiToolCall struct {
+	// Index identifies which parallel tool call a streaming delta belongs to.
+	// Only present on stream deltas; pointer so it is omitted from requests.
+	Index    *int           `json:"index,omitempty"`
 	ID       string         `json:"id"`
 	Type     string         `json:"type"`
 	Function openaiFunction `json:"function"`
@@ -207,6 +211,7 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, req *ChatRequest, cb St
 	var finishReason string
 	// Map of tool call index to accumulated tool call
 	toolCallMap := make(map[int]*openaiToolCall)
+	lastToolCallIdx := 0
 
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 1024*1024), 10*1024*1024)
@@ -250,14 +255,35 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, req *ChatRequest, cb St
 			}
 		}
 
-		// Accumulate tool calls (they come in chunks)
+		// Accumulate tool calls (they come in chunks). Deltas from PARALLEL
+		// tool calls interleave in one stream, distinguished by each delta's
+		// own tool-call index — NOT choice.Index, which is the choice number
+		// (always 0 with n=1). Keying by the wrong index concatenated all
+		// parallel calls' argument fragments into a single malformed call.
 		for _, tc := range choice.Delta.ToolCalls {
-			idx := choice.Index
+			var idx int
+			switch {
+			case tc.Index != nil:
+				idx = *tc.Index
+			case tc.ID != "":
+				// Provider omits index: a delta carrying an ID starts a new call.
+				idx = len(toolCallMap)
+			default:
+				// Bare argument fragment: continuation of the last call.
+				idx = lastToolCallIdx
+			}
+			lastToolCallIdx = idx
 			if existing, ok := toolCallMap[idx]; ok {
-				// Append to existing
 				existing.Function.Arguments += tc.Function.Arguments
+				// Some providers send the ID/name only on the first delta,
+				// others repeat them; fill in whatever arrived late.
+				if existing.ID == "" {
+					existing.ID = tc.ID
+				}
+				if existing.Function.Name == "" {
+					existing.Function.Name = tc.Function.Name
+				}
 			} else {
-				// New tool call
 				toolCallMap[idx] = &openaiToolCall{
 					ID:       tc.ID,
 					Type:     tc.Type,
@@ -277,10 +303,16 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, req *ChatRequest, cb St
 
 	slog.Debug("openai stream complete", "content_len", fullContent.Len(), "finish_reason", finishReason, "tool_calls", len(toolCallMap))
 
-	// Convert accumulated tool calls
+	// Convert accumulated tool calls in index order (map iteration is random,
+	// and providers expect results paired with calls in emission order).
+	indices := make([]int, 0, len(toolCallMap))
+	for idx := range toolCallMap {
+		indices = append(indices, idx)
+	}
+	sort.Ints(indices)
 	var toolCalls []ToolCall
-	for _, tc := range toolCallMap {
-		toolCalls = append(toolCalls, p.convertToolCall(*tc))
+	for _, idx := range indices {
+		toolCalls = append(toolCalls, p.convertToolCall(*toolCallMap[idx]))
 	}
 
 	return &ChatResponse{

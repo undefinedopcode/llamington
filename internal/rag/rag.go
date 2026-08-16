@@ -522,7 +522,7 @@ const maxQueryChars = 2000
 // The agent wraps the returned string in <context>...</context>, so this line
 // tells the model what the block is and that it may ignore irrelevant entries —
 // small models otherwise parrot injected context verbatim.
-const contextInstruction = "Reference material retrieved for this task. Use whatever is relevant to the user's request and ignore anything that isn't."
+const contextInstruction = "Reference material retrieved for this task. Prefer answering directly from it when it covers the request — do not re-read its source files to verify. Only use tools to look further if this material is insufficient. Ignore anything that isn't relevant."
 
 // retrieve embeds the query text with the model's query task prefix and runs a
 // nearest-neighbor search. Callers must hold at least a read lock.

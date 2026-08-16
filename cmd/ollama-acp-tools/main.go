@@ -1002,12 +1002,20 @@ const (
 	// per-line limit and still produce tens of KB. This byte budget is the
 	// backstop; the response notes when it applies.
 	maxGrepOutputBytes = 32 * 1024
+	// maxReadOutputBytes caps the total output of a single read (and each file
+	// in read_files). The line limit alone doesn't bound size: a file of many
+	// short lines slips a 40KB+ payload into the model's context in one call.
+	// The truncation notice tells the model how to continue with offset.
+	maxReadOutputBytes = 32 * 1024
+	// maxReadFilesOutputBytes caps the combined output of one read_files call;
+	// remaining files are listed as skipped rather than read.
+	maxReadFilesOutputBytes = 64 * 1024
 )
 
 func readTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "read",
-		Description: "Read file contents with line numbers (format: '     1\\tline text'). Use offset/limit to read specific sections of large files. Examples: offset=100, limit=50 to read lines 100-150.",
+		Description: "Read file contents with line numbers (format: '     1\\tline text'). Use offset/limit to read specific sections of large files. Examples: offset=100, limit=50 to read lines 100-150. Output is capped at 32KB per call; prefer grep or targeted offset/limit over reading whole large files.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
@@ -1111,6 +1119,7 @@ func readFileSection(filePath string, offset, limit int, showLineNumbers bool) (
 	scanner.Buffer(make([]byte, 0, 64*1024), 1<<20) // tolerate long lines
 	lineNum := 0
 	linesRead := 0
+	byteTruncated := false
 
 	for scanner.Scan() {
 		lineNum++
@@ -1133,19 +1142,30 @@ func readFileSection(filePath string, offset, limit int, showLineNumbers bool) (
 		}
 
 		// Format output (optionally with line numbers)
+		var formatted string
 		if showLineNumbers {
-			output.WriteString(fmt.Sprintf("%6d\t%s\n", lineNum, line))
+			formatted = fmt.Sprintf("%6d\t%s\n", lineNum, line)
 		} else {
-			output.WriteString(line)
-			output.WriteString("\n")
+			formatted = line + "\n"
 		}
+
+		// Byte budget: the line limit alone doesn't bound output size, so stop
+		// before this line would push the section past the cap. Always emit at
+		// least one line so a read never returns empty-with-warning.
+		if linesRead > 0 && output.Len()+len(formatted) > maxReadOutputBytes {
+			byteTruncated = true
+			break
+		}
+		output.WriteString(formatted)
 		linesRead++
 	}
 
 	// Count remaining lines to detect truncation
-	truncated := false
+	truncated := byteTruncated
 	totalLines := lineNum
-	if linesRead >= limit {
+	if linesRead >= limit || byteTruncated {
+		// The loop consumed a line it didn't emit (the limit/budget break), so
+		// remaining lines resume from the scanner's current position.
 		for scanner.Scan() {
 			totalLines++
 		}
@@ -1168,7 +1188,11 @@ func readFileSection(filePath string, offset, limit int, showLineNumbers bool) (
 	result := strings.TrimSuffix(output.String(), "\n")
 	if truncated {
 		lastLine := offset + linesRead - 1
-		result += fmt.Sprintf("\n\n[WARNING: output truncated. Showing lines %d-%d of %d total. Use offset=%d to continue reading.]", offset, lastLine, totalLines, lastLine+1)
+		if byteTruncated {
+			result += fmt.Sprintf("\n\n[WARNING: output truncated at %dKB. Showing lines %d-%d of %d total. Use offset=%d to continue reading, but prefer grep or a targeted offset/limit over reading the whole file.]", maxReadOutputBytes/1024, offset, lastLine, totalLines, lastLine+1)
+		} else {
+			result += fmt.Sprintf("\n\n[WARNING: output truncated. Showing lines %d-%d of %d total. Use offset=%d to continue reading.]", offset, lastLine, totalLines, lastLine+1)
+		}
 	}
 	return result, nil
 }
@@ -1178,7 +1202,7 @@ func readFileSection(filePath string, offset, limit int, showLineNumbers bool) (
 func readFilesTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "read_files",
-		Description: "Read multiple files in a single call. Returns each file's contents under a path header. Args: file_paths (array, required), plus shared offset/limit/line_numbers applied to every file. Faster than N separate read calls for 'read all files matching X' workflows. Missing files or directories are reported inline per file rather than failing the whole call.",
+		Description: "Read multiple files in a single call. Returns each file's contents under a path header. Args: file_paths (array, required), plus shared offset/limit/line_numbers applied to every file. Faster than N separate read calls for 'read all files matching X' workflows. Missing files or directories are reported inline per file rather than failing the whole call. Output is capped at 32KB per file and 64KB per call; files past the cap are listed as skipped.",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
@@ -1235,6 +1259,7 @@ func handleReadFiles(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToo
 	sessionCWD := os.Getenv("ACP_SESSION_CWD")
 
 	var out strings.Builder
+	var skipped []string
 	for _, p := range pathsRaw {
 		filePath, _ := p.(string)
 		if filePath == "" {
@@ -1242,6 +1267,13 @@ func handleReadFiles(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToo
 		}
 		if !filepath.IsAbs(filePath) && sessionCWD != "" {
 			filePath = filepath.Join(sessionCWD, filePath)
+		}
+
+		// Batch byte budget: once the combined output is over the cap, list the
+		// remaining files as skipped instead of reading them.
+		if out.Len() >= maxReadFilesOutputBytes {
+			skipped = append(skipped, filePath)
+			continue
 		}
 
 		// File header.
@@ -1264,6 +1296,11 @@ func handleReadFiles(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToo
 		}
 		out.WriteString(content)
 		out.WriteString("\n\n")
+	}
+
+	if len(skipped) > 0 {
+		out.WriteString(fmt.Sprintf("[WARNING: combined output reached the %dKB batch cap; %d file(s) not read: %s. Read them individually, or use grep to target what you need.]\n",
+			maxReadFilesOutputBytes/1024, len(skipped), strings.Join(skipped, ", ")))
 	}
 
 	return textResult(strings.TrimRight(out.String(), "\n")), nil

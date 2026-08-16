@@ -1306,13 +1306,17 @@ func (b *Bridge) createRecallTool(ragMgr *rag.Manager) agent.Tool {
 				return "No relevant knowledge found for: " + query, nil
 			}
 
+			// Deliberately no source paths here: an agentic model given a file
+			// path tends to re-read the whole source file "to verify", flooding
+			// its context with what chunking was meant to bound. The section
+			// name is enough attribution for the model's purposes.
 			var sb strings.Builder
 			sb.WriteString(fmt.Sprintf("Knowledge results for %q:\n\n", query))
 			for i, r := range results {
 				sb.WriteString(fmt.Sprintf("%d. **%s** (relevance: %.0f%%)\n", i+1, r.Section, r.BoostedScore*100))
-				sb.WriteString(fmt.Sprintf("   Source: %s\n", r.Source))
 				sb.WriteString(fmt.Sprintf("   %s\n\n", r.Content))
 			}
+			sb.WriteString("Answer from these results when they cover the question; only read project files if they are insufficient.")
 			return sb.String(), nil
 		},
 	}

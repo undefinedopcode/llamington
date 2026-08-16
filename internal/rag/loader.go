@@ -1,85 +1,26 @@
 package rag
 
 import (
-	"bufio"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 )
 
-// LoadMarkdownFile parses a LLAMINGTON.md file into fragments.
+// LoadMarkdownFile parses a markdown file into fragments.
 // Fragments are delimited by ## headers. The # top-level heading is skipped.
+// YAML frontmatter (a leading --- ... --- block) is stripped.
+//
+// When the file has no ## sections — typical of project RAG docs that use a
+// single # title plus ### subsections — the remaining body is returned as one
+// fragment so the file is still ingested. SplitOversizedFragments then chunks
+// it to the embedding budget.
 func LoadMarkdownFile(path string) ([]Fragment, error) {
-	file, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
-
-	var fragments []Fragment
-	var currentSection string
-	var currentContent strings.Builder
-	fragmentIndex := 0
-
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		line := scanner.Text()
-
-		// Check for ## header (fragment delimiter)
-		if strings.HasPrefix(line, "## ") {
-			// Save previous fragment if we have content
-			if currentSection != "" && currentContent.Len() > 0 {
-				content := strings.TrimSpace(currentContent.String())
-				if content != "" {
-					fragments = append(fragments, Fragment{
-						ID:      fmt.Sprintf("%s-%d", filepath.Base(path), fragmentIndex),
-						Content: content,
-						Source:  path,
-						Section: currentSection,
-					})
-					fragmentIndex++
-				}
-			}
-
-			// Start new fragment
-			currentSection = strings.TrimPrefix(line, "## ")
-			currentContent.Reset()
-			continue
-		}
-
-		// Skip # top-level heading (title only, not embedded)
-		if strings.HasPrefix(line, "# ") && !strings.HasPrefix(line, "## ") {
-			continue
-		}
-
-		// Accumulate content for current section
-		if currentSection != "" {
-			if currentContent.Len() > 0 {
-				currentContent.WriteString("\n")
-			}
-			currentContent.WriteString(line)
-		}
-	}
-
-	// Don't forget the last fragment
-	if currentSection != "" && currentContent.Len() > 0 {
-		content := strings.TrimSpace(currentContent.String())
-		if content != "" {
-			fragments = append(fragments, Fragment{
-				ID:      fmt.Sprintf("%s-%d", filepath.Base(path), fragmentIndex),
-				Content: content,
-				Source:  path,
-				Section: currentSection,
-			})
-		}
-	}
-
-	if err := scanner.Err(); err != nil {
-		return nil, err
-	}
-
-	return fragments, nil
+	return parseMarkdown(string(data), path, filepath.Base(path)), nil
 }
 
 // chunkOverlap is the approximate number of characters carried forward from the
@@ -304,35 +245,47 @@ func LoadDocDir(dir string) ([]Fragment, error) {
 
 // ParseMarkdownString parses markdown content directly (for built-in defaults).
 func ParseMarkdownString(content, source string) []Fragment {
+	return parseMarkdown(content, source, source)
+}
+
+// parseMarkdown is the shared implementation for LoadMarkdownFile and
+// ParseMarkdownString. source is stored on each fragment; idBase is used to
+// build fragment IDs (filename for files, the caller-supplied label otherwise).
+func parseMarkdown(content, source, idBase string) []Fragment {
+	content = stripFrontmatter(content)
+
 	var fragments []Fragment
 	var currentSection string
 	var currentContent strings.Builder
 	fragmentIndex := 0
+	var preamble strings.Builder
 
-	lines := strings.Split(content, "\n")
-	for _, line := range lines {
-		// Check for ## header
-		if strings.HasPrefix(line, "## ") {
-			// Save previous fragment
-			if currentSection != "" && currentContent.Len() > 0 {
-				text := strings.TrimSpace(currentContent.String())
-				if text != "" {
-					fragments = append(fragments, Fragment{
-						ID:      fmt.Sprintf("%s-%d", source, fragmentIndex),
-						Content: text,
-						Source:  source,
-						Section: currentSection,
-					})
-					fragmentIndex++
-				}
-			}
+	flush := func() {
+		if currentSection == "" || currentContent.Len() == 0 {
+			return
+		}
+		text := strings.TrimSpace(currentContent.String())
+		if text == "" {
+			return
+		}
+		fragments = append(fragments, Fragment{
+			ID:      fmt.Sprintf("%s-%d", idBase, fragmentIndex),
+			Content: text,
+			Source:  source,
+			Section: currentSection,
+		})
+		fragmentIndex++
+	}
 
+	for _, line := range strings.Split(content, "\n") {
+		if strings.HasPrefix(line, "## ") && !strings.HasPrefix(line, "###") {
+			flush()
 			currentSection = strings.TrimPrefix(line, "## ")
 			currentContent.Reset()
 			continue
 		}
 
-		// Skip # heading
+		// Skip # top-level heading (title only, not embedded).
 		if strings.HasPrefix(line, "# ") && !strings.HasPrefix(line, "## ") {
 			continue
 		}
@@ -342,21 +295,63 @@ func ParseMarkdownString(content, source string) []Fragment {
 				currentContent.WriteString("\n")
 			}
 			currentContent.WriteString(line)
+			continue
 		}
-	}
 
-	// Last fragment
-	if currentSection != "" && currentContent.Len() > 0 {
-		text := strings.TrimSpace(currentContent.String())
-		if text != "" {
-			fragments = append(fragments, Fragment{
-				ID:      fmt.Sprintf("%s-%d", source, fragmentIndex),
-				Content: text,
-				Source:  source,
-				Section: currentSection,
-			})
+		if preamble.Len() > 0 {
+			preamble.WriteString("\n")
 		}
+		preamble.WriteString(line)
+	}
+	flush()
+
+	// No ## sections: ingest the whole body as one fragment so project RAG
+	// docs (often "# Title" + "### Subsections") are not silently dropped.
+	if len(fragments) == 0 {
+		body := strings.TrimSpace(preamble.String())
+		if body == "" {
+			return nil
+		}
+		section := strings.TrimSuffix(filepath.Base(idBase), filepath.Ext(idBase))
+		if section == "" || section == "." {
+			section = idBase
+		}
+		return []Fragment{{
+			ID:      fmt.Sprintf("%s-0", filepath.Base(idBase)),
+			Content: body,
+			Source:  source,
+			Section: section,
+		}}
 	}
 
 	return fragments
+}
+
+// stripFrontmatter removes a leading YAML frontmatter block ("---" ... "---").
+// If the file does not start with ---, it is returned unchanged.
+func stripFrontmatter(content string) string {
+	s := strings.TrimLeft(content, "\uFEFF")
+	if !strings.HasPrefix(s, "---") {
+		return s
+	}
+	rest := s[3:]
+	// Opening --- must be on its own line.
+	if i := strings.IndexAny(rest, "\r\n"); i >= 0 {
+		if strings.TrimSpace(rest[:i]) != "" {
+			return s
+		}
+		rest = rest[i+1:]
+	} else {
+		return s
+	}
+	// Find the closing --- (or ...) on its own line.
+	lines := strings.Split(rest, "\n")
+	for i, line := range lines {
+		trim := strings.TrimRight(line, "\r")
+		if trim == "---" || trim == "..." {
+			return strings.Join(lines[i+1:], "\n")
+		}
+	}
+	// Unterminated frontmatter: leave the file as-is rather than dropping it.
+	return s
 }

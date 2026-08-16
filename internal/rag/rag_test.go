@@ -140,6 +140,97 @@ func TestLoadMarkdownFileNotFound(t *testing.T) {
 		t.Error("expected error for nonexistent file")
 	}
 }
+func TestParseMarkdownWithoutH2FallsBackToWholeFile(t *testing.T) {
+	input := `---
+title: "turtleSpaces Logo commands: ai"
+topic: command-reference/ai
+---
+
+# Command reference: ai
+
+Every turtleSpaces Logo command in the **ai** category.
+
+### instructai
+
+` + "`instructai`" + ` sends state to the current AI session.
+
+### promptai
+
+` + "`promptai`" + ` starts an AI session.
+`
+	fragments := ParseMarkdownString(input, "30-cmd-ai.md")
+	if len(fragments) != 1 {
+		t.Fatalf("expected 1 whole-file fragment, got %d", len(fragments))
+	}
+	f := fragments[0]
+	if f.Section != "30-cmd-ai" {
+		t.Errorf("section = %q, want filename stem", f.Section)
+	}
+	if f.ID != "30-cmd-ai.md-0" {
+		t.Errorf("ID = %q, want 30-cmd-ai.md-0", f.ID)
+	}
+	if strings.Contains(f.Content, "title:") || strings.Contains(f.Content, "---") {
+		t.Errorf("frontmatter leaked into content:\n%s", f.Content)
+	}
+	if strings.Contains(f.Content, "# Command reference") {
+		t.Errorf("top-level heading should be skipped, got:\n%s", f.Content)
+	}
+	if !strings.Contains(f.Content, "### instructai") || !strings.Contains(f.Content, "promptai") {
+		t.Errorf("body subsections missing from content:\n%s", f.Content)
+	}
+}
+
+func TestLoadDocDirIngestsNoH2Markdown(t *testing.T) {
+	dir := t.TempDir()
+	content := "---\ntitle: command index\n---\n\n# Command index\n\nAlphabetical index of every command.\n"
+	path := filepath.Join(dir, "20-command-index.md")
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	// A file with ## sections should still split as before.
+	h2 := "# Title\n\n## First\nOne.\n\n## Second\nTwo.\n"
+	if err := os.WriteFile(filepath.Join(dir, "notes.md"), []byte(h2), 0644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ignore.bin"), []byte("nope"), 0644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	fragments, err := LoadDocDir(dir)
+	if err != nil {
+		t.Fatalf("LoadDocDir: %v", err)
+	}
+	if len(fragments) != 3 {
+		t.Fatalf("expected 3 fragments (1 whole-file + 2 ## sections), got %d: %+v", len(fragments), fragments)
+	}
+
+	var whole, first, second bool
+	for _, f := range fragments {
+		switch {
+		case f.Section == "20-command-index" && strings.Contains(f.Content, "Alphabetical index"):
+			whole = true
+			if strings.Contains(f.Content, "title:") {
+				t.Errorf("frontmatter leaked: %s", f.Content)
+			}
+		case f.Section == "First":
+			first = true
+		case f.Section == "Second":
+			second = true
+		}
+	}
+	if !whole || !first || !second {
+		t.Errorf("missing expected fragments (whole=%v first=%v second=%v): %+v", whole, first, second, fragments)
+	}
+}
+
+func TestStripFrontmatterUnterminatedLeavesContent(t *testing.T) {
+	input := "---\ntitle: dangling\n# still here\nbody text\n"
+	got := stripFrontmatter(input)
+	if got != input {
+		t.Errorf("unterminated frontmatter should be left intact, got %q", got)
+	}
+}
+
 
 func TestDefaultFragments(t *testing.T) {
 	fragments := DefaultFragments()

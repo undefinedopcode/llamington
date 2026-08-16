@@ -140,7 +140,7 @@ func TestLoadMarkdownFileNotFound(t *testing.T) {
 		t.Error("expected error for nonexistent file")
 	}
 }
-func TestParseMarkdownWithoutH2FallsBackToWholeFile(t *testing.T) {
+func TestParseMarkdownSplitsOnH3(t *testing.T) {
 	input := `---
 title: "turtleSpaces Logo commands: ai"
 topic: command-reference/ai
@@ -159,24 +159,59 @@ Every turtleSpaces Logo command in the **ai** category.
 ` + "`promptai`" + ` starts an AI session.
 `
 	fragments := ParseMarkdownString(input, "30-cmd-ai.md")
-	if len(fragments) != 1 {
-		t.Fatalf("expected 1 whole-file fragment, got %d", len(fragments))
+	if len(fragments) != 2 {
+		t.Fatalf("expected 2 per-command fragments, got %d: %+v", len(fragments), fragments)
 	}
-	f := fragments[0]
-	if f.Section != "30-cmd-ai" {
-		t.Errorf("section = %q, want filename stem", f.Section)
+	first, second := fragments[0], fragments[1]
+	if first.Section != "instructai" || second.Section != "promptai" {
+		t.Errorf("sections = %q, %q, want command names", first.Section, second.Section)
 	}
-	if f.ID != "30-cmd-ai.md-0" {
-		t.Errorf("ID = %q, want 30-cmd-ai.md-0", f.ID)
+	if first.ID != "30-cmd-ai.md-0" || second.ID != "30-cmd-ai.md-1" {
+		t.Errorf("IDs = %q, %q, want 30-cmd-ai.md-0/-1", first.ID, second.ID)
 	}
-	if strings.Contains(f.Content, "title:") || strings.Contains(f.Content, "---") {
-		t.Errorf("frontmatter leaked into content:\n%s", f.Content)
+	if strings.Contains(first.Content, "title:") || strings.Contains(first.Content, "# Command reference") {
+		t.Errorf("frontmatter or title leaked into content:\n%s", first.Content)
 	}
-	if strings.Contains(f.Content, "# Command reference") {
-		t.Errorf("top-level heading should be skipped, got:\n%s", f.Content)
+	if !strings.Contains(first.Content, "sends state") || strings.Contains(first.Content, "promptai") {
+		t.Errorf("first fragment should hold only the instructai entry:\n%s", first.Content)
 	}
-	if !strings.Contains(f.Content, "### instructai") || !strings.Contains(f.Content, "promptai") {
-		t.Errorf("body subsections missing from content:\n%s", f.Content)
+	if !strings.Contains(second.Content, "starts an AI session") {
+		t.Errorf("second fragment missing promptai entry:\n%s", second.Content)
+	}
+}
+
+func TestParseMarkdownNestedH3Labels(t *testing.T) {
+	input := `# Title
+
+## Physics
+Overview of the physics engine.
+
+### elastic
+Makes a turtle elastic.
+
+### elasticity
+Returns the elasticity.
+
+## Sound
+Audio commands.
+`
+	fragments := ParseMarkdownString(input, "guide.md")
+	want := []struct{ section, contains string }{
+		{"Physics", "Overview of the physics engine."},
+		{"Physics › elastic", "Makes a turtle elastic."},
+		{"Physics › elasticity", "Returns the elasticity."},
+		{"Sound", "Audio commands."},
+	}
+	if len(fragments) != len(want) {
+		t.Fatalf("expected %d fragments, got %d: %+v", len(want), len(fragments), fragments)
+	}
+	for i, w := range want {
+		if fragments[i].Section != w.section {
+			t.Errorf("fragment %d section = %q, want %q", i, fragments[i].Section, w.section)
+		}
+		if !strings.Contains(fragments[i].Content, w.contains) {
+			t.Errorf("fragment %d (%s) missing %q:\n%s", i, w.section, w.contains, fragments[i].Content)
+		}
 	}
 }
 

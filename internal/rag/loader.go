@@ -8,13 +8,14 @@ import (
 )
 
 // LoadMarkdownFile parses a markdown file into fragments.
-// Fragments are delimited by ## headers. The # top-level heading is skipped.
+// Fragments are delimited by ## and ### headers, so generated references that
+// use one ### per entry split into self-contained per-entry fragments. A ###
+// under a ## is labeled "H2 › H3". The # top-level heading is skipped.
 // YAML frontmatter (a leading --- ... --- block) is stripped.
 //
-// When the file has no ## sections — typical of project RAG docs that use a
-// single # title plus ### subsections — the remaining body is returned as one
-// fragment so the file is still ingested. SplitOversizedFragments then chunks
-// it to the embedding budget.
+// When the file has no ##/### sections at all, the remaining body is returned
+// as one fragment so the file is still ingested. SplitOversizedFragments then
+// chunks it to the embedding budget.
 func LoadMarkdownFile(path string) ([]Fragment, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -255,6 +256,7 @@ func parseMarkdown(content, source, idBase string) []Fragment {
 	content = stripFrontmatter(content)
 
 	var fragments []Fragment
+	var currentH2 string // enclosing ## heading, labels nested ### sections
 	var currentSection string
 	var currentContent strings.Builder
 	fragmentIndex := 0
@@ -278,9 +280,26 @@ func parseMarkdown(content, source, idBase string) []Fragment {
 	}
 
 	for _, line := range strings.Split(content, "\n") {
-		if strings.HasPrefix(line, "## ") && !strings.HasPrefix(line, "###") {
+		if strings.HasPrefix(line, "## ") {
 			flush()
-			currentSection = strings.TrimPrefix(line, "## ")
+			currentH2 = strings.TrimPrefix(line, "## ")
+			currentSection = currentH2
+			currentContent.Reset()
+			continue
+		}
+
+		// A ### also delimits a fragment — command references generated as one
+		// ### per entry must split per entry, not collapse into one giant
+		// fragment that gets blindly size-chunked mid-entry. Deeper headings
+		// (####+) remain content.
+		if strings.HasPrefix(line, "### ") {
+			flush()
+			sub := strings.TrimPrefix(line, "### ")
+			if currentH2 != "" {
+				currentSection = currentH2 + " › " + sub
+			} else {
+				currentSection = sub
+			}
 			currentContent.Reset()
 			continue
 		}
@@ -305,8 +324,8 @@ func parseMarkdown(content, source, idBase string) []Fragment {
 	}
 	flush()
 
-	// No ## sections: ingest the whole body as one fragment so project RAG
-	// docs (often "# Title" + "### Subsections") are not silently dropped.
+	// No ##/### sections: ingest the whole body as one fragment so heading-less
+	// project RAG docs are not silently dropped.
 	if len(fragments) == 0 {
 		body := strings.TrimSpace(preamble.String())
 		if body == "" {

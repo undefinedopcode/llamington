@@ -145,6 +145,12 @@ func (s *Store) Delete(ctx context.Context, ids ...string) error {
 	return s.collection.Delete(ctx, nil, nil, ids...)
 }
 
+// GetByID returns the stored document with the given ID, or an error when the
+// ID is not present in the collection.
+func (s *Store) GetByID(ctx context.Context, id string) (chromem.Document, error) {
+	return s.collection.GetByID(ctx, id)
+}
+
 // Count returns the number of documents currently in the collection.
 func (s *Store) Count() int {
 	return s.collection.Count()

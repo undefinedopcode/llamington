@@ -2,10 +2,12 @@ package rag
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/philippgille/chromem-go"
@@ -137,6 +139,202 @@ func TestEmptyCacheDirIsInMemory(t *testing.T) {
 	// No cache directory sentinel should also select in-memory.
 	if cacheRoot("off") != "" || cacheRoot("none") != "" || cacheRoot("") != "" {
 		t.Error("disable sentinels should map to in-memory")
+	}
+}
+
+// --- persistent sync: store-based reconciliation, batching, resume ---
+
+// flakyEmbed wraps recordingEmbed with a budget of successful embeds; calls
+// beyond the budget fail, simulating an embedding backend dying mid-index.
+// Only successful embeds are recorded.
+type flakyEmbed struct {
+	rec     recordingEmbed
+	mu      sync.Mutex
+	allowed int
+}
+
+func (f *flakyEmbed) newFunc(model, url string) chromem.EmbeddingFunc {
+	inner := f.rec.newFunc(model, url)
+	return func(ctx context.Context, text string) ([]float32, error) {
+		f.mu.Lock()
+		ok := f.allowed > 0
+		if ok {
+			f.allowed--
+		}
+		f.mu.Unlock()
+		if !ok {
+			return nil, fmt.Errorf("simulated embed failure")
+		}
+		return inner(ctx, text)
+	}
+}
+
+// syncTestConfig returns a persistent-cache config with sequential embedding,
+// so persisted-document counts under simulated failures stay predictable.
+func syncTestConfig(cacheDir string) Config {
+	return Config{
+		Enabled:          true,
+		EmbeddingModel:   "granite-embedding",
+		MaxFragments:     3,
+		MinSimilarity:    0,
+		ChunkSize:        DefaultChunkSize,
+		CacheDir:         cacheDir,
+		EmbedConcurrency: 1,
+	}
+}
+
+// writeSections writes a LLAMINGTON.md with n distinct small sections.
+func writeSections(t *testing.T, projectDir string, n int) {
+	t.Helper()
+	var sb strings.Builder
+	sb.WriteString("# Project\n\n")
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&sb, "## Section %d\ncontent number %d about topic %d\n\n", i, i, i)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "LLAMINGTON.md"), []byte(sb.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestSidecarLossDoesNotReembed covers the stranded-store case: the vectors
+// are persisted but the sidecar checkpoint is missing. Reconciliation against
+// the store's own hash metadata must recognize every document and embed
+// nothing.
+func TestSidecarLossDoesNotReembed(t *testing.T) {
+	ctx := context.Background()
+	projectDir := t.TempDir()
+	cacheDir := t.TempDir()
+	writeSections(t, projectDir, 3)
+
+	rec1 := &recordingEmbed{}
+	m1 := NewManager(syncTestConfig(cacheDir))
+	m1.newEmbeddingFunc = rec1.newFunc
+	if err := m1.Load(ctx, projectDir); err != nil {
+		t.Fatalf("first Load: %v", err)
+	}
+	if len(rec1.all()) == 0 {
+		t.Fatal("expected embeds on cold load")
+	}
+	c1 := m1.store.Count()
+
+	if err := os.Remove(filepath.Join(m1.storeDir, sidecarName)); err != nil {
+		t.Fatalf("remove sidecar: %v", err)
+	}
+
+	rec2 := &recordingEmbed{}
+	m2 := NewManager(syncTestConfig(cacheDir))
+	m2.newEmbeddingFunc = rec2.newFunc
+	if err := m2.Load(ctx, projectDir); err != nil {
+		t.Fatalf("second Load: %v", err)
+	}
+	if n := len(rec2.all()); n != 0 {
+		t.Errorf("lost sidecar caused %d re-embeds, want 0", n)
+	}
+	if !m2.Enabled() {
+		t.Error("expected manager enabled after sidecar loss")
+	}
+	if got := m2.store.Count(); got != c1 {
+		t.Errorf("doc count = %d, want %d", got, c1)
+	}
+	// The sidecar is rewritten so stale deletion works again next load.
+	if _, err := os.Stat(filepath.Join(m2.storeDir, sidecarName)); err != nil {
+		t.Errorf("sidecar not rewritten: %v", err)
+	}
+}
+
+// TestInterruptedIndexResumes simulates the embedding backend dying partway
+// through a cold index. The failed load disables RAG for that session, but the
+// documents chromem already persisted are recognized on the next load, which
+// embeds only the remainder.
+func TestInterruptedIndexResumes(t *testing.T) {
+	ctx := context.Background()
+	projectDir := t.TempDir()
+	cacheDir := t.TempDir()
+	writeSections(t, projectDir, 3)
+
+	// First load: backend dies after 5 embeds. The whole (single) batch fails,
+	// nothing is recorded as present, and RAG is disabled for the session.
+	flaky := &flakyEmbed{allowed: 5}
+	m1 := NewManager(syncTestConfig(cacheDir))
+	m1.newEmbeddingFunc = flaky.newFunc
+	if err := m1.Load(ctx, projectDir); err != nil {
+		t.Fatalf("first Load: %v", err) // Load swallows sync errors
+	}
+	if m1.Enabled() {
+		t.Error("expected manager disabled when nothing usable was indexed")
+	}
+	c1 := m1.store.Count()
+	if c1 == 0 {
+		t.Fatal("expected some documents persisted before the failure")
+	}
+
+	// Second load with a healthy backend: only the remainder is embedded.
+	rec2 := &recordingEmbed{}
+	m2 := NewManager(syncTestConfig(cacheDir))
+	m2.newEmbeddingFunc = rec2.newFunc
+	if err := m2.Load(ctx, projectDir); err != nil {
+		t.Fatalf("second Load: %v", err)
+	}
+	if !m2.Enabled() {
+		t.Fatal("expected manager enabled after resumed load")
+	}
+	final := m2.store.Count()
+	if final <= c1 {
+		t.Fatalf("expected resumed load to grow the store: %d -> %d", c1, final)
+	}
+	if n := len(rec2.all()); n != final-c1 {
+		t.Errorf("resumed load embedded %d fragments, want %d (persisted work re-done)", n, final-c1)
+	}
+}
+
+// TestPartialBatchFailureKeepsSessionFunctional uses a document set spanning
+// multiple batches. A later batch fails, but the completed batches keep the
+// session functional, and the next load embeds only what is missing.
+func TestPartialBatchFailureKeepsSessionFunctional(t *testing.T) {
+	ctx := context.Background()
+	projectDir := t.TempDir()
+	cacheDir := t.TempDir()
+	writeSections(t, projectDir, syncBatchSize+20) // guarantees >1 batch
+
+	flaky := &flakyEmbed{allowed: syncBatchSize + 6} // dies inside batch 2
+	m1 := NewManager(syncTestConfig(cacheDir))
+	m1.newEmbeddingFunc = flaky.newFunc
+	if err := m1.Load(ctx, projectDir); err != nil {
+		t.Fatalf("first Load: %v", err)
+	}
+	if !m1.Enabled() {
+		t.Fatal("expected manager functional after partial index")
+	}
+	c1 := m1.store.Count()
+	if c1 < syncBatchSize {
+		t.Fatalf("expected at least the first batch persisted, got %d", c1)
+	}
+	if len(m1.fragments) <= c1 {
+		t.Fatalf("test setup: expected missing fragments, fragments=%d persisted=%d", len(m1.fragments), c1)
+	}
+
+	// A query against the partial index still works (k is clamped to Count).
+	// The backend recovers enough to embed the query text itself.
+	flaky.mu.Lock()
+	flaky.allowed = 1
+	flaky.mu.Unlock()
+	if out := m1.Query(ctx, "content topic", 3); out == "" {
+		t.Error("expected query results from partial index")
+	}
+
+	// Next load completes the index, embedding only the missing fragments.
+	rec2 := &recordingEmbed{}
+	m2 := NewManager(syncTestConfig(cacheDir))
+	m2.newEmbeddingFunc = rec2.newFunc
+	if err := m2.Load(ctx, projectDir); err != nil {
+		t.Fatalf("second Load: %v", err)
+	}
+	final := m2.store.Count()
+	if final != len(m2.fragments) {
+		t.Errorf("expected complete index, count=%d fragments=%d", final, len(m2.fragments))
+	}
+	if n := len(rec2.all()); n != final-c1 {
+		t.Errorf("completion load embedded %d fragments, want %d", n, final-c1)
 	}
 }
 

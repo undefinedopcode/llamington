@@ -258,12 +258,20 @@ func (m *Manager) Load(ctx context.Context, projectDir string) error {
 	return nil
 }
 
+// syncBatchSize is the number of documents embedded per AddDocuments call
+// during a persistent sync. chromem persists each document as it is added, so
+// every completed batch is durable; batching bounds how much progress tracking
+// a mid-run failure or interruption can lose.
+const syncBatchSize = 64
+
 // syncDocuments reconciles the store's contents with the desired document set.
 // For an in-memory store (no cache dir) it simply embeds everything. For a
-// persistent store it consults the on-disk hash sidecar and re-embeds only new
-// or changed fragments, deletes stale ones, and rewrites the sidecar — so cold
-// starts and /rag reload stay correct while unchanged fragments are never
-// re-embedded.
+// persistent store the store itself is the source of truth: each persisted
+// document carries its content hash in metadata, so a fragment whose stored
+// hash matches is already embedded and current — even when a previous run was
+// interrupted before it finished. Only new or changed fragments are embedded
+// (in batches, so partial progress survives), stale ones are deleted via the
+// sidecar's ID roster, and the sidecar is rewritten with what is now present.
 func (m *Manager) syncDocuments(ctx context.Context, docs []chromem.Document, desired map[string]string) error {
 	if m.storeDir == "" {
 		// In-memory: nothing persisted, embed the full set.
@@ -273,9 +281,10 @@ func (m *Manager) syncDocuments(ctx context.Context, docs []chromem.Document, de
 		return m.store.AddDocuments(ctx, docs, m.embedConcurrency())
 	}
 
-	prev := m.readSidecar()
-
 	// Delete fragments that are no longer desired (removed sections/files).
+	// chromem cannot enumerate a collection, so the sidecar's ID roster is the
+	// only record of what past runs stored; this is its sole remaining role.
+	prev := m.readSidecar()
 	var stale []string
 	for id := range prev {
 		if _, ok := desired[id]; !ok {
@@ -288,21 +297,56 @@ func (m *Manager) syncDocuments(ctx context.Context, docs []chromem.Document, de
 		}
 	}
 
-	// Embed only new or changed fragments (hash differs from the sidecar).
+	// Reconcile against the store, not the sidecar: a document already
+	// persisted with the desired hash needs no work, regardless of whether any
+	// previous run got as far as recording it.
 	var changed []chromem.Document
+	present := make(map[string]string, len(docs))
 	for _, d := range docs {
-		if prev[d.ID] != desired[d.ID] {
-			changed = append(changed, d)
+		if existing, err := m.store.GetByID(ctx, d.ID); err == nil && existing.Metadata["hash"] == desired[d.ID] {
+			present[d.ID] = desired[d.ID]
+			continue
 		}
+		changed = append(changed, d)
 	}
-	if len(changed) > 0 {
-		if err := m.store.AddDocuments(ctx, changed, m.embedConcurrency()); err != nil {
-			return fmt.Errorf("embed changed documents: %w", err)
+
+	// Embed in batches. A failing batch is logged and skipped rather than
+	// aborting the sync — its documents are retried on the next Load — so one
+	// transient backend error cannot discard the whole run's progress.
+	var failed int
+	var lastErr error
+	for start := 0; start < len(changed); start += syncBatchSize {
+		end := start + syncBatchSize
+		if end > len(changed) {
+			end = len(changed)
+		}
+		batch := changed[start:end]
+		if err := m.store.AddDocuments(ctx, batch, m.embedConcurrency()); err != nil {
+			failed += len(batch)
+			lastErr = err
+			slog.Warn("RAG: batch embed failed, will retry next load", "size", len(batch), "error", err)
+			if ctx.Err() != nil {
+				break
+			}
+			continue
+		}
+		for _, d := range batch {
+			present[d.ID] = desired[d.ID]
 		}
 	}
 
-	m.writeSidecar(desired)
-	slog.Debug("RAG cache sync", "reused", len(docs)-len(changed), "reembedded", len(changed), "deleted", len(stale))
+	// Failed IDs are omitted from the sidecar; they are not in the store.
+	m.writeSidecar(present)
+
+	if failed > 0 && len(present) == 0 {
+		// Nothing usable is in the store — the embedding backend is down.
+		return fmt.Errorf("embed documents: %w", lastErr)
+	}
+	if failed > 0 {
+		slog.Warn("RAG: partial index, missing fragments retry next load",
+			"indexed", len(present), "failed", failed, "error", lastErr)
+	}
+	slog.Debug("RAG cache sync", "reused", len(docs)-len(changed), "reembedded", len(changed)-failed, "failed", failed, "deleted", len(stale))
 	return nil
 }
 
@@ -409,8 +453,9 @@ func fragmentHash(id, embedded, model, docPrefix string) string {
 }
 
 // readSidecar loads the ID -> hash map recorded for the persistent store. A
-// missing or corrupt sidecar yields an empty map, which forces a full re-embed
-// (safe: worst case we recompute vectors we already had).
+// missing or corrupt sidecar yields an empty map — harmless for embedding
+// (syncDocuments reconciles against the store itself), it only means stale
+// documents from removed sections/files cannot be identified for deletion.
 func (m *Manager) readSidecar() map[string]string {
 	if m.storeDir == "" {
 		return nil
@@ -475,9 +520,14 @@ const contextInstruction = "Reference material retrieved for this task. Use what
 // retrieve embeds the query text with the model's query task prefix and runs a
 // nearest-neighbor search. Callers must hold at least a read lock.
 func (m *Manager) retrieve(ctx context.Context, text string, k int) ([]chromem.Result, error) {
-	// QueryEmbedding requires 0 < nResults <= number of documents.
+	// QueryEmbedding requires 0 < nResults <= number of documents. The store
+	// can hold fewer documents than there are fragments after a partial index,
+	// so clamp to both.
 	if k > len(m.fragments) {
 		k = len(m.fragments)
+	}
+	if c := m.store.Count(); k > c {
+		k = c
 	}
 	if k < 1 {
 		k = 1

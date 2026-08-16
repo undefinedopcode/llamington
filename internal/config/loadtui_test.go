@@ -171,7 +171,7 @@ func TestLoadTUIExplicitPathNoLegacyFallback(t *testing.T) {
 // TestModelConfigResolveAPIKeyDelegates verifies ModelConfig.ResolveAPIKey uses
 // the shared resolver (including the anthropic branch the old copy lacked).
 func TestModelConfigResolveAPIKeyDelegates(t *testing.T) {
-	for _, k := range []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "MISTRAL_API_KEY", APIKeyEnvVar} {
+	for _, k := range []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "MISTRAL_API_KEY", "XAI_API_KEY", APIKeyEnvVar} {
 		t.Setenv(k, "")
 	}
 	t.Setenv("ANTHROPIC_API_KEY", "ak")
@@ -192,7 +192,7 @@ func TestModelConfigResolveAPIKeyDelegates(t *testing.T) {
 // top-level agent fields while preserving other sections, applying the /v1
 // strip and key resolution.
 func TestForModelFoldsActiveModel(t *testing.T) {
-	for _, k := range []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "MISTRAL_API_KEY", APIKeyEnvVar} {
+	for _, k := range []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "MISTRAL_API_KEY", "XAI_API_KEY", APIKeyEnvVar} {
 		t.Setenv(k, "")
 	}
 	t.Setenv("OPENAI_API_KEY", "ok")

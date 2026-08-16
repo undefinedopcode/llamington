@@ -26,6 +26,8 @@ func DefaultProviderURL(modelSpec string) string {
 		return "https://api.mistral.ai"
 	case strings.HasPrefix(modelSpec, "anthropic:"):
 		return "https://api.anthropic.com"
+	case strings.HasPrefix(modelSpec, "xai:"):
+		return "https://api.x.ai"
 	default:
 		return "http://localhost:11434"
 	}
@@ -33,8 +35,8 @@ func DefaultProviderURL(modelSpec string) string {
 
 // NewProvider is the single factory for constructing an LLM Provider from a
 // model spec, a provider base URL, and an API key. It is the one place that
-// parses the "provider:" prefix (ollama: / openai: / anthropic: / mistral:) and
-// reconciles it with URL-based heuristics.
+// parses the "provider:" prefix (ollama: / openai: / anthropic: / mistral: /
+// xai:) and reconciles it with URL-based heuristics.
 //
 // Selection rules (order matters — Claude Code is checked first because it
 // wraps the CLI rather than an HTTP endpoint; then Anthropic before OpenAI
@@ -43,8 +45,8 @@ func DefaultProviderURL(modelSpec string) string {
 //
 //   - claude: / claude-code: prefix                          -> Claude Code CLI
 //   - anthropic: prefix, or a URL containing "anthropic.com" -> Anthropic
-//   - openai:/mistral: prefix, or a URL containing "openai.com",
-//     "mistral.ai", or "/v1"                                  -> OpenAI-compatible
+//   - openai:/mistral:/xai: prefix, or a URL containing "openai.com",
+//     "mistral.ai", "api.x.ai", or "/v1"                     -> OpenAI-compatible
 //   - otherwise                                               -> Ollama
 //
 // If providerURL is empty, it is defaulted from the model spec via
@@ -77,8 +79,10 @@ func NewProvider(modelSpec, providerURL, apiKey string) (Provider, error) {
 		return NewAnthropicProvider(providerURL, apiKey), nil
 	case strings.HasPrefix(modelSpec, "openai:") ||
 		strings.HasPrefix(modelSpec, "mistral:") ||
+		strings.HasPrefix(modelSpec, "xai:") ||
 		strings.Contains(providerURL, "openai.com") ||
 		strings.Contains(providerURL, "mistral.ai") ||
+		strings.Contains(providerURL, "api.x.ai") ||
 		strings.Contains(providerURL, "/v1"):
 		return NewOpenAIProvider(providerURL, apiKey), nil
 	default:

@@ -769,6 +769,7 @@ const APIKeyEnvVar = "OLLAMA_ACP_API_KEY"
 //   - anthropic:* -> ANTHROPIC_API_KEY
 //   - mistral:* -> MISTRAL_API_KEY
 //   - openai:* -> OPENAI_API_KEY
+//   - xai:* -> XAI_API_KEY
 //
 // As a final, provider-agnostic fallback it reads OLLAMA_ACP_API_KEY, which the
 // TUI spawn path uses to hand the key to the child process via its environment.
@@ -787,6 +788,10 @@ func ResolveAPIKey(model, apiKey string) string {
 		}
 	case strings.HasPrefix(model, "openai:"):
 		if v := os.Getenv("OPENAI_API_KEY"); v != "" {
+			return v
+		}
+	case strings.HasPrefix(model, "xai:"):
+		if v := os.Getenv("XAI_API_KEY"); v != "" {
 			return v
 		}
 	}

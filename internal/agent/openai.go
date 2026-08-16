@@ -294,6 +294,7 @@ func (p *OpenAIProvider) buildRequest(req *ChatRequest, stream bool) *openaiRequ
 	// Strip provider prefix if present
 	model := strings.TrimPrefix(req.Model, "openai:")
 	model = strings.TrimPrefix(model, "mistral:")
+	model = strings.TrimPrefix(model, "xai:")
 
 	openaiReq := &openaiRequest{
 		Model:       model,

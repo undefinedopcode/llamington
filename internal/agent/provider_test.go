@@ -39,11 +39,14 @@ func TestNewProvider(t *testing.T) {
 		// openai: has no special default URL, so it falls back to localhost and
 		// then the OpenAI provider appends /v1.
 		{"openai prefix default", "openai:gpt-4o", "", "openai", "http://localhost:11434/v1"},
+		// xai: defaults to the xAI API (OpenAI-compatible endpoint).
+		{"xai prefix default", "xai:grok-4.6", "", "openai", "https://api.x.ai/v1"},
 
 		// URL heuristics select the provider when there's no known prefix.
 		{"url anthropic.com", "some-model", "https://api.anthropic.com", "anthropic", "https://api.anthropic.com"},
 		{"url openai.com", "some-model", "https://api.openai.com", "openai", "https://api.openai.com/v1"},
 		{"url mistral.ai", "some-model", "https://api.mistral.ai", "openai", "https://api.mistral.ai/v1"},
+		{"url api.x.ai", "some-model", "https://api.x.ai", "openai", "https://api.x.ai/v1"},
 		{"url /v1 broad match", "some-model", "http://box:8080/v1", "openai", "http://box:8080/v1"},
 
 		// Anthropic is checked before OpenAI: an anthropic.com URL must not be
@@ -100,6 +103,7 @@ func TestDefaultProviderURL(t *testing.T) {
 	}{
 		{"mistral:large", "https://api.mistral.ai"},
 		{"anthropic:claude", "https://api.anthropic.com"},
+		{"xai:grok-4.6", "https://api.x.ai"},
 		{"openai:gpt-4o", "http://localhost:11434"},
 		{"llama3", "http://localhost:11434"},
 		{"ollama:llama3", "http://localhost:11434"},

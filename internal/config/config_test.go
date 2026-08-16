@@ -257,7 +257,7 @@ func TestLoadExpandsTildePath(t *testing.T) {
 
 func TestResolveAPIKey(t *testing.T) {
 	// Isolate provider-specific and fallback env vars for this test.
-	for _, k := range []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "MISTRAL_API_KEY", APIKeyEnvVar} {
+	for _, k := range []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "MISTRAL_API_KEY", "XAI_API_KEY", APIKeyEnvVar} {
 		t.Setenv(k, "")
 	}
 
@@ -277,6 +277,12 @@ func TestResolveAPIKey(t *testing.T) {
 	t.Setenv("ANTHROPIC_API_KEY", "anthropic-key")
 	if got := ResolveAPIKey("anthropic:claude", ""); got != "anthropic-key" {
 		t.Errorf("anthropic env: got %q, want %q", got, "anthropic-key")
+	}
+
+	// xAI uses XAI_API_KEY (matches the xAI docs convention).
+	t.Setenv("XAI_API_KEY", "xai-key")
+	if got := ResolveAPIKey("xai:grok-4.6", ""); got != "xai-key" {
+		t.Errorf("xai env: got %q, want %q", got, "xai-key")
 	}
 
 	// Dedicated fallback var is used for providers without a specific var

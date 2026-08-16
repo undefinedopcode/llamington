@@ -79,6 +79,13 @@ type Manager struct {
 	enabled   bool
 	loadErr   error
 
+	// injected records fragment IDs already returned by Query on this manager
+	// (one manager per session), so later turns don't re-inject content the
+	// model already has in history. Guarded by injectedMu (not mu: Query holds
+	// mu.RLock while mutating it). Cleared by Reload.
+	injectedMu sync.Mutex
+	injected   map[string]struct{}
+
 	// newEmbeddingFunc builds the base (un-prefixed) embedding func for a model
 	// and URL. Defaults to Ollama; overridable in tests to avoid a live server.
 	newEmbeddingFunc func(model, url string) chromem.EmbeddingFunc
@@ -568,7 +575,11 @@ func (m *Manager) rankFragments(results []chromem.Result, query string) []ranked
 }
 
 // Query retrieves the most relevant fragments for a given prompt.
-// Returns formatted context string to prepend to the system prompt.
+// Returns a formatted context string to prepend to the user message.
+// Fragments returned by an earlier Query on this manager are skipped (they are
+// already in the conversation history), near-duplicate fragments are collapsed
+// to the highest-ranked copy, and adjacent chunks of the same source have their
+// shared overlap region rendered only once.
 func (m *Manager) Query(ctx context.Context, prompt string, topK int) string {
 	if !m.enabled || m.store == nil {
 		return ""
@@ -604,6 +615,10 @@ func (m *Manager) Query(ctx context.Context, prompt string, topK int) string {
 			survivors = append(survivors, rf)
 		}
 	}
+	// Dedup before topK/cutoff so dropped fragments free slots for fresh
+	// candidates from the queryK over-fetch.
+	survivors = m.dropInjected(survivors)
+	survivors = dropNearDuplicates(survivors)
 	survivors = adaptiveCutoff(survivors, topK)
 
 	if len(survivors) == 0 {
@@ -611,12 +626,12 @@ func (m *Manager) Query(ctx context.Context, prompt string, topK int) string {
 	}
 
 	// r.Content already begins with the "## <Section>" heading because embedText
-	// embeds heading+content, so return it as-is (no doubling).
+	// embeds heading+content, so render it as-is (no doubling); renderContents
+	// only trims duplicated overlap between adjacent chunks.
 	parts := make([]string, 0, len(survivors)+1)
 	parts = append(parts, contextInstruction)
-	for _, rf := range survivors {
-		parts = append(parts, rf.result.Content)
-	}
+	parts = append(parts, renderContents(survivors)...)
+	m.markInjected(survivors)
 	return strings.Join(parts, "\n\n")
 }
 
@@ -814,6 +829,11 @@ func (m *Manager) Reload(ctx context.Context, projectDir string) error {
 	m.enabled = m.config.Enabled
 	m.loadErr = nil
 	m.mu.Unlock()
+
+	// Fragment content may have changed on disk, so the injected-ID record no
+	// longer describes what the model has seen; allow everything to be
+	// re-injected.
+	m.resetInjected()
 
 	return m.Load(ctx, projectDir)
 }

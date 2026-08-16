@@ -2292,8 +2292,10 @@ func (b *Bridge) ListModels() ([]string, error) {
 
 	isOpenAI := strings.HasPrefix(b.model, "openai:") ||
 		strings.HasPrefix(b.model, "mistral:") ||
+		strings.HasPrefix(b.model, "xai:") ||
 		strings.Contains(providerURL, "openai.com") ||
 		strings.Contains(providerURL, "mistral.ai") ||
+		strings.Contains(providerURL, "api.x.ai") ||
 		strings.Contains(providerURL, "/v1")
 
 	if isAnthropic {

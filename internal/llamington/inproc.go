@@ -44,6 +44,16 @@ func WithCronScheduler(s bridge.CronScheduler) InProcessOption {
 	return func(e *core.Engine) { e.SetCronScheduler(s) }
 }
 
+// WithWorkflowStore injects a shared workflow engine into the in-process engine
+// so the bridge's built-in workflow.* tools are enabled. Pass nil (or omit the
+// option) to leave the workflow tools disabled. The engine does not own the
+// store; the caller is responsible for its lifecycle. Step execution inside
+// the workflow engine reuses the subagent runner, so WithSubagentRunner should
+// also be applied when prompt-action states are desired.
+func WithWorkflowStore(s bridge.WorkflowStore) InProcessOption {
+	return func(e *core.Engine) { e.SetWorkflowStore(s) }
+}
+
 // WithCronManager injects a cron/scheduled-prompt manager into the in-process
 // engine, wires its fire callback to the engine's EnqueueCronPrompt (so a
 // fired schedule runs as a full agent turn in its owning session), and starts

@@ -10,11 +10,13 @@ import (
 	"syscall"
 
 	"github.com/undefinedopcode/ollama-acp/internal/artifacts"
+	"github.com/undefinedopcode/ollama-acp/internal/bridge"
 	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/internal/core"
 	"github.com/undefinedopcode/ollama-acp/internal/cron"
 	"github.com/undefinedopcode/ollama-acp/internal/mcpserver"
 	"github.com/undefinedopcode/ollama-acp/internal/transport"
+	"github.com/undefinedopcode/ollama-acp/internal/workflows"
 )
 
 func main() {
@@ -78,9 +80,10 @@ func main() {
 	// unless the config disables it (MaxSubagentDepth == 0). The runner wraps a
 	// SessionRegistry over the same config; self-injection lets subagents nest
 	// up to the configured depth.
+	var runner bridge.SubagentRunner
 	if cfg.MaxSubagentDepth > 0 {
 		registry := mcpserver.NewSessionRegistry(cfg)
-		runner := mcpserver.NewSubagentRunner(registry)
+		runner = mcpserver.NewSubagentRunner(registry)
 		registry.SetSubagentRunner(runner)
 		engine.SetSubagentRunner(runner)
 	}
@@ -132,6 +135,30 @@ func main() {
 	}
 	if cronMgr != nil {
 		defer cronMgr.Close()
+	}
+
+	// Enable the built-in workflow.* tools by injecting a shared workflow
+	// engine, unless the config disables it. Step execution reuses the
+	// subagent runner (constructed above), so workflow prompt-action states
+	// run as in-process child sessions. When the subagent runner is nil
+	// (MaxSubagentDepth == 0), the workflow tools are still registered but
+	// prompt-action states fail at run time; noop/router workflows work.
+	if cfg.Workflows != nil && cfg.Workflows.Enabled {
+		wfEngine := workflows.NewEngine(cfg.Workflows.ToWorkflows(), nil)
+		cwd, err := os.Getwd()
+		if err != nil {
+			cwd = ""
+		}
+		if err := wfEngine.Open(context.Background(), cwd); err != nil {
+			slog.Warn("workflow engine open failed", "error", err)
+		} else {
+			// Wire the step runner adapter so prompt-action states can spawn
+			// subagents via the already-constructed SubagentRunner.
+			if runner != nil {
+				wfEngine.SetStepRunner(bridge.NewWorkflowStepRunner(runner, 1))
+			}
+			engine.SetWorkflowStore(wfEngine)
+		}
 	}
 
 	// Setup context with cancellation

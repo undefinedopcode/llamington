@@ -28,6 +28,7 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/rag"
 	"github.com/undefinedopcode/ollama-acp/internal/session"
 	"github.com/undefinedopcode/ollama-acp/internal/transport"
+	"github.com/undefinedopcode/ollama-acp/internal/workflows"
 )
 
 // BridgeConfig holds configuration for creating a Bridge.
@@ -66,6 +67,14 @@ type BridgeConfig struct {
 	// prompts via the engine's per-session prompt queue. Nil hides the cron
 	// tools.
 	CronScheduler CronScheduler
+
+	// WorkflowStore, when non-nil, enables the built-in workflow.* tools that
+	// start and manage stateful, resumable agent workflows. The composition
+	// root constructs the shared *workflows.Engine and injects it here. Step
+	// execution reuses the subagent runner; when SubagentRunner is nil the
+	// workflow tools are still registered but prompt-action states fail at run
+	// time (noop/router workflows still work). Nil hides the workflow tools.
+	WorkflowStore WorkflowStore
 }
 
 // Bridge connects ACP client capabilities to the Agent.
@@ -131,6 +140,13 @@ type Bridge struct {
 	// composition root) to enqueue prompts into the owning session. Nil hides
 	// the cron tools.
 	cronScheduler CronScheduler
+
+	// workflowStore, when non-nil, backs the built-in workflow.* tools that
+	// start and manage stateful, resumable agent workflows. It is a shared
+	// instance (one per process) injected by the composition root via
+	// BridgeConfig.WorkflowStore. Step execution reuses the subagent runner.
+	// Nil hides the workflow tools.
+	workflowStore WorkflowStore
 }
 
 // SubagentRunner drives in-process child agent sessions on behalf of the
@@ -258,6 +274,31 @@ type CronScheduler interface {
 	Resume(ctx context.Context, id string) error
 }
 
+// WorkflowStore is the bridge-side interface for the workflow engine. It is
+// satisfied by *workflows.Engine; the interface lives here (in the bridge
+// package) so the core engine can hold and inject it without importing
+// internal/workflows — mirroring the ArtifactStore / CronScheduler seams. The
+// bridge uses it to build the workflow.* tools.
+type WorkflowStore interface {
+	// Open initializes the store against a project directory. Called once per
+	// session with the session's CWD (for project-local definition loading).
+	// Idempotent when already open for an equivalent dir.
+	Open(ctx context.Context, projectDir string) error
+	// Enabled reports whether the store is usable.
+	Enabled() bool
+	// Diagnostic returns a short status string (named to avoid clashing with
+	// the Status instance-lookup method on *workflows.Engine).
+	Diagnostic() string
+	// Start begins a new instance of the named workflow with the given inputs.
+	Start(ctx context.Context, args workflows.StartArgs) (*workflows.Instance, error)
+	// Status returns a snapshot of an instance by id.
+	Status(ctx context.Context, id string) (*workflows.Instance, error)
+	// List returns a summary of all known instances.
+	List(ctx context.Context) ([]workflows.Summary, error)
+	// Cancel marks a running instance cancelled.
+	Cancel(ctx context.Context, id string) error
+}
+
 // planReminderInterval is the cadence for re-appending the plan reminder: the
 // reminder is appended at most once per this many tool results while the plan
 // is unchanged. A plan change (or a result that doesn't yet echo the plan)
@@ -297,6 +338,7 @@ func NewBridge(handler *transport.Handler, cfg BridgeConfig) *Bridge {
 		maxSubagentDepth:  cfg.MaxSubagentDepth,
 		artifactStore:     cfg.ArtifactStore,
 		cronScheduler:    cfg.CronScheduler,
+		workflowStore:    cfg.WorkflowStore,
 	}
 	b.init()
 	return b
@@ -740,6 +782,28 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 				b.createCronPauseTool(b.cronScheduler),
 				b.createCronResumeTool(b.cronScheduler),
 				b.createCronDeleteTool(b.cronScheduler),
+			)
+		}
+	}
+
+	// Initialize the workflow store if a shared engine was injected. The store
+	// is shared process-wide (one engine per process), so Open is idempotent;
+	// we call it per session to load project-local workflow definitions for
+	// this session's CWD. Step execution reuses the subagent runner, so the
+	// workflow tools are registered when the store is present even if the
+	// runner is nil (prompt-action states fail at run time; noop/router
+	// workflows still work).
+	if b.workflowStore != nil && b.workflowStore.Enabled() {
+		if err := b.workflowStore.Open(ctx, sess.CWD); err != nil {
+			slog.Warn("workflow initialization failed", "error", err)
+		}
+		if b.workflowStore.Enabled() {
+			slog.Debug("workflows enabled for session", "session", sess.ID, "status", b.workflowStore.Diagnostic())
+			tools = append(tools,
+				b.createWorkflowStartTool(b.workflowStore, sess.CWD),
+				b.createWorkflowStatusTool(b.workflowStore),
+				b.createWorkflowListTool(b.workflowStore),
+				b.createWorkflowCancelTool(b.workflowStore),
 			)
 		}
 	}

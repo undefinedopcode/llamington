@@ -119,6 +119,15 @@ var defaultToolKinds = map[string]acp.ToolKind{
 	"cron_resume":   acp.ToolKindEdit,
 	"cron_delete":   acp.ToolKindDelete,
 
+	// Workflow — start/cancel mutate the workflow store (gated); status/list
+	// are read-only. A started workflow's step actions run as subagents that
+	// enforce their own permissions, so starting a workflow carries no extra
+	// risk beyond "the agent decided to run a codified process".
+	"workflow_status": acp.ToolKindRead,
+	"workflow_list":   acp.ToolKindRead,
+	"workflow_start":  acp.ToolKindEdit,
+	"workflow_cancel": acp.ToolKindEdit,
+
 	// Kate editor MCP tools
 	"kate__katecode_read":      acp.ToolKindRead,
 	"kate__katecode_documents": acp.ToolKindRead,

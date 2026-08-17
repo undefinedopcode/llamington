@@ -1,0 +1,262 @@
+// Package workflows provides a stateful, resumable workflow orchestration layer
+// for Llamington agents. A workflow definition is a directed graph of states;
+// a workflow instance is one run carrying a mutable context bag that flows
+// between states. Each state has an on_enter action (an agent prompt run via a
+// StepRunner, or a no-op) and ordered transitions with optional when
+// conditions. The engine loops enter → action → evaluate transitions → next
+// state until a terminal state is reached.
+//
+// The package mirrors internal/artifacts and internal/cron in structure. The
+// Engine implements bridge.WorkflowStore (the interface defined in
+// internal/bridge so core never imports this package — mirroring the
+// ArtifactStore / CronScheduler seams). Step execution reuses the in-process
+// session stack through a narrow StepRunner interface; the bridge provides an
+// adapter from its SubagentRunner.
+//
+// Phase 1 scope: in-memory engine, prompt/noop actions, deterministic
+// expression conditions, Start/Status/List/Cancel. Persistence, fanout, gates,
+// and triggers land in later phases.
+package workflows
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// ActionKind classifies what a state's on_enter action does.
+type ActionKind string
+
+const (
+	// ActionPrompt runs an agent prompt in a child session via the StepRunner.
+	ActionPrompt ActionKind = "prompt"
+	// ActionNoop does nothing — used for start/done/router states.
+	ActionNoop ActionKind = "noop"
+)
+
+// CaptureMode controls how a prompt action's output is parsed into the context.
+type CaptureMode string
+
+const (
+	// CaptureText stores the raw assistant text.
+	CaptureText CaptureMode = "text"
+	// CaptureJSON parses the assistant text as JSON into the context key.
+	CaptureJSON CaptureMode = "json"
+)
+
+// InputDef describes one named workflow input.
+type InputDef struct {
+	Name    string `yaml:"name"`
+	Type    string `yaml:"type"`
+	Default any    `yaml:"default"`
+}
+
+// CaptureSpec describes how an action's result is written into the context bag.
+type CaptureSpec struct {
+	As   string      `yaml:"as"`   // dotted context path, e.g. context.outdated
+	Parse CaptureMode `yaml:"parse"` // "text" (default) or "json"
+}
+
+// Action is the on_enter body of a state.
+type Action struct {
+	Kind         ActionKind  `yaml:"-"`
+	Prompt       string      `yaml:"prompt"`
+	Capture      *CaptureSpec `yaml:"capture"`
+	ToolsAllowed []string    `yaml:"tools_allowed"`
+
+	// Noop is set when the YAML used { tool: "noop" } — encoded via a tool
+	// field rather than a kind field for ergonomic YAML.
+	Tool string `yaml:"tool"`
+}
+
+// Transition is one edge from a state. The first matching when-condition wins.
+type Transition struct {
+	To   string `yaml:"to"`
+	When string `yaml:"when"` // empty = unconditional
+}
+
+// GateSpec blocks the loop for human input. Phase 1: parsed but not yet
+// enforced (gates land in Phase 3).
+type GateSpec struct {
+	Ask     string   `yaml:"ask"`
+	Options []string `yaml:"options"`
+	Default string   `yaml:"default"`
+}
+
+// State is one node in the workflow graph.
+type State struct {
+	OnEnter     Action       `yaml:"on_enter"`
+	Transitions []Transition `yaml:"transitions"`
+	Gate        *GateSpec    `yaml:"gate"`
+	Terminal    bool         `yaml:"terminal"`
+}
+
+// Workflow is a parsed, validated workflow definition.
+type Workflow struct {
+	Name        string           `yaml:"name"`
+	Description string           `yaml:"description"`
+	Inputs      []InputDef       `yaml:"inputs"`
+	Context     map[string]any   `yaml:"context"`
+	States      map[string]State `yaml:"states"`
+	StartState  string           `yaml:"-"` // resolved during validation
+
+	// rawStates preserves insertion order from YAML so error messages and
+	// listing output are stable. yaml.v3 does not preserve map order into a
+	// Go map, so this is populated from the raw node during Parse.
+	stateOrder []string
+}
+
+// Validate checks the definition for structural correctness and resolves the
+// start state (the first state in document order that is not terminal). It
+// returns an error describing the first problem found.
+func (w *Workflow) Validate() error {
+	if w.Name == "" {
+		return fmt.Errorf("workflow: name is required")
+	}
+	if len(w.States) == 0 {
+		return fmt.Errorf("workflow %q: no states defined", w.Name)
+	}
+	// Every transition target must exist, and terminal states must not have
+	// transitions. Check this before start-state resolution so a terminal-
+	// with-transitions error is reported before the "no start state" error.
+	for name, s := range w.States {
+		if s.Terminal && len(s.Transitions) > 0 {
+			return fmt.Errorf("workflow %q: state %q is terminal but has transitions", w.Name, name)
+		}
+		for i, t := range s.Transitions {
+			if t.To == "" {
+				return fmt.Errorf("workflow %q: state %q transition %d has no target", w.Name, name, i)
+			}
+			if _, ok := w.States[t.To]; !ok {
+				return fmt.Errorf("workflow %q: state %q transitions to unknown state %q", w.Name, name, t.To)
+			}
+		}
+		// Validate action kind resolution.
+		if err := s.OnEnter.resolve(); err != nil {
+			return fmt.Errorf("workflow %q: state %q: %w", w.Name, name, err)
+		}
+		w.States[name] = s // write back the resolved Kind
+	}
+	// Resolve start state: first non-terminal state in document order.
+	for _, name := range w.stateOrder {
+		if s, ok := w.States[name]; ok && !s.Terminal {
+			w.StartState = name
+			break
+		}
+	}
+	if w.StartState == "" {
+		// Fall back to any non-terminal state if order was lost.
+		for name, s := range w.States {
+			if !s.Terminal {
+				w.StartState = name
+				break
+			}
+		}
+	}
+	if w.StartState == "" {
+		return fmt.Errorf("workflow %q: no non-terminal start state found", w.Name)
+	}
+	return nil
+}
+
+// resolve determines the ActionKind from the YAML fields. Either `prompt` or
+// `tool: noop` is expected; an empty action defaults to noop (useful for
+// router states that only evaluate transitions).
+func (a *Action) resolve() error {
+	if a.Prompt != "" {
+		a.Kind = ActionPrompt
+		return nil
+	}
+	switch strings.ToLower(a.Tool) {
+	case "", "noop":
+		a.Kind = ActionNoop
+		return nil
+	default:
+		return fmt.Errorf("unsupported tool action %q (Phase 1 supports only noop)", a.Tool)
+	}
+}
+
+// Parse decodes a YAML or JSON workflow definition. The format is sniffed from
+// content (YAML is a superset of JSON, so yaml.Unmarshal handles both).
+func Parse(data []byte) (*Workflow, error) {
+	var w Workflow
+	// First unmarshal into the struct for typed fields.
+	if err := yaml.Unmarshal(data, &w); err != nil {
+		return nil, fmt.Errorf("parse workflow: %w", err)
+	}
+	// Re-parse with a raw node to capture state key order (yaml.v3 preserves
+	// document order in a *yaml.Node but not in map[string]State).
+	var raw struct {
+		States yaml.Node `yaml:"states"`
+	}
+	if err := yaml.Unmarshal(data, &raw); err == nil && raw.States.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(raw.States.Content); i += 2 {
+			if key := raw.States.Content[i]; key.Kind == yaml.ScalarNode {
+				w.stateOrder = append(w.stateOrder, key.Value)
+			}
+		}
+	}
+	if w.stateOrder == nil {
+		// Fallback: alphabetical so StartState resolution is deterministic.
+		names := make([]string, 0, len(w.States))
+		for n := range w.States {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		w.stateOrder = names
+	}
+	if err := w.Validate(); err != nil {
+		return nil, err
+	}
+	return &w, nil
+}
+
+// ParseFile reads and parses a workflow definition file.
+func ParseFile(path string) (*Workflow, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read workflow %s: %w", path, err)
+	}
+	return Parse(data)
+}
+
+// LoadDir reads all *.yaml and *.yml workflow definitions from dir (and its
+// .llamington/workflows subdirectory when present). Returns a map keyed by
+// workflow name. A later definition with the same name overwrites an earlier
+// one (project-local overrides global on collision by call order).
+func LoadDir(dir string) (map[string]*Workflow, error) {
+	result := make(map[string]*Workflow)
+	if dir == "" {
+		return result, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return result, nil
+		}
+		return nil, fmt.Errorf("read workflow dir %s: %w", dir, err)
+	}
+	var paths []string
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(e.Name()))
+		if ext == ".yaml" || ext == ".yml" || ext == ".json" {
+			paths = append(paths, filepath.Join(dir, e.Name()))
+		}
+	}
+	sort.Strings(paths) // deterministic load order
+	for _, p := range paths {
+		w, err := ParseFile(p)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", p, err)
+		}
+		result[w.Name] = w
+	}
+	return result, nil
+}

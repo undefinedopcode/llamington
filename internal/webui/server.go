@@ -22,6 +22,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/undefinedopcode/ollama-acp/internal/artifacts"
+	"github.com/undefinedopcode/ollama-acp/internal/bridge"
 	"github.com/undefinedopcode/ollama-acp/internal/clientops"
 	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/internal/core"
@@ -41,7 +42,8 @@ type Server struct {
 	listener      net.Listener
 	httpSrv       *http.Server
 	upgrader      websocket.Upgrader
-	artifactStore *artifacts.Manager // shared; serves /artifact/<uuid>
+	artifactStore *artifacts.Manager   // shared; serves /artifact/<uuid>
+	workflowStore bridge.WorkflowStore // shared; backs workflow.* tools
 	mu            sync.Mutex
 	closed        bool
 }
@@ -134,6 +136,14 @@ func isLocalhostHost(host string) bool {
 // engine.SetArtifactStore so artifacts are visible process-wide.
 func (s *Server) SetArtifactStore(store *artifacts.Manager) {
 	s.artifactStore = store
+}
+
+// SetWorkflowStore injects the shared workflow engine. When set, each
+// per-connection engine gets the workflow.* tools. Must be called before
+// Listen. The same instance is injected into each engine via
+// engine.SetWorkflowStore so workflows are visible process-wide.
+func (s *Server) SetWorkflowStore(store bridge.WorkflowStore) {
+	s.workflowStore = store
 }
 
 // it binds to a random available port on localhost. Returns the actual address
@@ -351,6 +361,12 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	// visible to the others.
 	if s.artifactStore != nil {
 		engine.SetArtifactStore(s.artifactStore)
+	}
+
+	// Inject the shared workflow store so this connection's agent gets the
+	// workflow.* tools. The store is shared across all connections.
+	if s.workflowStore != nil {
+		engine.SetWorkflowStore(s.workflowStore)
 	}
 
 	// Set up the transport: two io.Pipe pairs connecting the engine to our

@@ -6,6 +6,7 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/cron"
 	"github.com/undefinedopcode/ollama-acp/internal/memory"
 	"github.com/undefinedopcode/ollama-acp/internal/rag"
+	"github.com/undefinedopcode/ollama-acp/internal/workflows"
 )
 
 // ToRAG converts the unified RAG settings into the internal rag.Config used to
@@ -107,6 +108,19 @@ func (c *CronConfig) ToCron() cron.Config {
 		MaxQueueDepth:    c.MaxQueueDepth,
 		AllowInterrupt:   c.AllowInterrupt,
 		CatchUpOnRestart: c.CatchUpOnRestart,
+	}
+}
+
+// ToWorkflows converts the unified workflows settings into the internal
+// workflows.Config. Returns the zero config for a nil receiver.
+func (c *WorkflowsConfig) ToWorkflows() workflows.Config {
+	if c == nil {
+		return workflows.Config{}
+	}
+	return workflows.Config{
+		Enabled:       c.Enabled,
+		Dir:           c.Dir,
+		MaxConcurrent: c.MaxConcurrent,
 	}
 }
 

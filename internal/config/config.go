@@ -145,6 +145,23 @@ type CronConfig struct {
 	CatchUpOnRestart bool `json:"catchUpOnRestart,omitempty" yaml:"catchUpOnRestart"`
 }
 
+// WorkflowsConfig holds settings for the workflow orchestration engine —
+// stateful, resumable agent workflows defined in YAML under
+// ~/.llamington/workflows/ (global) and .llamington/workflows/ (project). See
+// internal/workflows.
+type WorkflowsConfig struct {
+	// Enabled controls whether the workflow engine is active.
+	Enabled bool `json:"enabled" yaml:"enabled"`
+
+	// Dir overrides the on-disk root for global workflow definitions. When
+	// empty, definitions load from ~/.llamington/workflows/.
+	Dir string `json:"dir,omitempty" yaml:"dir"`
+
+	// MaxConcurrent caps the number of simultaneously running workflow
+	// instances. 0 = default (8).
+	MaxConcurrent int `json:"maxConcurrent,omitempty" yaml:"maxConcurrent"`
+}
+
 // AutoModeConfig holds LLM risk-assessment auto-approval settings. When enabled,
 // bash commands that aren't auto-approved by allowedBashPrefixes are classified
 // by an LLM risk assessor: safe commands run automatically, unsafe ones are
@@ -377,6 +394,10 @@ type Config struct {
 	// fire as full agent turns in the owning session).
 	Cron *CronConfig `json:"cron,omitempty" yaml:"cron"`
 
+	// Workflows holds workflow orchestration settings (stateful, resumable
+	// agent workflows defined in YAML).
+	Workflows *WorkflowsConfig `json:"workflows,omitempty" yaml:"workflows"`
+
 	// AutoMode configures the LLM risk-assessment auto-approval mode.
 	AutoMode *AutoModeConfig `json:"autoMode,omitempty" yaml:"autoMode"`
 
@@ -452,6 +473,10 @@ func DefaultConfig() *Config {
 			Enabled:       true,
 			MaxSchedules:  32,
 			MaxQueueDepth: 8,
+		},
+		Workflows: &WorkflowsConfig{
+			Enabled:       true,
+			MaxConcurrent: 8,
 		},
 		Notifications: &NotificationsConfig{
 			Enabled:           true,

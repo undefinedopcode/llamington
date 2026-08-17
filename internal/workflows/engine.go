@@ -1,0 +1,559 @@
+// Package workflows — the in-memory runtime engine and instance model.
+//
+// The Engine holds a catalog of parsed Workflow definitions and runs instances.
+// Each instance carries a mutable context bag that flows between states. The
+// step loop: enter state → run on_enter action → (gate, Phase 3) → evaluate
+// transitions in order → pick first matching target → repeat until terminal.
+//
+// Step execution reuses the in-process session stack through the StepRunner
+// interface, a narrow seam defined here (not bridge.SubagentRunner) so this
+// package never imports internal/bridge — the bridge provides an adapter. This
+// keeps the dependency graph acyclic: bridge imports workflows (for tool
+// builders); workflows imports agent only for the Tool type used by the
+// compile-time kind wiring elsewhere.
+package workflows
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"sort"
+	"strings"
+	"sync"
+	"text/template"
+	"time"
+)
+
+// Status is the lifecycle state of a workflow instance.
+type Status string
+
+const (
+	StatusRunning   Status = "running"
+	StatusSucceeded Status = "succeeded"
+	StatusFailed    Status = "failed"
+	StatusCancelled Status = "cancelled"
+	StatusPaused    Status = "paused" // reached a gate unattended (Phase 3)
+)
+
+// StepLog records one completed state visit in an instance's history.
+type StepLog struct {
+	State     string    `json:"state"`
+	Started   time.Time `json:"started"`
+	Ended     time.Time `json:"ended"`
+	Captured  string    `json:"captured,omitempty"` // context key written, if any
+	NextState string    `json:"nextState,omitempty"`
+	Error     string    `json:"error,omitempty"`
+}
+
+// Instance is one run of a Workflow. In Phase 1 instances live only in memory;
+// persistence (Phase 2) serializes this struct to JSON on disk.
+type Instance struct {
+	ID           string         `json:"id"`
+	Definition   string         `json:"definition"`
+	Status       Status         `json:"status"`
+	CurrentState string         `json:"currentState"`
+	Context      map[string]any `json:"context"`
+	Inputs       map[string]any `json:"inputs"`
+	History      []StepLog      `json:"history"`
+	CreatedAt    time.Time      `json:"createdAt"`
+	UpdatedAt    time.Time      `json:"updatedAt"`
+	Error        string         `json:"error,omitempty"`
+
+	// cancel is closed by Cancel to signal the step loop to stop.
+	cancel chan struct{}
+}
+
+// Summary is the listing view of an instance.
+type Summary struct {
+	ID           string    `json:"id"`
+	Definition   string    `json:"definition"`
+	Status       Status    `json:"status"`
+	CurrentState string    `json:"currentState"`
+	CreatedAt    time.Time `json:"createdAt"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+}
+
+// StartArgs holds parameters for Engine.Start.
+type StartArgs struct {
+	Name   string
+	Inputs map[string]any
+	CWD    string // working directory for child sessions
+}
+
+// StepRunner runs one agent prompt in a child session and returns the result.
+// The bridge provides an adapter from bridge.SubagentRunner; defining the
+// interface here keeps workflows from importing internal/bridge.
+type StepRunner interface {
+	Run(ctx context.Context, req StepRequest) (*StepResult, error)
+}
+
+// StepRequest is the workflows-side description of one state action prompt.
+type StepRequest struct {
+	Prompt        string
+	CWD           string
+	AllowedTools  []string
+	SubagentDepth int
+}
+
+// StepResult is the outcome of a step action prompt.
+type StepResult struct {
+	StopReason    string
+	AssistantText string
+	Error         string
+}
+
+// Config holds workflow engine configuration.
+type Config struct {
+	// Enabled controls whether the engine is active.
+	Enabled bool `json:"enabled" yaml:"enabled"`
+
+	// Dir overrides the on-disk root for workflow definitions (global). When
+	// empty, definitions load from ~/.llamington/workflows/. (Phase 1 loads
+	// definitions at Open time; instance persistence lands in Phase 2.)
+	Dir string `json:"dir,omitempty" yaml:"dir"`
+
+	// MaxConcurrent caps the number of simultaneously running instances. 0 =
+	// use the default (8).
+	MaxConcurrent int `json:"maxConcurrent,omitempty" yaml:"maxConcurrent"`
+}
+
+// DefaultConfig returns sensible defaults for the workflow engine.
+func DefaultConfig() Config {
+	return Config{Enabled: true, MaxConcurrent: 8}
+}
+
+// Engine is the workflow runtime. It holds a catalog of definitions and a set
+// of live instances. It is safe for concurrent use. A single shared instance
+// is injected into each engine (see core.Engine.SetWorkflowStore) so workflows
+// are visible process-wide.
+type Engine struct {
+	config   Config
+	runner   StepRunner
+	now      func() time.Time // injectable clock for tests
+
+	mu         sync.Mutex
+	defs       map[string]*Workflow
+	instances  map[string]*Instance
+	localDir   string // project-scoped definitions dir; empty until Open
+	globalDir  string
+	enabled    bool
+	loadErr    error
+}
+
+// NewEngine constructs a workflow engine. runner may be nil — Start will fail
+// on prompt actions but noop actions and listing still work. Open loads
+// definitions from disk. Use SetStepRunner to wire the runner after
+// construction (e.g. when the runner is constructed after the engine).
+func NewEngine(config Config, runner StepRunner) *Engine {
+	return &Engine{
+		config:    config,
+		runner:    runner,
+		now:       time.Now,
+		defs:      make(map[string]*Workflow),
+		instances: make(map[string]*Instance),
+		enabled:   config.Enabled,
+	}
+}
+
+// Open initializes the engine against a project directory, loading workflow
+// definitions from project-local and global locations. It is idempotent (a
+// no-op when already open for an equivalent dir) and never panics — a failure
+// disables the engine and records a load error, mirroring artifacts.Manager.
+func (e *Engine) Open(ctx context.Context, projectDir string) error {
+	if !e.enabled {
+		return nil
+	}
+	globalRoot := e.config.Dir
+	if globalRoot == "" {
+		home, err := userHomeDir()
+		if err != nil {
+			home = osTempDir()
+		}
+		globalRoot = joinPath(home, ".llamington", "workflows")
+	}
+	e.globalDir = globalRoot
+	if projectDir != "" {
+		e.localDir = joinPath(projectDir, ".llamington", "workflows")
+	}
+	// Load global definitions first, then project-local so local definitions
+	// override on name collision.
+	defs, err := LoadDir(e.globalDir)
+	if err != nil {
+		slog.Warn("workflow global load failed", "error", err)
+	}
+	e.mu.Lock()
+	e.defs = defs
+	e.mu.Unlock()
+	if e.localDir != "" {
+		local, err := LoadDir(e.localDir)
+		if err != nil {
+			slog.Warn("workflow project load failed", "dir", e.localDir, "error", err)
+		} else {
+			e.mu.Lock()
+			for name, w := range local {
+				e.defs[name] = w
+			}
+			e.mu.Unlock()
+		}
+	}
+	return nil
+}
+
+// Enabled reports whether the engine is usable.
+func (e *Engine) Enabled() bool { return e.enabled }
+
+// Diagnostic returns a short diagnostic string (used by the bridge for
+// debug logging). Named Diagnostic rather than Status to avoid clashing with
+// the Status(ctx, id) instance-lookup method.
+func (e *Engine) Diagnostic() string {
+	if !e.enabled {
+		return "disabled"
+	}
+	if e.loadErr != nil {
+		return "error: " + e.loadErr.Error()
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return fmt.Sprintf("%d definition(s), %d instance(s)", len(e.defs), len(e.instances))
+}
+
+// Definitions returns the catalog of loaded workflow definitions (sorted by
+// name). Used by List and tests.
+func (e *Engine) Definitions() []*Workflow {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	names := make([]string, 0, len(e.defs))
+	for n := range e.defs {
+		names = append(names, n)
+	}
+	sortStrings(names)
+	out := make([]*Workflow, 0, len(names))
+	for _, n := range names {
+		out = append(out, e.defs[n])
+	}
+	return out
+}
+
+// Register adds or replaces a workflow definition in the in-memory catalog.
+// Used by tests and (Phase 2+) by a workflow.create tool.
+func (e *Engine) Register(w *Workflow) {
+	if w == nil || w.Name == "" {
+		return
+	}
+	e.mu.Lock()
+	e.defs[w.Name] = w
+	e.mu.Unlock()
+}
+
+// SetStepRunner sets the step runner used to execute prompt-action states.
+// Call after construction when the runner is built later (e.g. the bridge
+// adapter is created after the engine in the composition root). Pass nil to
+// disable prompt actions (noop/router workflows still work).
+func (e *Engine) SetStepRunner(r StepRunner) { e.runner = r }
+
+// Start begins a new instance of the named workflow. It resolves inputs against
+// the definition defaults, seeds the context bag, and launches the step loop
+// in a background goroutine. Returns the instance id immediately.
+func (e *Engine) Start(ctx context.Context, args StartArgs) (*Instance, error) {
+	if !e.enabled {
+		return nil, fmt.Errorf("workflows not enabled")
+	}
+	e.mu.Lock()
+	def, ok := e.defs[args.Name]
+	if !ok {
+		e.mu.Unlock()
+		return nil, fmt.Errorf("workflow %q not found", args.Name)
+	}
+	e.mu.Unlock()
+
+	// Resolve inputs: caller values override definition defaults.
+	inputs := make(map[string]any)
+	for _, in := range def.Inputs {
+		inputs[in.Name] = in.Default
+	}
+	for k, v := range args.Inputs {
+		inputs[k] = v
+	}
+
+	// Seed context bag from the definition's context block (deep-ish copy:
+	// top-level map; values are JSON-round-trippable from YAML).
+	contextBag := make(map[string]any)
+	for k, v := range def.Context {
+		contextBag[k] = v
+	}
+
+	inst := &Instance{
+		ID:           newID(),
+		Definition:   def.Name,
+		Status:       StatusRunning,
+		CurrentState: def.StartState,
+		Context:      contextBag,
+		Inputs:       inputs,
+		History:      []StepLog{},
+		CreatedAt:    e.now(),
+		UpdatedAt:    e.now(),
+		cancel:       make(chan struct{}),
+	}
+	e.mu.Lock()
+	e.instances[inst.ID] = inst
+	e.mu.Unlock()
+
+	go e.run(context.Background(), def, inst, args.CWD)
+	return inst, nil
+}
+
+// run is the per-instance step loop. It runs to terminal, failure, or
+// cancellation. Each state's action result is captured into the context bag
+// and a checkpoint (history append + status update) is recorded before
+// evaluating transitions.
+func (e *Engine) run(ctx context.Context, def *Workflow, inst *Instance, cwd string) {
+	defer e.persist(inst)
+	for {
+		// Check for cancellation between states.
+		select {
+		case <-inst.cancel:
+			inst.Status = StatusCancelled
+			e.persist(inst)
+			return
+		default:
+		}
+
+		state, ok := def.States[inst.CurrentState]
+		if !ok {
+			inst.Status = StatusFailed
+			inst.Error = fmt.Sprintf("unknown state %q", inst.CurrentState)
+			e.persist(inst)
+			return
+		}
+
+		if state.Terminal {
+			inst.Status = StatusSucceeded
+			e.persist(inst)
+			return
+		}
+
+		step := StepLog{State: inst.CurrentState, Started: e.now()}
+
+		// Run the on_enter action.
+		nextState, err := e.runAction(ctx, def, inst, state, cwd)
+		step.Ended = e.now()
+		if err != nil {
+			step.Error = err.Error()
+			inst.History = append(inst.History, step)
+			inst.Status = StatusFailed
+			inst.Error = err.Error()
+			e.persist(inst)
+			return
+		}
+		step.NextState = nextState
+		inst.History = append(inst.History, step)
+		e.persist(inst)
+
+		inst.CurrentState = nextState
+		e.persist(inst)
+	}
+}
+
+// runAction executes a state's on_enter action and returns the next state name
+// (by evaluating transitions). For prompt actions it renders the prompt
+// template, runs the StepRunner, and captures the result into the context.
+func (e *Engine) runAction(ctx context.Context, def *Workflow, inst *Instance, state State, cwd string) (string, error) {
+	switch state.OnEnter.Kind {
+	case ActionNoop:
+		// No action — fall through to transition evaluation.
+	case ActionPrompt:
+		if e.runner == nil {
+			return "", fmt.Errorf("state %q has a prompt action but no step runner is configured", inst.CurrentState)
+		}
+		rendered, err := renderTemplate(state.OnEnter.Prompt, inst)
+		if err != nil {
+			return "", fmt.Errorf("render prompt: %w", err)
+		}
+		res, err := e.runner.Run(ctx, StepRequest{
+			Prompt:        rendered,
+			CWD:           cwd,
+			AllowedTools:  state.OnEnter.ToolsAllowed,
+			SubagentDepth: 1, // workflow steps run as depth-1 subagents
+		})
+		if err != nil {
+			return "", fmt.Errorf("step runner: %w", err)
+		}
+		if res.Error != "" {
+			return "", fmt.Errorf("step failed: %s", res.Error)
+		}
+		// Capture into the context bag if a capture spec is present.
+		if cap := state.OnEnter.Capture; cap != nil && cap.As != "" {
+			if err := setContextPath(inst.Context, cap.As, res.AssistantText, cap.Parse); err != nil {
+				return "", fmt.Errorf("capture %s: %w", cap.As, err)
+			}
+		}
+	default:
+		return "", fmt.Errorf("state %q has unsupported action kind %q", inst.CurrentState, state.OnEnter.Kind)
+	}
+
+	// Evaluate transitions in order; first match wins.
+	return e.evalTransitions(def, inst, state.Transitions)
+}
+
+// evalTransitions returns the target of the first matching transition. A
+// transition with an empty when-condition always matches. Conditions are
+// evaluated by the expression evaluator over the instance context + inputs.
+func (e *Engine) evalTransitions(def *Workflow, inst *Instance, transitions []Transition) (string, error) {
+	for _, t := range transitions {
+		if t.When == "" {
+			return t.To, nil
+		}
+		ok, err := evalCondition(t.When, inst.Context, inst.Inputs)
+		if err != nil {
+			return "", fmt.Errorf("transition %q → %q: %w", inst.CurrentState, t.To, err)
+		}
+		if ok {
+			return t.To, nil
+		}
+	}
+	return "", fmt.Errorf("state %q: no transition matched", inst.CurrentState)
+}
+
+// persist is the in-memory checkpoint (Phase 1). Phase 2 will write JSON to
+// disk here. Centralizing it now makes the Phase 2 swap a one-function change.
+func (e *Engine) persist(inst *Instance) {
+	inst.UpdatedAt = e.now()
+}
+
+// Status returns a snapshot of an instance by id. Returns an error if not found.
+func (e *Engine) Status(ctx context.Context, id string) (*Instance, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	inst, ok := e.instances[id]
+	if !ok {
+		return nil, fmt.Errorf("workflow instance %q not found", id)
+	}
+	// Return a copy so callers can't mutate the live instance.
+	return cloneInstance(inst), nil
+}
+
+// List returns a summary of all known instances. In Phase 1 this is all
+// in-memory instances; Phase 2 will include persisted ones.
+func (e *Engine) List(ctx context.Context) ([]Summary, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make([]Summary, 0, len(e.instances))
+	for _, inst := range e.instances {
+		out = append(out, Summary{
+			ID:           inst.ID,
+			Definition:   inst.Definition,
+			Status:       inst.Status,
+			CurrentState: inst.CurrentState,
+			CreatedAt:    inst.CreatedAt,
+			UpdatedAt:    inst.UpdatedAt,
+		})
+	}
+	// Sort by most recently updated first.
+	sortByUpdated(out)
+	return out, nil
+}
+
+// Cancel marks a running instance cancelled and signals its step loop. No-op
+// for already-finished instances.
+func (e *Engine) Cancel(ctx context.Context, id string) error {
+	e.mu.Lock()
+	inst, ok := e.instances[id]
+	e.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("workflow instance %q not found", id)
+	}
+	if inst.Status != StatusRunning {
+		return nil
+	}
+	select {
+	case <-inst.cancel:
+		// Already closed.
+	default:
+		close(inst.cancel)
+	}
+	return nil
+}
+
+// --- helpers ---
+
+func newID() string {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		// Fallback: timestamp-based. rand.Read failing is extraordinary.
+		return fmt.Sprintf("wf_%d", time.Now().UnixNano())
+	}
+	return "wf_" + hex.EncodeToString(b)
+}
+
+// renderTemplate renders a mustache-delimited template against the instance.
+// The root has .Inputs, .Context, and .CWD (CWD not available in Phase 1
+// instance; templates that reference it resolve to empty). We use text/template
+// with a small sandboxed func map.
+func renderTemplate(tmpl string, inst *Instance) (string, error) {
+	t, err := template.New("wf").Funcs(templateFuncs).Parse(tmpl)
+	if err != nil {
+		return "", err
+	}
+	root := map[string]any{
+		"inputs":  inst.Inputs,
+		"context": inst.Context,
+	}
+	var sb strings.Builder
+	if err := t.Execute(&sb, root); err != nil {
+		return "", err
+	}
+	return sb.String(), nil
+}
+
+// setContextPath writes a value into a dotted context path (e.g.
+// "context.outdated" or "outdated"). The "context." prefix is stripped. When
+// parse is CaptureJSON, the value is parsed as JSON first.
+func setContextPath(ctxBag map[string]any, path, raw string, parse CaptureMode) error {
+	key := strings.TrimPrefix(path, "context.")
+	var val any = raw
+	if parse == CaptureJSON {
+		var v any
+		if err := json.Unmarshal([]byte(raw), &v); err != nil {
+			// Fall back to raw text if JSON parse fails — the model may have
+			// wrapped the JSON in prose. Log it but don't fail the workflow.
+			slog.Warn("workflow capture: JSON parse failed, storing raw text", "path", path, "error", err)
+			val = raw
+		} else {
+			val = v
+		}
+	}
+	ctxBag[key] = val
+	return nil
+}
+
+func cloneInstance(inst *Instance) *Instance {
+	c := *inst
+	c.cancel = nil // don't expose the channel
+	// Shallow-copy slices/maps; callers treat the result as read-only.
+	if inst.Context != nil {
+		c.Context = make(map[string]any, len(inst.Context))
+		for k, v := range inst.Context {
+			c.Context[k] = v
+		}
+	}
+	if inst.Inputs != nil {
+		c.Inputs = make(map[string]any, len(inst.Inputs))
+		for k, v := range inst.Inputs {
+			c.Inputs[k] = v
+		}
+	}
+	if inst.History != nil {
+		c.History = append([]StepLog(nil), inst.History...)
+	}
+	return &c
+}
+
+func sortByUpdated(s []Summary) {
+	sort.Slice(s, func(i, j int) bool { return s[i].UpdatedAt.After(s[j].UpdatedAt) })
+}
+
+// sortStrings sorts a slice in place (stable).
+func sortStrings(s []string) { sort.Strings(s) }

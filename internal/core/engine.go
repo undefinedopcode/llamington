@@ -69,6 +69,14 @@ type Engine struct {
 	// session manager), and calls SetCronScheduler before Bind/Serve.
 	cronScheduler bridge.CronScheduler
 
+	// workflowStore, when set before Bind, is injected into the bridge so the
+	// built-in workflow.* tools can start and manage stateful, resumable agent
+	// workflows. It is a bridge.WorkflowStore (interface) so core never imports
+	// the concrete *workflows.Engine — mirroring the artifactStore/cronScheduler
+	// seam. The composition root constructs the shared engine and calls
+	// SetWorkflowStore before Bind/Serve.
+	workflowStore bridge.WorkflowStore
+
 	// bridge is created lazily in Bind because it needs the transport.Handler
 	// for the client-callback direction. Only one Bind per Engine is expected.
 	bridge *bridge.Bridge
@@ -130,6 +138,15 @@ func (e *Engine) SetArtifactStore(s bridge.ArtifactStore) { e.artifactStore = s 
 // should call this engine's EnqueueCronPrompt).
 func (e *Engine) SetCronScheduler(s bridge.CronScheduler) { e.cronScheduler = s }
 
+// SetWorkflowStore injects the shared workflow engine so the bridge's built-in
+// workflow.* tools can start and manage stateful, resumable agent workflows.
+// It must be called before Bind/Serve. Pass nil to disable the workflow tools.
+// The engine does not own the store; the caller is responsible for its
+// lifecycle. Step execution inside the workflow engine reuses the subagent
+// runner, so SetSubagentRunner should also be called when prompt-action states
+// are desired.
+func (e *Engine) SetWorkflowStore(s bridge.WorkflowStore) { e.workflowStore = s }
+
 // Bind constructs the bridge over the given handler and registers all ACP
 // method handlers onto it. The handler may be backed by ANY transport — the
 // process stdio or an in-memory io.Pipe pair — which is the seam ARCH-2 uses
@@ -148,6 +165,7 @@ func (e *Engine) Bind(handler *transport.Handler) {
 		SubagentRunner:    e.subagentRunner,
 		ArtifactStore:     e.artifactStore,
 		CronScheduler:    e.cronScheduler,
+		WorkflowStore:    e.workflowStore,
 	})
 
 	// Configure RAG if enabled.

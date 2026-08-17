@@ -18,11 +18,13 @@ import (
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
 	"github.com/undefinedopcode/ollama-acp/internal/artifacts"
+	"github.com/undefinedopcode/ollama-acp/internal/bridge"
 	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/internal/cron"
 	"github.com/undefinedopcode/ollama-acp/internal/llamington"
 	"github.com/undefinedopcode/ollama-acp/internal/mcpserver"
 	"github.com/undefinedopcode/ollama-acp/internal/webui"
+	"github.com/undefinedopcode/ollama-acp/internal/workflows"
 )
 
 // setupLogging routes slog away from stderr: anything written there paints
@@ -173,6 +175,48 @@ func buildCronManager(cfg *config.Config) *cron.Manager {
 	return m
 }
 
+// buildWorkflowStore constructs a shared workflow engine from the server config
+// when workflows are enabled. The returned engine is opened against the
+// current working directory (project-local definition scoping). When runner is
+// non-nil, it is wrapped as a StepRunner so prompt-action states can spawn
+// in-process child sessions. Returns nil when workflows are disabled or
+// unconfigured.
+func buildWorkflowStore(cfg *config.Config, runner bridge.SubagentRunner) *workflows.Engine {
+	if cfg.Workflows == nil || !cfg.Workflows.Enabled {
+		return nil
+	}
+	var stepRunner workflows.StepRunner
+	if runner != nil {
+		stepRunner = bridge.NewWorkflowStepRunner(runner, 1)
+	}
+	e := workflows.NewEngine(cfg.Workflows.ToWorkflows(), stepRunner)
+	cwd, err := os.Getwd()
+	if err != nil {
+		cwd = ""
+	}
+	if err := e.Open(context.Background(), cwd); err != nil {
+		slog.Warn("workflow engine open failed", "error", err)
+		return nil
+	}
+	return e
+}
+
+// sharedSubagentRunner constructs a dedicated subagent runner (a SessionRegistry
+// over the server config, wrapped in the mcpserver adapter) for use by the
+// workflow engine in the web UI path. The web UI creates per-connection runners
+// for each tab's subagent tool; the workflow engine is process-wide and needs
+// its own runner so prompt-action states can spawn child sessions independent of
+// any particular tab. Returns nil when MaxSubagentDepth is 0.
+func sharedSubagentRunner(cfg *config.Config) bridge.SubagentRunner {
+	if cfg.MaxSubagentDepth <= 0 {
+		return nil
+	}
+	registry := mcpserver.NewSessionRegistry(cfg)
+	runner := mcpserver.NewSubagentRunner(registry)
+	registry.SetSubagentRunner(runner)
+	return runner
+}
+
 // buildClient constructs an ACP client (external or in-process) for the active
 // model. It returns the client, the external binary path (empty in-process), a
 // cleanup func to release long-lived resources built here (e.g. the cron
@@ -211,9 +255,10 @@ func buildClient(cfg *llamington.Config, activeModel llamington.ModelConfig, ext
 	// sessions nest (capped by config.MaxSubagentDepth). Disabled entirely when
 	// MaxSubagentDepth is 0.
 	var subagentOpts []llamington.InProcessOption
+	var runner bridge.SubagentRunner
 	if serverCfg.MaxSubagentDepth > 0 {
 		registry := mcpserver.NewSessionRegistry(serverCfg)
-		runner := mcpserver.NewSubagentRunner(registry)
+		runner = mcpserver.NewSubagentRunner(registry)
 		registry.SetSubagentRunner(runner)
 		subagentOpts = append(subagentOpts, llamington.WithSubagentRunner(runner))
 	}
@@ -235,6 +280,14 @@ func buildClient(cfg *llamington.Config, activeModel llamington.ModelConfig, ext
 		subagentOpts = append(subagentOpts, llamington.WithCronManager(cm))
 		prev := cleanup
 		cleanup = func() { cm.Close(); prev() }
+	}
+
+	// Build a shared workflow engine when workflows are enabled. Step
+	// execution reuses the subagent runner, so prompt-action states run as
+	// in-process child sessions. The engine is injected as a WorkflowStore
+	// (the bridge interface) so core never imports internal/workflows.
+	if we := buildWorkflowStore(serverCfg, runner); we != nil {
+		subagentOpts = append(subagentOpts, llamington.WithWorkflowStore(we))
 	}
 
 	client, err := llamington.NewInProcessClient(serverCfg, teaChan, subagentOpts...)
@@ -448,6 +501,15 @@ func runWebUI(cfg *llamington.Config, addr, devDir string) int {
 	// per-connection engine inside the webui server's handleWebSocket.
 	if store := buildArtifactStore(serverCfg); store != nil {
 		srv.SetArtifactStore(store)
+	}
+
+	// Build the shared workflow engine and inject it into the HTTP server so
+	// every per-connection engine gets the workflow.* tools. The workflow
+	// engine gets its own dedicated subagent runner (a SessionRegistry over
+	// the server config) so prompt-action states can spawn child sessions
+	// independent of any particular tab's runner.
+	if we := buildWorkflowStore(serverCfg, sharedSubagentRunner(serverCfg)); we != nil {
+		srv.SetWorkflowStore(we)
 	}
 
 	actualAddr, err := srv.Listen()

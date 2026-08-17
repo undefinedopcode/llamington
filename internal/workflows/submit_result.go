@@ -49,6 +49,7 @@ func (s *resultSlot) get() any {
 func buildSubmitResultTool(slot *resultSlot, schema []string) agent.Tool {
 	desc := "Submit your structured result for this workflow step. " +
 		"Call this tool with your JSON answer instead of returning it as text. " +
+		"Pass the result as a JSON object (not a JSON string). " +
 		"The tool validates the JSON and required fields; if it returns an error, " +
 		"fix your response and call it again. Do not return the JSON as plain text."
 	if len(schema) > 0 {
@@ -70,6 +71,17 @@ func buildSubmitResultTool(slot *resultSlot, schema []string) agent.Tool {
 			resultVal, ok := args["result"]
 			if !ok {
 				return "", fmt.Errorf("submit_result: missing required 'result' argument")
+			}
+			// Models often pass the result as a JSON-encoded string rather than a
+			// structured object (e.g. {"result": "{\"repoClean\":true,...}"} instead
+			// of {"result": {"repoClean": true, ...}}). When the value is a string,
+			// try to parse it as JSON first; if that succeeds, use the parsed value.
+			// If it's a string that isn't valid JSON, treat it as a plain string.
+			if s, isStr := resultVal.(string); isStr {
+				var parsed any
+				if err := json.Unmarshal([]byte(s), &parsed); err == nil {
+					resultVal = parsed
+				}
 			}
 			// Re-marshal and re-parse to normalize (the args map may have
 			// numbers as float64, etc. — we want a clean JSON value).

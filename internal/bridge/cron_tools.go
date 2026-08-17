@@ -17,7 +17,7 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/cron"
 )
 
-// createCronScheduleTool builds the cron.schedule tool. The sessionID stamps
+// createCronScheduleTool builds the cron_schedule tool. The sessionID stamps
 // each created entry so the manager's fire callback can route the prompt back
 // to this session; projectDir scopes persistence.
 func (b *Bridge) createCronScheduleTool(sched CronScheduler, sessionID, projectDir string) agent.Tool {
@@ -54,7 +54,7 @@ func (b *Bridge) createCronScheduleTool(sched CronScheduler, sessionID, projectD
 	}
 }
 
-// createCronUpdateTool builds the cron.update tool.
+// createCronUpdateTool builds the cron_update tool.
 func (b *Bridge) createCronUpdateTool(sched CronScheduler) agent.Tool {
 	return agent.Tool{
 		Name:        cron.ToolUpdate,
@@ -90,7 +90,7 @@ func (b *Bridge) createCronUpdateTool(sched CronScheduler) agent.Tool {
 	}
 }
 
-// createCronListTool builds the cron.list tool. It lists entries scoped to the
+// createCronListTool builds the cron_list tool. It lists entries scoped to the
 // owning session so an agent only sees its own schedules.
 func (b *Bridge) createCronListTool(sched CronScheduler, sessionID string) agent.Tool {
 	return agent.Tool{
@@ -132,7 +132,7 @@ func (b *Bridge) createCronListTool(sched CronScheduler, sessionID string) agent
 	}
 }
 
-// createCronPauseTool builds the cron.pause tool.
+// createCronPauseTool builds the cron_pause tool.
 func (b *Bridge) createCronPauseTool(sched CronScheduler) agent.Tool {
 	return agent.Tool{
 		Name:        cron.ToolPause,
@@ -151,7 +151,7 @@ func (b *Bridge) createCronPauseTool(sched CronScheduler) agent.Tool {
 	}
 }
 
-// createCronResumeTool builds the cron.resume tool.
+// createCronResumeTool builds the cron_resume tool.
 func (b *Bridge) createCronResumeTool(sched CronScheduler) agent.Tool {
 	return agent.Tool{
 		Name:        cron.ToolResume,
@@ -170,7 +170,7 @@ func (b *Bridge) createCronResumeTool(sched CronScheduler) agent.Tool {
 	}
 }
 
-// createCronDeleteTool builds the cron.delete tool.
+// createCronDeleteTool builds the cron_delete tool.
 func (b *Bridge) createCronDeleteTool(sched CronScheduler) agent.Tool {
 	return agent.Tool{
 		Name:        cron.ToolDelete,

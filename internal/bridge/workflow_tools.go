@@ -63,7 +63,7 @@ func (a *stepRunnerAdapter) Run(ctx context.Context, req workflows.StepRequest) 
 	}, nil
 }
 
-// createWorkflowStartTool builds the workflow.start tool. The cwd (session
+// createWorkflowStartTool builds the workflow_start tool. The cwd (session
 // CWD) is passed to the engine so child sessions inherit the project context.
 func (b *Bridge) createWorkflowStartTool(store WorkflowStore, cwd string) agent.Tool {
 	return agent.Tool{
@@ -90,7 +90,7 @@ func (b *Bridge) createWorkflowStartTool(store WorkflowStore, cwd string) agent.
 	}
 }
 
-// createWorkflowStatusTool builds the workflow.status tool.
+// createWorkflowStatusTool builds the workflow_status tool.
 func (b *Bridge) createWorkflowStatusTool(store WorkflowStore) agent.Tool {
 	return agent.Tool{
 		Name:        workflows.ToolStatus,
@@ -110,7 +110,7 @@ func (b *Bridge) createWorkflowStatusTool(store WorkflowStore) agent.Tool {
 	}
 }
 
-// createWorkflowListTool builds the workflow.list tool. It lists available
+// createWorkflowListTool builds the workflow_list tool. It lists available
 // definitions (via the store's Definitions method when exposed) plus running
 // instances.
 func (b *Bridge) createWorkflowListTool(store WorkflowStore) agent.Tool {
@@ -155,7 +155,7 @@ func (b *Bridge) createWorkflowListTool(store WorkflowStore) agent.Tool {
 	}
 }
 
-// createWorkflowCancelTool builds the workflow.cancel tool.
+// createWorkflowCancelTool builds the workflow_cancel tool.
 func (b *Bridge) createWorkflowCancelTool(store WorkflowStore) agent.Tool {
 	return agent.Tool{
 		Name:        workflows.ToolCancel,

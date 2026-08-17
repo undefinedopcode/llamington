@@ -5,12 +5,12 @@ package cron
 
 // Tool name constants for the cron tools registered with the agent.
 const (
-	ToolSchedule = "cron.schedule"
-	ToolUpdate   = "cron.update"
-	ToolList     = "cron.list"
-	ToolPause    = "cron.pause"
-	ToolResume   = "cron.resume"
-	ToolDelete   = "cron.delete"
+	ToolSchedule = "cron_schedule"
+	ToolUpdate   = "cron_update"
+	ToolList     = "cron_list"
+	ToolPause    = "cron_pause"
+	ToolResume   = "cron_resume"
+	ToolDelete   = "cron_delete"
 )
 
 // ToolDescriptions returns human-readable descriptions for each cron tool,
@@ -38,7 +38,7 @@ const CollisionPolicySkip = "skip"
 // false) because it can discard in-flight work.
 const CollisionPolicyInterrupt = "interrupt"
 
-// SchemaSchedule is the JSON Schema for the cron.schedule tool.
+// SchemaSchedule is the JSON Schema for the cron_schedule tool.
 const SchemaSchedule = `{
 	"type": "object",
 	"properties": {
@@ -67,7 +67,7 @@ const SchemaSchedule = `{
 	"required": ["title", "prompt", "schedule"]
 }`
 
-// SchemaUpdate is the JSON Schema for the cron.update tool.
+// SchemaUpdate is the JSON Schema for the cron_update tool.
 const SchemaUpdate = `{
 	"type": "object",
 	"properties": {
@@ -92,7 +92,7 @@ const SchemaUpdate = `{
 	"required": ["id"]
 }`
 
-// SchemaList is the JSON Schema for the cron.list tool.
+// SchemaList is the JSON Schema for the cron_list tool.
 const SchemaList = `{
 	"type": "object",
 	"properties": {
@@ -103,7 +103,7 @@ const SchemaList = `{
 	}
 }`
 
-// SchemaPause is the JSON Schema for the cron.pause tool.
+// SchemaPause is the JSON Schema for the cron_pause tool.
 const SchemaPause = `{
 	"type": "object",
 	"properties": {
@@ -115,7 +115,7 @@ const SchemaPause = `{
 	"required": ["id"]
 }`
 
-// SchemaResume is the JSON Schema for the cron.resume tool.
+// SchemaResume is the JSON Schema for the cron_resume tool.
 const SchemaResume = `{
 	"type": "object",
 	"properties": {
@@ -127,7 +127,7 @@ const SchemaResume = `{
 	"required": ["id"]
 }`
 
-// SchemaDelete is the JSON Schema for the cron.delete tool.
+// SchemaDelete is the JSON Schema for the cron_delete tool.
 const SchemaDelete = `{
 	"type": "object",
 	"properties": {

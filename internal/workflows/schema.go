@@ -6,10 +6,10 @@ package workflows
 
 // Tool name constants for the workflow tools registered with the agent.
 const (
-	ToolStart  = "workflow.start"
-	ToolStatus = "workflow.status"
-	ToolList   = "workflow.list"
-	ToolCancel = "workflow.cancel"
+	ToolStart  = "workflow_start"
+	ToolStatus = "workflow_status"
+	ToolList   = "workflow_list"
+	ToolCancel = "workflow_cancel"
 )
 
 // ToolDescriptions returns human-readable descriptions for each workflow tool,
@@ -21,13 +21,13 @@ var ToolDescriptions = map[string]string{
 	ToolCancel: "Cancel a running workflow instance. The current step (if any) is abandoned and the instance is marked cancelled. Destructive to in-flight work.",
 }
 
-// SchemaStart is the JSON Schema for the workflow.start tool.
+// SchemaStart is the JSON Schema for the workflow_start tool.
 const SchemaStart = `{
 	"type": "object",
 	"properties": {
 		"name": {
 			"type": "string",
-			"description": "The workflow definition name to start (from workflow.list)."
+			"description": "The workflow definition name to start (from workflow_list)."
 		},
 		"inputs": {
 			"type": "object",
@@ -38,19 +38,19 @@ const SchemaStart = `{
 	"required": ["name"]
 }`
 
-// SchemaStatus is the JSON Schema for the workflow.status tool.
+// SchemaStatus is the JSON Schema for the workflow_status tool.
 const SchemaStatus = `{
 	"type": "object",
 	"properties": {
 		"id": {
 			"type": "string",
-			"description": "The workflow instance id (returned by workflow.start)."
+			"description": "The workflow instance id (returned by workflow_start)."
 		}
 	},
 	"required": ["id"]
 }`
 
-// SchemaList is the JSON Schema for the workflow.list tool.
+// SchemaList is the JSON Schema for the workflow_list tool.
 const SchemaList = `{
 	"type": "object",
 	"properties": {
@@ -61,7 +61,7 @@ const SchemaList = `{
 	}
 }`
 
-// SchemaCancel is the JSON Schema for the workflow.cancel tool.
+// SchemaCancel is the JSON Schema for the workflow_cancel tool.
 const SchemaCancel = `{
 	"type": "object",
 	"properties": {

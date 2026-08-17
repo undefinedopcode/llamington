@@ -190,6 +190,9 @@ func formatInstance(inst *workflows.Instance) string {
 			if step.Error != "" {
 				line += " [error: " + step.Error + "]"
 			}
+			if step.Captured != "" {
+				line += "\n     output: " + truncate(strings.ReplaceAll(step.Captured, "\n", " "), 120)
+			}
 			sb.WriteString(line + "\n")
 		}
 	}

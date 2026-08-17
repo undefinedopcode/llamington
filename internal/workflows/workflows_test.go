@@ -384,3 +384,278 @@ func TestListAndStatus(t *testing.T) {
 		t.Error("Status(nonexistent) should error")
 	}
 }
+
+// TestCaptureJSONExtraction exercises setContextPath's lenient JSON parsing:
+// prose-wrapped arrays, code-fenced JSON, and genuinely unparseable output.
+func TestCaptureJSONExtraction(t *testing.T) {
+	tests := []struct {
+		name    string
+		raw     string
+		wantLen int  // expected length of parsed slice; -1 = expect error
+		wantErr bool
+	}{
+		{"bare array", `[]`, 0, false},
+		{"bare array with items", `[{"id":1},{"id":2}]`, 2, false},
+		{"prose-wrapped", `Here are my findings: [{"severity":"high","summary":"x"}]`, 1, false},
+		{"code-fenced", "```json\n[{\"id\":1}]\n```", 1, false},
+		{"leading whitespace", "  \n  []  ", 0, false},
+		{"object", `{"count":3}`, -1, false}, // object, not a slice — len is 0 for slice check
+		{"prose only", "I couldn't find any issues.", -1, true},
+		{"empty", "", -1, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			bag := map[string]any{}
+			err := setContextPath(bag, "context.findings", tc.raw, CaptureJSON)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got nil (value=%v)", bag["findings"])
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if tc.wantLen >= 0 {
+				arr, ok := bag["findings"].([]any)
+				if !ok {
+					t.Fatalf("expected []any, got %T (%v)", bag["findings"], bag["findings"])
+				}
+				if len(arr) != tc.wantLen {
+					t.Errorf("slice length = %d, want %d", len(arr), tc.wantLen)
+				}
+			}
+		})
+	}
+}
+
+// TestExtractJSON checks the bracket-balancing scanner directly.
+func TestExtractJSON(t *testing.T) {
+	tests := []struct {
+		raw  string
+		want string
+		ok   bool
+	}{
+		{"[]", "[]", true},
+		{"prefix [1,2] suffix", "[1,2]", true},
+		{"text [1, [2, 3]] tail", "[1, [2, 3]]", true},
+		{"no brackets here", "", false},
+		{"unbalanced [1, 2", "", false},
+		{`key "a]b" value [1]`, "[1]", true}, // ] inside string shouldn't close
+		{`{"a":"}"}`, `{"a":"}"}`, true},    // } inside string shouldn't close
+	}
+	for _, tc := range tests {
+		t.Run(tc.raw, func(t *testing.T) {
+			got, ok := extractJSON(tc.raw)
+			if ok != tc.ok {
+				t.Fatalf("ok = %v, want %v (got %q)", ok, tc.ok, got)
+			}
+			if ok && got != tc.want {
+				t.Errorf("extracted = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestCapturedFieldOnHistory verifies that StepLog.Captured is populated with
+// the raw assistant text for prompt steps and empty for noop steps.
+func TestCapturedFieldOnHistory(t *testing.T) {
+	def := `
+name: capture-log-test
+states:
+  start:
+    on_enter: { tool: noop }
+    transitions:
+      - to: collect
+  collect:
+    on_enter:
+      prompt: "Return a JSON array."
+      capture: { as: context.items, parse: json }
+    transitions:
+      - to: done
+  done:
+    terminal: true
+`
+	w, err := Parse([]byte(def))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	runner := &mockRunner{
+		responses: map[string]string{
+			"Return a JSON array": `[{"x":1}]`,
+		},
+		fallback: "fallback",
+	}
+	e := NewEngine(DefaultConfig(), runner)
+	e.Register(w)
+
+	inst, err := e.Start(context.Background(), StartArgs{Name: "capture-log-test"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	final := waitForStatus(t, e, inst.ID, 2*time.Second)
+	if final.Status != StatusSucceeded {
+		t.Fatalf("status = %s (error: %s)", final.Status, final.Error)
+	}
+
+	// Find the collect step in history and check its Captured field.
+	var collectStep *StepLog
+	for i := range final.History {
+		if final.History[i].State == "collect" {
+			collectStep = &final.History[i]
+			break
+		}
+	}
+	if collectStep == nil {
+		t.Fatal("no 'collect' step in history")
+	}
+	if collectStep.Captured != `[{"x":1}]` {
+		t.Errorf("collect.Captured = %q, want %q", collectStep.Captured, `[{"x":1}]`)
+	}
+
+	// The start step (noop) should have an empty Captured.
+	var startStep *StepLog
+	for i := range final.History {
+		if final.History[i].State == "start" {
+			startStep = &final.History[i]
+			break
+		}
+	}
+	if startStep == nil {
+		t.Fatal("no 'start' step in history")
+	}
+	if startStep.Captured != "" {
+		t.Errorf("start.Captured = %q, want empty (noop)", startStep.Captured)
+	}
+}
+
+// TestCaptureJSONProseWrappedInWorkflow is an end-to-end check that a prose-
+// wrapped JSON response flows through the engine correctly: the context gets a
+// real []any (not a raw string), and the len()-based transition branches right.
+func TestCaptureJSONProseWrappedInWorkflow(t *testing.T) {
+	def := `
+name: prose-branch-test
+states:
+  start:
+    on_enter: { tool: noop }
+    transitions:
+      - to: collect
+  collect:
+    on_enter:
+      prompt: "Return a JSON array of findings."
+      capture: { as: context.findings, parse: json }
+    transitions:
+      - to: report
+        when: "len(context.findings) > 0"
+      - to: done
+        when: "len(context.findings) == 0"
+  report:
+    on_enter:
+      prompt: "Report."
+    transitions:
+      - to: done
+  done:
+    terminal: true
+`
+	w, err := Parse([]byte(def))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	runner := &mockRunner{
+		responses: map[string]string{
+			"Return a JSON array": "Here are the findings:\n[{\"severity\":\"high\",\"summary\":\"missed ref\"}]\nLet me know if you need more.",
+		},
+		fallback: "ok",
+	}
+	e := NewEngine(DefaultConfig(), runner)
+	e.Register(w)
+
+	inst, err := e.Start(context.Background(), StartArgs{Name: "prose-branch-test"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	final := waitForStatus(t, e, inst.ID, 2*time.Second)
+	if final.Status != StatusSucceeded {
+		t.Fatalf("status = %s (error: %s)", final.Status, final.Error)
+	}
+
+	// Should have branched to report (len > 0), not straight to done.
+	foundReport := false
+	for _, step := range final.History {
+		if step.State == "report" {
+			foundReport = true
+		}
+	}
+	if !foundReport {
+		t.Error("expected to pass through 'report' state for prose-wrapped findings")
+	}
+
+	// context.findings should be a real []any with 1 element.
+	findings, ok := final.Context["findings"].([]any)
+	if !ok {
+		t.Fatalf("context.findings should be []any, got %T (%v)", final.Context["findings"], final.Context["findings"])
+	}
+	if len(findings) != 1 {
+		t.Errorf("findings length = %d, want 1", len(findings))
+	}
+}
+
+// TestCaptureJSONUnparseableFailsStep confirms that a genuinely unparseable
+// response fails the step visibly (status=failed) instead of silently storing
+// a raw string that would corrupt downstream len() conditions.
+func TestCaptureJSONUnparseableFailsStep(t *testing.T) {
+	def := `
+name: unparseable-test
+states:
+  start:
+    on_enter: { tool: noop }
+    transitions:
+      - to: collect
+  collect:
+    on_enter:
+      prompt: "Return a JSON array."
+      capture: { as: context.findings, parse: json }
+    transitions:
+      - to: done
+  done:
+    terminal: true
+`
+	w, err := Parse([]byte(def))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	runner := &mockRunner{
+		responses: map[string]string{
+			"Return a JSON array": "I couldn't find any JSON to return, sorry.",
+		},
+		fallback: "ok",
+	}
+	e := NewEngine(DefaultConfig(), runner)
+	e.Register(w)
+
+	inst, err := e.Start(context.Background(), StartArgs{Name: "unparseable-test"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	final := waitForStatus(t, e, inst.ID, 2*time.Second)
+	if final.Status != StatusFailed {
+		t.Fatalf("status = %s, want failed (error: %q)", final.Status, final.Error)
+	}
+	if final.Error == "" {
+		t.Error("expected a non-empty error message on the instance")
+	}
+	// The failing step should still have recorded its raw output.
+	var collectStep *StepLog
+	for i := range final.History {
+		if final.History[i].State == "collect" {
+			collectStep = &final.History[i]
+			break
+		}
+	}
+	if collectStep == nil {
+		t.Fatal("no 'collect' step in history")
+	}
+	if collectStep.Captured == "" {
+		t.Error("collect.Captured should hold the raw (unparseable) assistant text even on failure")
+	}
+}

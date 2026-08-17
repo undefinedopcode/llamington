@@ -338,9 +338,10 @@ func (e *Engine) run(ctx context.Context, def *Workflow, inst *Instance, cwd str
 		step := StepLog{State: inst.CurrentState, Started: e.now()}
 
 		// Run the on_enter action.
-		nextState, err := e.runAction(ctx, def, inst, state, cwd)
+		nextState, rawOutput, err := e.runAction(ctx, def, inst, state, cwd)
 		step.Ended = e.now()
 		if err != nil {
+			step.Captured = rawOutput
 			step.Error = err.Error()
 			inst.History = append(inst.History, step)
 			inst.Status = StatusFailed
@@ -348,6 +349,7 @@ func (e *Engine) run(ctx context.Context, def *Workflow, inst *Instance, cwd str
 			e.persist(inst)
 			return
 		}
+		step.Captured = rawOutput
 		step.NextState = nextState
 		inst.History = append(inst.History, step)
 		e.persist(inst)
@@ -358,19 +360,20 @@ func (e *Engine) run(ctx context.Context, def *Workflow, inst *Instance, cwd str
 }
 
 // runAction executes a state's on_enter action and returns the next state name
-// (by evaluating transitions). For prompt actions it renders the prompt
-// template, runs the StepRunner, and captures the result into the context.
-func (e *Engine) runAction(ctx context.Context, def *Workflow, inst *Instance, state State, cwd string) (string, error) {
+// (by evaluating transitions) plus the raw assistant text from a prompt action
+// (empty for noop). For prompt actions it renders the prompt template, runs the
+// StepRunner, and captures the result into the context.
+func (e *Engine) runAction(ctx context.Context, def *Workflow, inst *Instance, state State, cwd string) (string, string, error) {
 	switch state.OnEnter.Kind {
 	case ActionNoop:
 		// No action — fall through to transition evaluation.
 	case ActionPrompt:
 		if e.runner == nil {
-			return "", fmt.Errorf("state %q has a prompt action but no step runner is configured", inst.CurrentState)
+			return "", "", fmt.Errorf("state %q has a prompt action but no step runner is configured", inst.CurrentState)
 		}
 		rendered, err := renderTemplate(state.OnEnter.Prompt, inst)
 		if err != nil {
-			return "", fmt.Errorf("render prompt: %w", err)
+			return "", "", fmt.Errorf("render prompt: %w", err)
 		}
 		res, err := e.runner.Run(ctx, StepRequest{
 			Prompt:        rendered,
@@ -379,23 +382,32 @@ func (e *Engine) runAction(ctx context.Context, def *Workflow, inst *Instance, s
 			SubagentDepth: 1, // workflow steps run as depth-1 subagents
 		})
 		if err != nil {
-			return "", fmt.Errorf("step runner: %w", err)
+			return "", "", fmt.Errorf("step runner: %w", err)
 		}
 		if res.Error != "" {
-			return "", fmt.Errorf("step failed: %s", res.Error)
+			return "", res.AssistantText, fmt.Errorf("step failed: %s", res.Error)
 		}
 		// Capture into the context bag if a capture spec is present.
 		if cap := state.OnEnter.Capture; cap != nil && cap.As != "" {
 			if err := setContextPath(inst.Context, cap.As, res.AssistantText, cap.Parse); err != nil {
-				return "", fmt.Errorf("capture %s: %w", cap.As, err)
+				return "", res.AssistantText, fmt.Errorf("capture %s: %w", cap.As, err)
 			}
 		}
+		next, err := e.evalTransitions(def, inst, state.Transitions)
+		if err != nil {
+			return "", res.AssistantText, err
+		}
+		return next, res.AssistantText, nil
 	default:
-		return "", fmt.Errorf("state %q has unsupported action kind %q", inst.CurrentState, state.OnEnter.Kind)
+		return "", "", fmt.Errorf("state %q has unsupported action kind %q", inst.CurrentState, state.OnEnter.Kind)
 	}
 
 	// Evaluate transitions in order; first match wins.
-	return e.evalTransitions(def, inst, state.Transitions)
+	next, err := e.evalTransitions(def, inst, state.Transitions)
+	if err != nil {
+		return "", "", err
+	}
+	return next, "", nil
 }
 
 // evalTransitions returns the target of the first matching transition. A
@@ -511,22 +523,91 @@ func renderTemplate(tmpl string, inst *Instance) (string, error) {
 // setContextPath writes a value into a dotted context path (e.g.
 // "context.outdated" or "outdated"). The "context." prefix is stripped. When
 // parse is CaptureJSON, the value is parsed as JSON first.
+//
+// JSON extraction is tolerant of prose wrapping: if the raw text isn't valid
+// JSON as-is, we scan for the first balanced [...] or {...} substring and parse
+// that. This handles the common case where the model wraps its JSON in a
+// sentence or code fence. If no JSON value can be extracted, we return an
+// error rather than silently storing the raw text — a raw string would corrupt
+// downstream len() conditions (len of a string is its byte length, not the
+// number of array elements) and hide a real parse problem.
 func setContextPath(ctxBag map[string]any, path, raw string, parse CaptureMode) error {
 	key := strings.TrimPrefix(path, "context.")
 	var val any = raw
 	if parse == CaptureJSON {
-		var v any
-		if err := json.Unmarshal([]byte(raw), &v); err != nil {
-			// Fall back to raw text if JSON parse fails — the model may have
-			// wrapped the JSON in prose. Log it but don't fail the workflow.
-			slog.Warn("workflow capture: JSON parse failed, storing raw text", "path", path, "error", err)
-			val = raw
-		} else {
-			val = v
+		v, err := parseJSONLenient(raw)
+		if err != nil {
+			return fmt.Errorf("capture %s: JSON parse failed: %w", path, err)
 		}
+		val = v
 	}
 	ctxBag[key] = val
 	return nil
+}
+
+// parseJSONLenient parses raw as JSON, tolerating prose wrapping. It first
+// tries a direct json.Unmarshal. If that fails, it scans for the first
+// balanced [...] or {...} substring (the start of a JSON array or object) and
+// parses that. Returns the parsed value or an error if no JSON value can be
+// extracted.
+func parseJSONLenient(raw string) (any, error) {
+	trimmed := strings.TrimSpace(raw)
+	var v any
+	if err := json.Unmarshal([]byte(trimmed), &v); err == nil {
+		return v, nil
+	}
+	if sub, ok := extractJSON(raw); ok {
+		var vv any
+		if err := json.Unmarshal([]byte(sub), &vv); err == nil {
+			return vv, nil
+		}
+	}
+	return nil, fmt.Errorf("no JSON value found in %d-byte response", len(raw))
+}
+
+// extractJSON scans raw for the first balanced [...] or {...} span starting at
+// a '[' or '{' character. It tracks nesting and respects string literals
+// (including escaped quotes) so brackets inside strings don't affect the
+// depth count. Returns the substring and true on success.
+func extractJSON(raw string) (string, bool) {
+	start := -1
+	var open byte
+	depth := 0
+	inStr := false
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if inStr {
+			if c == '\\' {
+				i++ // skip escaped char
+				continue
+			}
+			if c == '"' {
+				inStr = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inStr = true
+		case '[', '{':
+			if start == -1 {
+				start = i
+				open = c
+			}
+			if start != -1 {
+				depth++
+			}
+		case ']', '}':
+			if start != -1 {
+				depth--
+				if depth == 0 {
+					return raw[start : i+1], true
+				}
+			}
+		}
+	}
+	_ = open
+	return "", false
 }
 
 func cloneInstance(inst *Instance) *Instance {

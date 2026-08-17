@@ -128,6 +128,12 @@ var defaultToolKinds = map[string]acp.ToolKind{
 	"workflow_start":  acp.ToolKindEdit,
 	"workflow_cancel": acp.ToolKindEdit,
 
+	// submit_result — workflow-only tool for passing a validated JSON result
+	// back to the workflow engine. Pure data-passing: no side effects on the
+	// repo, board, or any external system. Auto-allow so it never triggers a
+	// permission popup in non-interactive workflow step sessions.
+	"submit_result": acp.ToolKindRead,
+
 	// Kate editor MCP tools
 	"kate__katecode_read":      acp.ToolKindRead,
 	"kate__katecode_documents": acp.ToolKindRead,

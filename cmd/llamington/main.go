@@ -96,11 +96,12 @@ func main() {
 
 	// Interactive TUI path
 	teaChan := make(chan tea.Msg, 100)
-	client, acpBinary, err := buildClient(cfg, activeModel, externalMode, *acpPath, teaChan)
+	client, acpBinary, cleanup, err := buildClient(cfg, activeModel, externalMode, *acpPath, teaChan)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
 	}
+	defer cleanup()
 	defer client.Close()
 
 	// Create handlers and register them
@@ -173,13 +174,18 @@ func buildCronManager(cfg *config.Config) *cron.Manager {
 }
 
 // buildClient constructs an ACP client (external or in-process) for the active
-// model. It returns the client, the external binary path (empty in-process), and
-// any construction error.
-func buildClient(cfg *llamington.Config, activeModel llamington.ModelConfig, externalMode bool, acpPath string, teaChan chan tea.Msg) (*llamington.Client, string, error) {
+// model. It returns the client, the external binary path (empty in-process), a
+// cleanup func to release long-lived resources built here (e.g. the cron
+// manager's ticker), and any construction error. The cleanup func is safe to
+// call from the caller's deferred teardown; it must NOT be deferred inside
+// buildClient itself, since this function returns immediately and would tear
+// those resources down before the caller ever uses the client.
+func buildClient(cfg *llamington.Config, activeModel llamington.ModelConfig, externalMode bool, acpPath string, teaChan chan tea.Msg) (*llamington.Client, string, func(), error) {
+	cleanup := func() {}
 	if externalMode {
 		acpBinary := findACPBinary(acpPath)
 		if acpBinary == "" {
-			return nil, "", fmt.Errorf("could not find ollama-acp binary; use -acp flag to specify path")
+			return nil, "", nil, fmt.Errorf("could not find ollama-acp binary; use -acp flag to specify path")
 		}
 		clientOpts := llamington.ClientOptions{
 			Model:       activeModel.Model,
@@ -189,9 +195,9 @@ func buildClient(cfg *llamington.Config, activeModel llamington.ModelConfig, ext
 		}
 		client, err := llamington.NewClient(acpBinary, clientOpts, teaChan)
 		if err != nil {
-			return nil, "", fmt.Errorf("failed to start ollama-acp: %w", err)
+			return nil, "", nil, fmt.Errorf("failed to start ollama-acp: %w", err)
 		}
-		return client, acpBinary, nil
+		return client, acpBinary, cleanup, nil
 	}
 
 	// In-process: fold the active model onto the unified config in-memory
@@ -227,14 +233,15 @@ func buildClient(cfg *llamington.Config, activeModel llamington.ModelConfig, ext
 	// collision policy.
 	if cm := buildCronManager(serverCfg); cm != nil {
 		subagentOpts = append(subagentOpts, llamington.WithCronManager(cm))
-		defer cm.Close()
+		prev := cleanup
+		cleanup = func() { cm.Close(); prev() }
 	}
 
 	client, err := llamington.NewInProcessClient(serverCfg, teaChan, subagentOpts...)
 	if err != nil {
-		return nil, "", fmt.Errorf("failed to start in-process engine: %w", err)
+		return nil, "", nil, fmt.Errorf("failed to start in-process engine: %w", err)
 	}
-	return client, "", nil
+	return client, "", cleanup, nil
 }
 
 // runOneShot executes a single prompt in non-interactive mode and returns an
@@ -244,11 +251,12 @@ func runOneShot(prompt, allowedToolsRaw string, maxTurns int, cfg *llamington.Co
 	activeModel := cfg.ActiveModel()
 	teaChan := make(chan tea.Msg, 100)
 
-	client, _, err := buildClient(cfg, activeModel, externalMode, acpPath, teaChan)
+	client, _, cleanup, err := buildClient(cfg, activeModel, externalMode, acpPath, teaChan)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return 1
 	}
+	defer cleanup()
 	defer client.Close()
 
 	// Register fs/terminal/task handlers so tools that need them work.

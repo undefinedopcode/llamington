@@ -535,7 +535,7 @@ func TestCaptureJSONExtraction(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			bag := map[string]any{}
-			err := setContextPath(bag, "context.findings", tc.raw, CaptureJSON)
+			err := setContextPath(bag, "context.findings", tc.raw, CaptureJSON, nil)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatalf("expected error, got nil (value=%v)", bag["findings"])
@@ -786,5 +786,498 @@ states:
 	}
 	if collectStep.Captured == "" {
 		t.Error("collect.Captured should hold the raw (unparseable) assistant text even on failure")
+	}
+}
+
+// echoRunner returns a response that echoes the first line of the prompt,
+// allowing tests to verify which items were processed.
+type echoRunner struct {
+	calls []string
+}
+
+func (e *echoRunner) Run(ctx context.Context, req StepRequest) (*StepResult, error) {
+	e.calls = append(e.calls, req.Prompt)
+	// Return the prompt's first non-empty line as the assistant text.
+	for _, line := range strings.Split(req.Prompt, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			return &StepResult{StopReason: "end_turn", AssistantText: line}, nil
+		}
+	}
+	return &StepResult{StopReason: "end_turn", AssistantText: "empty"}, nil
+}
+
+// jsonRunner returns a canned JSON object for each prompt, keyed by a
+// substring match. Used for foreach + collect tests.
+type jsonRunner struct {
+	calls   []string
+	respond func(prompt string) string
+}
+
+func (j *jsonRunner) Run(ctx context.Context, req StepRequest) (*StepResult, error) {
+	j.calls = append(j.calls, req.Prompt)
+	return &StepResult{StopReason: "end_turn", AssistantText: j.respond(req.Prompt)}, nil
+}
+
+func TestForeachSerial(t *testing.T) {
+	def := `
+name: foreach-serial
+context:
+  items: ["alice", "bob", "carol"]
+states:
+  start:
+    on_enter: { tool: noop }
+    transitions:
+      - to: process
+  process:
+    on_enter:
+      prompt: "Hello {{ .name }}"
+      foreach:
+        over: "context.items"
+        as: name
+        parallel: false
+        collect: { as: context.results, parse: text }
+    transitions:
+      - to: done
+  done:
+    terminal: true
+`
+	w, err := Parse([]byte(def))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	r := &echoRunner{}
+	e := NewEngine(DefaultConfig(), r)
+	e.Register(w)
+
+	inst, err := e.Start(context.Background(), StartArgs{Name: "foreach-serial"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitForStatus(t, e, inst.ID, 5*time.Second)
+
+	if len(r.calls) != 3 {
+		t.Fatalf("expected 3 runner calls, got %d", len(r.calls))
+	}
+	// Serial: items should be processed in order.
+	for i, want := range []string{"Hello alice", "Hello bob", "Hello carol"} {
+		if !strings.Contains(r.calls[i], want) {
+			t.Errorf("call %d = %q, want it to contain %q", i, r.calls[i], want)
+		}
+	}
+	// Collect should have 3 results.
+	results, ok := inst.Context["results"].([]any)
+	if !ok {
+		t.Fatalf("context.results = %T, want []any", inst.Context["results"])
+	}
+	if len(results) != 3 {
+		t.Fatalf("expected 3 results, got %d", len(results))
+	}
+}
+
+func TestForeachParallel(t *testing.T) {
+	def := `
+name: foreach-parallel
+context:
+  items: ["x", "y", "z"]
+states:
+  start:
+    on_enter: { tool: noop }
+    transitions:
+      - to: fan
+  fan:
+    on_enter:
+      prompt: "Process {{ .item }}"
+      foreach:
+        over: "context.items"
+        as: item
+        parallel: true
+        collect: { as: context.out, parse: text }
+    transitions:
+      - to: done
+  done:
+    terminal: true
+`
+	w, err := Parse([]byte(def))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	r := &echoRunner{}
+	e := NewEngine(DefaultConfig(), r)
+	e.Register(w)
+
+	inst, err := e.Start(context.Background(), StartArgs{Name: "foreach-parallel"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitForStatus(t, e, inst.ID, 5*time.Second)
+
+	if len(r.calls) != 3 {
+		t.Fatalf("expected 3 runner calls, got %d", len(r.calls))
+	}
+	results, ok := inst.Context["out"].([]any)
+	if !ok {
+		t.Fatalf("context.out = %T, want []any", inst.Context["out"])
+	}
+	if len(results) != 3 {
+		t.Fatalf("expected 3 results, got %d", len(results))
+	}
+}
+
+func TestForeachFilter(t *testing.T) {
+	def := `
+name: foreach-filter
+context:
+  items:
+    - {name: "a", kind: "skip"}
+    - {name: "b", kind: "do"}
+    - {name: "c", kind: "do"}
+    - {name: "d", kind: "skip"}
+states:
+  start:
+    on_enter: { tool: noop }
+    transitions:
+      - to: filter
+  filter:
+    on_enter:
+      prompt: "Do {{ .item.name }}"
+      foreach:
+        over: "context.items"
+        as: item
+        filter: "item.kind == \"do\""
+        collect: { as: context.done, parse: text }
+    transitions:
+      - to: end
+  end:
+    terminal: true
+`
+	w, err := Parse([]byte(def))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	r := &echoRunner{}
+	e := NewEngine(DefaultConfig(), r)
+	e.Register(w)
+
+	inst, err := e.Start(context.Background(), StartArgs{Name: "foreach-filter"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitForStatus(t, e, inst.ID, 5*time.Second)
+
+	// Only 2 items match the filter.
+	if len(r.calls) != 2 {
+		t.Fatalf("expected 2 runner calls (filtered), got %d", len(r.calls))
+	}
+	results, ok := inst.Context["done"].([]any)
+	if !ok {
+		t.Fatalf("context.done = %T, want []any", inst.Context["done"])
+	}
+	if len(results) != 2 {
+		t.Fatalf("expected 2 results, got %d", len(results))
+	}
+}
+
+func TestForeachEmptyList(t *testing.T) {
+	def := `
+name: foreach-empty
+context:
+  items: []
+states:
+  start:
+    on_enter: { tool: noop }
+    transitions:
+      - to: fan
+  fan:
+    on_enter:
+      prompt: "Process {{ .item }}"
+      foreach:
+        over: "context.items"
+        as: item
+        collect: { as: context.out, parse: text }
+    transitions:
+      - to: done
+  done:
+    terminal: true
+`
+	w, err := Parse([]byte(def))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	r := &echoRunner{}
+	e := NewEngine(DefaultConfig(), r)
+	e.Register(w)
+
+	inst, err := e.Start(context.Background(), StartArgs{Name: "foreach-empty"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitForStatus(t, e, inst.ID, 5*time.Second)
+
+	if len(r.calls) != 0 {
+		t.Fatalf("expected 0 runner calls for empty list, got %d", len(r.calls))
+	}
+	results, ok := inst.Context["out"].([]any)
+	if !ok {
+		t.Fatalf("context.out = %T, want []any", inst.Context["out"])
+	}
+	if len(results) != 0 {
+		t.Fatalf("expected 0 results, got %d", len(results))
+	}
+}
+
+func TestForeachJSONCollect(t *testing.T) {
+	def := `
+name: foreach-json
+context:
+  cards: ["card1", "card2"]
+states:
+  start:
+    on_enter: { tool: noop }
+    transitions:
+      - to: triage
+  triage:
+    on_enter:
+      prompt: "Triage {{ .card }}"
+      foreach:
+        over: "context.cards"
+        as: card
+        collect: { as: context.triaged, parse: json }
+    transitions:
+      - to: done
+  done:
+    terminal: true
+`
+	w, err := Parse([]byte(def))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	// Each iteration returns a JSON object with the card name.
+	r := &jsonRunner{respond: func(prompt string) string {
+		for _, c := range []string{"card1", "card2"} {
+			if strings.Contains(prompt, c) {
+				return `{"card":"` + c + `","decision":"implement"}`
+			}
+		}
+		return `{}`
+	}}
+	e := NewEngine(DefaultConfig(), r)
+	e.Register(w)
+
+	inst, err := e.Start(context.Background(), StartArgs{Name: "foreach-json"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitForStatus(t, e, inst.ID, 5*time.Second)
+
+	results, ok := inst.Context["triaged"].([]any)
+	if !ok {
+		t.Fatalf("context.triaged = %T, want []any", inst.Context["triaged"])
+	}
+	if len(results) != 2 {
+		t.Fatalf("expected 2 results, got %d", len(results))
+	}
+	// Each result should be a parsed JSON object (map[string]any).
+	for i, r := range results {
+		m, ok := r.(map[string]any)
+		if !ok {
+			t.Fatalf("result %d = %T, want map[string]any", i, r)
+		}
+		if m["decision"] != "implement" {
+			t.Errorf("result %d decision = %v, want implement", i, m["decision"])
+		}
+	}
+}
+
+func TestForeachValidationError(t *testing.T) {
+	tests := []struct {
+		name string
+		def  string
+		err  string
+	}{
+		{"missing over", `
+name: bad
+states:
+  s:
+    on_enter:
+      prompt: "hi"
+      foreach:
+        as: item
+    transitions: [{to: done}]
+  done: {terminal: true}
+`, "over is required"},
+		{"missing as", `
+name: bad
+states:
+  s:
+    on_enter:
+      prompt: "hi"
+      foreach:
+        over: "context.items"
+    transitions: [{to: done}]
+  done: {terminal: true}
+`, "as is required"},
+		{"missing prompt", `
+name: bad
+states:
+  s:
+    on_enter:
+      foreach:
+        over: "context.items"
+        as: item
+    transitions: [{to: done}]
+  done: {terminal: true}
+`, "prompt is required"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse([]byte(tc.def))
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tc.err)
+			}
+			if !strings.Contains(err.Error(), tc.err) {
+				t.Fatalf("error %q does not contain %q", err.Error(), tc.err)
+			}
+		})
+	}
+}
+
+func TestPreamblePrepended(t *testing.T) {
+	def := `
+name: preamble-test
+preamble: |
+  POLICY: Be concise. Board: {{ .inputs.board }}.
+states:
+  start:
+    on_enter: { tool: noop }
+    transitions:
+      - to: work
+  work:
+    on_enter:
+      prompt: "Do the work."
+    transitions:
+      - to: done
+  done:
+    terminal: true
+`
+	w, err := Parse([]byte(def))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if w.Preamble == "" {
+		t.Fatal("Preamble should be set")
+	}
+	r := &echoRunner{}
+	e := NewEngine(DefaultConfig(), r)
+	e.Register(w)
+
+	inst, err := e.Start(context.Background(), StartArgs{
+		Name:   "preamble-test",
+		Inputs: map[string]any{"board": "turtleSpaces"},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitForStatus(t, e, inst.ID, 5*time.Second)
+
+	if len(r.calls) != 1 {
+		t.Fatalf("expected 1 call, got %d", len(r.calls))
+	}
+	// The prompt should contain the rendered preamble.
+	if !strings.HasPrefix(r.calls[0], "POLICY: Be concise. Board: turtleSpaces.") {
+		t.Errorf("prompt = %q, want it to start with the rendered preamble", r.calls[0])
+	}
+	if !strings.Contains(r.calls[0], "Do the work.") {
+		t.Errorf("prompt = %q, want it to contain the original prompt", r.calls[0])
+	}
+}
+
+func TestSchemaValidation(t *testing.T) {
+	def := `
+name: schema-test
+states:
+  start:
+    on_enter: { tool: noop }
+    transitions:
+      - to: collect
+  collect:
+    on_enter:
+      prompt: "Return JSON"
+      capture:
+        as: context.result
+        parse: json
+        schema: ["severity", "summary"]
+    transitions:
+      - to: done
+  done:
+    terminal: true
+`
+	w, err := Parse([]byte(def))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	// Runner returns valid JSON with both required fields.
+	r := &jsonRunner{respond: func(string) string {
+		return `{"severity":"high","summary":"nil deref"}`
+	}}
+	e := NewEngine(DefaultConfig(), r)
+	e.Register(w)
+
+	inst, err := e.Start(context.Background(), StartArgs{Name: "schema-test"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitForStatus(t, e, inst.ID, 5*time.Second)
+
+	if inst.Status != StatusSucceeded {
+		t.Fatalf("status = %s, want succeeded (valid schema)", inst.Status)
+	}
+}
+
+func TestSchemaValidationFails(t *testing.T) {
+	def := `
+name: schema-fail
+states:
+  start:
+    on_enter: { tool: noop }
+    transitions:
+      - to: collect
+  collect:
+    on_enter:
+      prompt: "Return JSON"
+      capture:
+        as: context.result
+        parse: json
+        schema: ["severity", "summary"]
+    transitions:
+      - to: done
+  done:
+    terminal: true
+`
+	w, err := Parse([]byte(def))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	// Runner returns JSON missing the "summary" field.
+	r := &jsonRunner{respond: func(string) string {
+		return `{"severity":"high"}`
+	}}
+	e := NewEngine(DefaultConfig(), r)
+	e.Register(w)
+
+	inst, err := e.Start(context.Background(), StartArgs{Name: "schema-fail"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitForStatus(t, e, inst.ID, 5*time.Second)
+
+	if inst.Status != StatusFailed {
+		t.Fatalf("status = %s, want failed (missing required field)", inst.Status)
+	}
+	if !strings.Contains(inst.Error, "missing required field") {
+		t.Errorf("error = %q, want it to mention missing required field", inst.Error)
+	}
+	if !strings.Contains(inst.Error, "summary") {
+		t.Errorf("error = %q, want it to mention the missing field name", inst.Error)
 	}
 }

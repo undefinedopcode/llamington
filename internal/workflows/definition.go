@@ -38,6 +38,8 @@ const (
 	ActionPrompt ActionKind = "prompt"
 	// ActionNoop does nothing — used for start/done/router states.
 	ActionNoop ActionKind = "noop"
+	// ActionForeach runs the prompt once per item in a list, collecting results.
+	ActionForeach ActionKind = "foreach"
 )
 
 // CaptureMode controls how a prompt action's output is parsed into the context.
@@ -61,6 +63,40 @@ type InputDef struct {
 type CaptureSpec struct {
 	As   string      `yaml:"as"`   // dotted context path, e.g. context.outdated
 	Parse CaptureMode `yaml:"parse"` // "text" (default) or "json"
+
+	// Schema, when non-empty, validates the parsed JSON value. It is a list of
+	// required top-level field names. After JSON parse, if the value is an
+	// object missing any named field, the step fails with a schema error.
+	// This is a lightweight alternative to full JSON Schema — enough to catch
+	// malformed model output early without a schema dependency.
+	Schema []string `yaml:"schema"`
+}
+
+// ForeachSpec describes a fanout action: run the prompt once per item in a list.
+type ForeachSpec struct {
+	// Over is a context path (e.g. "context.cards") or expression that resolves
+	// to a list. Each element becomes one iteration.
+	Over string `yaml:"over"`
+
+	// As is the binding name for the current item, exposed in the prompt
+	// template as {{ .<As>.field }}. E.g. as: card → {{ .card.title }}.
+	As string `yaml:"as"`
+
+	// Parallel, when true, runs all iterations concurrently. When false
+	// (default), iterations run serially — required for phases that share a
+	// working tree.
+	Parallel bool `yaml:"parallel"`
+
+	// Filter, when non-empty, is a condition expression evaluated against each
+	// item (bound as the As name) plus the normal context/inputs. Only items
+	// where the filter evaluates true are processed. Empty = no filtering.
+	Filter string `yaml:"filter"`
+
+	// Collect writes the list of per-iteration results into the context bag.
+	// Each iteration's capture (if any) is appended to a list stored at this
+	// path. When Parse is json, each element is the parsed JSON value; when
+	// text, each element is the raw assistant text.
+	Collect *CaptureSpec `yaml:"collect"`
 }
 
 // Action is the on_enter body of a state.
@@ -88,6 +124,12 @@ type Action struct {
 	// for this step. Useful for tightly scoping a step's role without embedding
 	// the instruction in the prompt body.
 	SystemPrompt string `yaml:"system_prompt"`
+
+	// Foreach, when non-nil, makes this a fanout action: the prompt runs once
+	// per item in the list resolved by Over, with each item bound as As. The
+	// per-iteration prompt/capture/model/mcp_servers/max_turns/system_prompt
+	// fields above apply to each iteration. Collect gathers results into a list.
+	Foreach *ForeachSpec `yaml:"foreach"`
 
 	// Noop is set when the YAML used { tool: "noop" } — encoded via a tool
 	// field rather than a kind field for ergonomic YAML.
@@ -124,6 +166,13 @@ type Workflow struct {
 	Context     map[string]any   `yaml:"context"`
 	States      map[string]State `yaml:"states"`
 	StartState  string           `yaml:"-"` // resolved during validation
+
+	// Preamble, when non-empty, is prepended to every prompt action's rendered
+	// prompt before it is sent to the StepRunner. It is itself a text/template
+	// rendered against the instance ({{ .inputs.x }}, {{ .context.y }}). This
+	// provides the "standing policy" injection the board-dev-loop workflow needs
+	// without copy-pasting into every state's prompt.
+	Preamble string `yaml:"preamble"`
 
 	// rawStates preserves insertion order from YAML so error messages and
 	// listing output are stable. yaml.v3 does not preserve map order into a
@@ -184,10 +233,27 @@ func (w *Workflow) Validate() error {
 	return nil
 }
 
-// resolve determines the ActionKind from the YAML fields. Either `prompt` or
-// `tool: noop` is expected; an empty action defaults to noop (useful for
-// router states that only evaluate transitions).
+// resolve determines the ActionKind from the YAML fields. `prompt` → ActionPrompt,
+// `foreach` → ActionForeach, `tool: noop` (or empty) → ActionNoop. An empty
+// action defaults to noop (useful for router states that only evaluate
+// transitions).
 func (a *Action) resolve() error {
+	if a.Foreach != nil {
+		a.Kind = ActionForeach
+		if a.Foreach.Over == "" {
+			return fmt.Errorf("foreach: over is required")
+		}
+		if a.Foreach.As == "" {
+			return fmt.Errorf("foreach: as is required")
+		}
+		if a.Prompt == "" {
+			return fmt.Errorf("foreach: prompt is required (the per-iteration prompt)")
+		}
+		if a.MaxTurns < 0 {
+			return fmt.Errorf("max_turns must be non-negative (got %d)", a.MaxTurns)
+		}
+		return nil
+	}
 	if a.Prompt != "" {
 		a.Kind = ActionPrompt
 		if a.MaxTurns < 0 {

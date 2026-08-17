@@ -34,7 +34,15 @@ import (
 // inputs. Returns (matched, error). An empty condition always matches (handled
 // by the caller, not here).
 func evalCondition(expr string, ctxBag, inputs map[string]any) (bool, error) {
-	p := &parser{src: strings.TrimSpace(expr), ctx: ctxBag, inputs: inputs}
+	return evalConditionWithItems(expr, ctxBag, inputs, nil)
+}
+
+// evalConditionWithItems is like evalCondition but also accepts a map of
+// foreach item bindings. Keys are the binding names (e.g. "card"); values are
+// the current items. Bare refs that match a binding name are resolved from
+// this map.
+func evalConditionWithItems(expr string, ctxBag, inputs, items map[string]any) (bool, error) {
+	p := &parser{src: strings.TrimSpace(expr), ctx: ctxBag, inputs: inputs, items: items}
 	val, err := p.parseExpr()
 	if err != nil {
 		return false, err
@@ -52,6 +60,7 @@ type parser struct {
 	pos    int
 	ctx    map[string]any
 	inputs map[string]any
+	items  map[string]any // foreach item bindings (binding name → item value)
 }
 
 func (p *parser) peek() byte {
@@ -200,7 +209,7 @@ func (p *parser) parseIdentOrFunc() (any, error) {
 	}
 	name := p.src[start:p.pos]
 
-	// Check for a dotted ref: context.* or inputs.*
+	// Check for a dotted ref: context.*, inputs.*, or a foreach binding name.
 	if name == "context" || name == "inputs" {
 		ref := name
 		for p.pos < len(p.src) && p.src[p.pos] == '.' {
@@ -213,6 +222,22 @@ func (p *parser) parseIdentOrFunc() (any, error) {
 			ref += p.src[fieldStart:p.pos]
 		}
 		return p.resolveRef(ref), nil
+	}
+	// Check if this is a foreach item binding name (e.g. "card" in "card.kind").
+	if p.items != nil {
+		if _, ok := p.items[name]; ok {
+			ref := name
+			for p.pos < len(p.src) && p.src[p.pos] == '.' {
+				ref += "."
+				p.pos++ // skip dot
+				fieldStart := p.pos
+				for p.pos < len(p.src) && (isAlpha(p.src[p.pos]) || isDigit(p.src[p.pos])) {
+					p.pos++
+				}
+				ref += p.src[fieldStart:p.pos]
+			}
+			return lookup(ref, p.items), nil
+		}
 	}
 
 	p.skipSpaces()

@@ -387,9 +387,13 @@ func (e *Engine) runAction(ctx context.Context, def *Workflow, inst *Instance, s
 		if e.runner == nil {
 			return "", "", fmt.Errorf("state %q has a prompt action but no step runner is configured", inst.CurrentState)
 		}
-		rendered, err := renderTemplate(state.OnEnter.Prompt, inst)
+		rendered, err := renderTemplate(state.OnEnter.Prompt, inst, nil)
 		if err != nil {
 			return "", "", fmt.Errorf("render prompt: %w", err)
+		}
+		rendered, err = e.prependPreamble(def, inst, rendered)
+		if err != nil {
+			return "", "", fmt.Errorf("render preamble: %w", err)
 		}
 		res, err := e.runner.Run(ctx, StepRequest{
 			Prompt:        rendered,
@@ -409,7 +413,7 @@ func (e *Engine) runAction(ctx context.Context, def *Workflow, inst *Instance, s
 		}
 		// Capture into the context bag if a capture spec is present.
 		if cap := state.OnEnter.Capture; cap != nil && cap.As != "" {
-			if err := setContextPath(inst.Context, cap.As, res.AssistantText, cap.Parse); err != nil {
+			if err := setContextPath(inst.Context, cap.As, res.AssistantText, cap.Parse, cap.Schema); err != nil {
 				return "", res.AssistantText, fmt.Errorf("capture %s: %w", cap.As, err)
 			}
 		}
@@ -418,6 +422,14 @@ func (e *Engine) runAction(ctx context.Context, def *Workflow, inst *Instance, s
 			return "", res.AssistantText, err
 		}
 		return next, res.AssistantText, nil
+
+	case ActionForeach:
+		next, raw, err := e.runForeach(ctx, def, inst, state, cwd)
+		if err != nil {
+			return "", raw, err
+		}
+		return next, raw, nil
+
 	default:
 		return "", "", fmt.Errorf("state %q has unsupported action kind %q", inst.CurrentState, state.OnEnter.Kind)
 	}
@@ -428,6 +440,176 @@ func (e *Engine) runAction(ctx context.Context, def *Workflow, inst *Instance, s
 		return "", "", err
 	}
 	return next, "", nil
+}
+// prependPreamble renders the workflow-level preamble (if any) against the
+// instance and prepends it to the already-rendered prompt. Returns the prompt
+// unchanged when no preamble is defined.
+func (e *Engine) prependPreamble(def *Workflow, inst *Instance, prompt string) (string, error) {
+	if def.Preamble == "" {
+		return prompt, nil
+	}
+	rendered, err := renderTemplate(def.Preamble, inst, nil)
+	if err != nil {
+		return "", err
+	}
+	return rendered + "\n\n" + prompt, nil
+}
+
+// runForeach executes a fanout action: resolves the over-expression to a list,
+// optionally filters items, runs the prompt once per item (serially or in
+// parallel), collects the per-iteration results, and stores them via the
+// collect spec. Returns the next state and a summary of all iterations' raw
+// output for the step log.
+func (e *Engine) runForeach(ctx context.Context, def *Workflow, inst *Instance, state State, cwd string) (string, string, error) {
+	if e.runner == nil {
+		return "", "", fmt.Errorf("state %q has a foreach action but no step runner is configured", inst.CurrentState)
+	}
+	fe := state.OnEnter.Foreach
+
+	// Resolve the over-expression to a list.
+	list, err := resolveList(fe.Over, inst.Context, inst.Inputs)
+	if err != nil {
+		return "", "", fmt.Errorf("foreach over %q: %w", fe.Over, err)
+	}
+
+	// Filter items if a filter expression is present.
+	var items []any
+	for _, item := range list {
+		if fe.Filter != "" {
+			bind := map[string]any{fe.As: item}
+			ok, ferr := evalConditionWithItem(fe.Filter, inst.Context, inst.Inputs, bind)
+			if ferr != nil {
+				return "", "", fmt.Errorf("foreach filter: %w", ferr)
+			}
+			if !ok {
+				continue
+			}
+		}
+		items = append(items, item)
+	}
+
+	// Run iterations.
+	type iterResult struct {
+		text  string
+		parsed any
+		err   error
+	}
+	results := make([]iterResult, len(items))
+
+	runOne := func(idx int, item any) {
+		bind := map[string]any{fe.As: item}
+		rendered, rerr := renderTemplate(state.OnEnter.Prompt, inst, bind)
+		if rerr != nil {
+			results[idx].err = fmt.Errorf("render prompt for item %d: %w", idx, rerr)
+			return
+		}
+		rendered, rerr = e.prependPreamble(def, inst, rendered)
+		if rerr != nil {
+			results[idx].err = fmt.Errorf("render preamble for item %d: %w", idx, rerr)
+			return
+		}
+		res, runErr := e.runner.Run(ctx, StepRequest{
+			Prompt:        rendered,
+			CWD:           cwd,
+			AllowedTools:  state.OnEnter.ToolsAllowed,
+			SubagentDepth: 1,
+			Model:         state.OnEnter.Model,
+			MCPServers:    state.OnEnter.MCPServers,
+			MaxTurns:      state.OnEnter.MaxTurns,
+			SystemPrompt:  state.OnEnter.SystemPrompt,
+		})
+		if runErr != nil {
+			results[idx].err = fmt.Errorf("step runner for item %d: %w", idx, runErr)
+			return
+		}
+		if res.Error != "" {
+			results[idx].err = fmt.Errorf("step failed for item %d: %s", idx, res.Error)
+			return
+		}
+		results[idx].text = res.AssistantText
+		// Parse per-iteration capture if a collect spec with parse: json is set.
+		if fe.Collect != nil && fe.Collect.Parse == CaptureJSON {
+			parsed, perr := parseJSONLenient(res.AssistantText)
+			if perr != nil {
+				// For collect, a per-item parse failure is non-fatal — store raw text.
+				results[idx].parsed = res.AssistantText
+			} else {
+				results[idx].parsed = parsed
+			}
+		}
+	}
+
+	if fe.Parallel {
+		var wg sync.WaitGroup
+		for i, item := range items {
+			wg.Add(1)
+			go func(idx int, it any) {
+				defer wg.Done()
+				runOne(idx, it)
+			}(i, item)
+		}
+		wg.Wait()
+	} else {
+		for i, item := range items {
+			// Check for cancellation between serial iterations.
+			select {
+			case <-inst.cancel:
+				inst.Status = StatusCancelled
+				e.persist(inst)
+				return "", "", fmt.Errorf("foreach cancelled")
+			default:
+			}
+			runOne(i, item)
+			// Fail fast on the first error in serial mode.
+			if results[i].err != nil {
+				break
+			}
+		}
+	}
+
+	// Check for errors. In serial mode, fail fast on first error. In parallel,
+	// report the first error encountered.
+	for _, r := range results {
+		if r.err != nil {
+			return "", "", r.err
+		}
+	}
+
+	// Collect results into the context bag if a collect spec is present.
+	if fe.Collect != nil && fe.Collect.As != "" {
+		collected := make([]any, 0, len(results))
+		for _, r := range results {
+			if fe.Collect.Parse == CaptureJSON {
+				if r.parsed != nil {
+					collected = append(collected, r.parsed)
+				}
+			} else {
+				collected = append(collected, r.text)
+			}
+		}
+		if err := setContextPath(inst.Context, fe.Collect.As, "", CaptureText, nil); err != nil {
+			return "", "", fmt.Errorf("collect %s: %w", fe.Collect.As, err)
+		}
+		// setContextPath expects a string for text mode, but we want to store a
+		// list directly. Write the list to the context key ourselves.
+		key := strings.TrimPrefix(fe.Collect.As, "context.")
+		inst.Context[key] = collected
+	}
+
+	// Build a summary of all iterations' output for the step log.
+	var summary strings.Builder
+	for i, r := range results {
+		if i > 0 {
+			summary.WriteString(" | ")
+		}
+		summary.WriteString(truncateOutput(r.text, 80))
+	}
+
+	next, err := e.evalTransitions(def, inst, state.Transitions)
+	if err != nil {
+		return "", summary.String(), err
+	}
+	return next, summary.String(), nil
 }
 
 // evalTransitions returns the target of the first matching transition. A
@@ -520,11 +702,10 @@ func newID() string {
 	return "wf_" + hex.EncodeToString(b)
 }
 
-// renderTemplate renders a mustache-delimited template against the instance.
-// The root has .Inputs, .Context, and .CWD (CWD not available in Phase 1
-// instance; templates that reference it resolve to empty). We use text/template
-// with a small sandboxed func map.
-func renderTemplate(tmpl string, inst *Instance) (string, error) {
+// renderTemplate renders a text/template against the instance. The root has
+// .Inputs, .Context, and (for foreach iterations) the current item bound as
+// .<As>. We use text/template with a small sandboxed func map.
+func renderTemplate(tmpl string, inst *Instance, itemBind map[string]any) (string, error) {
 	t, err := template.New("wf").Funcs(templateFuncs).Parse(tmpl)
 	if err != nil {
 		return "", err
@@ -532,6 +713,9 @@ func renderTemplate(tmpl string, inst *Instance) (string, error) {
 	root := map[string]any{
 		"inputs":  inst.Inputs,
 		"context": inst.Context,
+	}
+	for k, v := range itemBind {
+		root[k] = v
 	}
 	var sb strings.Builder
 	if err := t.Execute(&sb, root); err != nil {
@@ -551,7 +735,7 @@ func renderTemplate(tmpl string, inst *Instance) (string, error) {
 // error rather than silently storing the raw text — a raw string would corrupt
 // downstream len() conditions (len of a string is its byte length, not the
 // number of array elements) and hide a real parse problem.
-func setContextPath(ctxBag map[string]any, path, raw string, parse CaptureMode) error {
+func setContextPath(ctxBag map[string]any, path, raw string, parse CaptureMode, schema []string) error {
 	key := strings.TrimPrefix(path, "context.")
 	var val any = raw
 	if parse == CaptureJSON {
@@ -568,6 +752,13 @@ func setContextPath(ctxBag map[string]any, path, raw string, parse CaptureMode) 
 				return fmt.Errorf("capture %s: JSON parse failed: %w", path, err)
 			}
 			val = v
+		}
+		// Schema validation: if the parsed value is an object, check that all
+		// required fields are present. Missing fields fail the step.
+		if len(schema) > 0 {
+			if err := validateSchema(val, schema, path); err != nil {
+				return err
+			}
 		}
 	}
 	ctxBag[key] = val
@@ -667,3 +858,66 @@ func sortByUpdated(s []Summary) {
 
 // sortStrings sorts a slice in place (stable).
 func sortStrings(s []string) { sort.Strings(s) }
+
+// resolveList resolves a context/inputs path to a []any. The path may be a
+// bare ref like "context.cards" or "inputs.items". Returns an error if the
+// path doesn't resolve to a list.
+func resolveList(path string, ctxBag, inputs map[string]any) ([]any, error) {
+	var val any
+	if strings.HasPrefix(path, "context.") || path == "context" {
+		val = lookup(strings.TrimPrefix(path, "context."), ctxBag)
+	} else if strings.HasPrefix(path, "inputs.") || path == "inputs" {
+		val = lookup(strings.TrimPrefix(path, "inputs."), inputs)
+	} else {
+		return nil, fmt.Errorf("must be a context.* or inputs.* path")
+	}
+	if val == nil {
+		return []any{}, nil // nil list = no iterations
+	}
+	switch v := val.(type) {
+	case []any:
+		return v, nil
+	case []map[string]any:
+		out := make([]any, len(v))
+		for i, m := range v {
+			out[i] = m
+		}
+		return out, nil
+	default:
+		return nil, fmt.Errorf("resolved to %T, not a list", val)
+	}
+}
+
+// evalConditionWithItem evaluates a condition with an extra item binding. The
+// item is injected into the parser's items map so the filter expression can
+// reference it as a bare ref (e.g. "card.decision").
+func evalConditionWithItem(expr string, ctxBag, inputs map[string]any, bind map[string]any) (bool, error) {
+	return evalConditionWithItems(expr, ctxBag, inputs, bind)
+}
+
+// validateSchema checks that a parsed JSON value (expected to be an object)
+// contains all required top-level fields. Returns an error naming the first
+// missing field.
+func validateSchema(val any, required []string, path string) error {
+	obj, ok := val.(map[string]any)
+	if !ok {
+		// Not an object — schema validation only applies to objects. Arrays,
+		// strings, numbers pass through (the workflow's when conditions can
+		// guard on type if needed).
+		return nil
+	}
+	for _, field := range required {
+		if _, present := obj[field]; !present {
+			return fmt.Errorf("capture %s: schema validation failed: missing required field %q", path, field)
+		}
+	}
+	return nil
+}
+
+// truncateOutput truncates a string to n characters, appending "..." if cut.
+func truncateOutput(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "..."
+}

@@ -535,11 +535,20 @@ func setContextPath(ctxBag map[string]any, path, raw string, parse CaptureMode) 
 	key := strings.TrimPrefix(path, "context.")
 	var val any = raw
 	if parse == CaptureJSON {
-		v, err := parseJSONLenient(raw)
-		if err != nil {
-			return fmt.Errorf("capture %s: JSON parse failed: %w", path, err)
+		// An empty or whitespace-only response is treated as an empty JSON
+		// array rather than a parse error. A subagent that completes
+		// normally (no error) but produces no final text most naturally
+		// maps to "no findings" for a JSON-array capture. Genuine subagent
+		// failures are caught earlier by the res.Error check in runAction.
+		if strings.TrimSpace(raw) == "" {
+			val = []any{}
+		} else {
+			v, err := parseJSONLenient(raw)
+			if err != nil {
+				return fmt.Errorf("capture %s: JSON parse failed: %w", path, err)
+			}
+			val = v
 		}
-		val = v
 	}
 	ctxBag[key] = val
 	return nil

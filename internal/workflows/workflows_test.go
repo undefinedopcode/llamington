@@ -401,7 +401,7 @@ func TestCaptureJSONExtraction(t *testing.T) {
 		{"leading whitespace", "  \n  []  ", 0, false},
 		{"object", `{"count":3}`, -1, false}, // object, not a slice — len is 0 for slice check
 		{"prose only", "I couldn't find any issues.", -1, true},
-		{"empty", "", -1, true},
+		{"empty", "", 0, false}, // empty response → empty array, not an error
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

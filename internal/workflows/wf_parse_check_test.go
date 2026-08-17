@@ -47,8 +47,8 @@ func TestParseBoardDevLoopYAML(t *testing.T) {
 		t.Error("sync should have schema validation")
 	}
 	// Check per-step model
-	if sync.OnEnter.Model != "granite4" {
-		t.Errorf("sync model = %q, want granite4", sync.OnEnter.Model)
+	if sync.OnEnter.Model != "glm-5.2" {
+		t.Errorf("sync model = %q, want glm-5.2", sync.OnEnter.Model)
 	}
 	// MCP servers: not set at workflow level (nil = config default includes kandoo)
 	if w.MCPServers != nil {

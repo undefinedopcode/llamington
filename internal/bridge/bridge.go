@@ -337,8 +337,8 @@ func NewBridge(handler *transport.Handler, cfg BridgeConfig) *Bridge {
 		subagentRunner:    cfg.SubagentRunner,
 		maxSubagentDepth:  cfg.MaxSubagentDepth,
 		artifactStore:     cfg.ArtifactStore,
-		cronScheduler:    cfg.CronScheduler,
-		workflowStore:    cfg.WorkflowStore,
+		cronScheduler:     cfg.CronScheduler,
+		workflowStore:     cfg.WorkflowStore,
 	}
 	b.init()
 	return b
@@ -813,16 +813,13 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 	tools = filterHiddenTools(tools, hidden)
 
 	// If the session requests an explicit allowlist, restrict the advertised tool
-	// surface to only those names. Everything else is dropped so the model never
-	// sees it.
+	// surface to only those names. Entries may be exact names ("read") or glob
+	// patterns ("kandoo__*") matched with filepath.Match, so an MCP server's
+	// entire tool surface can be admitted without enumerating every tool.
 	if len(sess.AllowedTools) > 0 {
-		allowed := make(map[string]bool, len(sess.AllowedTools))
-		for _, name := range sess.AllowedTools {
-			allowed[name] = true
-		}
 		filtered := make([]agent.Tool, 0, len(tools))
 		for _, t := range tools {
-			if allowed[t.Name] {
+			if toolAllowed(t.Name, sess.AllowedTools) {
 				filtered = append(filtered, t)
 			}
 		}
@@ -1003,6 +1000,23 @@ func filterHiddenTools(tools []agent.Tool, hidden []string) []agent.Tool {
 	}
 	slog.Debug("filtered hidden tools", "before", len(tools), "after", len(filtered), "hidden", hidden)
 	return filtered
+}
+
+// toolAllowed reports whether a tool name matches any entry in the allowlist.
+// An entry may be an exact name ("read") or a glob pattern matched with
+// filepath.Match ("kandoo__*"). An empty allowlist admits everything.
+func toolAllowed(name string, allowed []string) bool {
+	for _, pat := range allowed {
+		if pat == name {
+			return true
+		}
+		if strings.ContainsAny(pat, "*?[") {
+			if ok, err := filepath.Match(pat, name); err == nil && ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // CleanupSession removes bridge-owned session resources. Per-session RAG and

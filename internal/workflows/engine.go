@@ -447,7 +447,18 @@ func (e *Engine) runAction(ctx context.Context, def *Workflow, inst *Instance, s
 			} else {
 				// Fallback: parse AssistantText (legacy path).
 				if err := setContextPath(inst.Context, cap.As, res.AssistantText, cap.Parse, cap.Schema); err != nil {
-					return "", res.AssistantText, fmt.Errorf("capture %s: %w", cap.As, err)
+					// The agent neither called submit_result nor returned parseable
+					// JSON. Try one nudge: re-run the session with a short reminder
+					// that it MUST call submit_result. This catches models that do
+					// all the work but forget the tool at the end. The nudge reuses
+					// the same slot, so a successful call writes to the same slot.
+					captured2, ok := e.nudgeSubmitResult(ctx, def, inst, state, cwd, extraTools, slot)
+					if ok {
+						key := strings.TrimPrefix(cap.As, "context.")
+						inst.Context[key] = captured2
+					} else {
+						return "", res.AssistantText, fmt.Errorf("capture %s: %w", cap.As, err)
+					}
 				}
 			}
 		}
@@ -475,6 +486,44 @@ func (e *Engine) runAction(ctx context.Context, def *Workflow, inst *Instance, s
 	}
 	return next, "", nil
 }
+
+// nudgeSubmitResult re-runs the step's agent with a short reminder to call
+// submit_result, after the main run completed without calling the tool and the
+// fallback text parse also failed. It reuses the same extraTools (same slot),
+// so a successful submit_result call writes to the same slot the caller reads.
+// Returns (captured, true) if the nudge succeeded, (nil, false) otherwise.
+// The nudge is a fresh session — the agent has no prior context, so the prompt
+// is a direct imperative to call the tool with its result.
+func (e *Engine) nudgeSubmitResult(ctx context.Context, def *Workflow, inst *Instance, state State, cwd string, extraTools []agent.Tool, slot *resultSlot) (any, bool) {
+	if len(extraTools) == 0 || state.OnEnter.Capture == nil {
+		return nil, false
+	}
+	slog.Warn("workflow step capture failed, nudging agent to call submit_result",
+		"state", inst.CurrentState, "instance", inst.ID)
+	nudge := "You did not call the submit_result tool in your previous turn. " +
+		"You MUST call submit_result now with your result as a JSON object. " +
+		fmt.Sprintf("Required fields: %v. ", state.OnEnter.Capture.Schema) +
+		"Call the submit_result tool — do NOT return the JSON as text."
+	res, err := e.runner.Run(ctx, StepRequest{
+		Prompt:        nudge,
+		CWD:           cwd,
+		AllowedTools:  state.OnEnter.ToolsAllowed,
+		SubagentDepth: 1,
+		Model:         state.OnEnter.Model,
+		MCPServers:    effectiveMCPServers(def, state.OnEnter.MCPServers),
+		MaxTurns:      10, // short — just needs to call the tool
+		SystemPrompt:  state.OnEnter.SystemPrompt,
+		ExtraTools:    extraTools,
+	})
+	if err != nil || res.Error != "" {
+		return nil, false
+	}
+	if captured := slot.get(); captured != nil {
+		return captured, true
+	}
+	return nil, false
+}
+
 // effectiveMCPServers returns the MCP server list for a step. A step-level
 // list (even empty) overrides the workflow-level default. When both are nil,
 // the config default applies downstream.

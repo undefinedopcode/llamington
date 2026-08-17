@@ -119,14 +119,16 @@ func extraToolsForCapture(cap *CaptureSpec, slot *resultSlot) []agent.Tool {
 	return []agent.Tool{buildSubmitResultTool(slot, cap.Schema)}
 }
 
-// appendSubmitPrompt adds an instruction to the rendered prompt telling the
-// agent to call submit_result with its structured answer. This is prepended
-// (not appended) so it's the first thing the agent reads — the last instruction
-// at the end of a long prompt is easily lost. The instruction is added only
+// appendSubmitPrompt wraps the rendered prompt with instructions to call
+// submit_result. The instruction appears at BOTH the top (as a heads-up before
+// the agent starts working) and the bottom (as a final reminder when the agent
+// is done and ready to respond). The top instruction is prepended so it's the
+// first thing the agent reads; the bottom reminder is a short nudge that
+// re-activates the instruction after all the action steps. Both are added only
 // when the submit_result tool was injected (JSON capture with a schema).
 func appendSubmitPrompt(prompt string, schema []string) string {
-	instruction := "## IMPORTANT: How to return your result\n\n" +
-		"When you have completed the work above, you MUST call the submit_result " +
+	top := "## IMPORTANT: How to return your result\n\n" +
+		"After completing the work below, you MUST call the submit_result " +
 		"tool with your answer. The tool takes one argument: \"result\" — a JSON " +
 		"object with these required fields: " +
 		fmt.Sprintf("%v", schema) + ". " +
@@ -134,5 +136,9 @@ func appendSubmitPrompt(prompt string, schema []string) string {
 		"error, fix your response and call it again. " +
 		"Do NOT return the JSON as plain text in your final message — the " +
 		"submit_result tool is the ONLY way to submit your answer.\n\n---\n\n"
-	return instruction + prompt
+	bottom := "\n\n---\n\n## Reminder: submit your result\n\n" +
+		"You are done with the work. Call the submit_result tool now with your " +
+		"JSON result (required fields: " + fmt.Sprintf("%v", schema) + "). " +
+		"Do NOT write the JSON as text — call the tool."
+	return top + prompt + bottom
 }

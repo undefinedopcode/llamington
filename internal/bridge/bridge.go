@@ -543,6 +543,13 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 	// Register session CWD with permission manager for command normalization
 	b.permManager.SetSessionCWD(sess.ID, sess.CWD)
 
+	// Mark non-interactive sessions (subagent depth > 0) so the permission
+	// manager skips desktop notifications — those sessions auto-grant via
+	// the mcpserver pump and have no user to act on a toast popup.
+	if sess.SubagentDepth > 0 {
+		b.permManager.SetSessionNonInteractive(sess.ID)
+	}
+
 	// Configure the LLM risk assessor for auto mode (no-op if disabled).
 	b.setupRiskAssessor(sess)
 

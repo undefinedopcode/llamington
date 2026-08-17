@@ -45,6 +45,13 @@ type PermissionManager struct {
 	sessionCWD   map[string]string
 	sessionCWDMu sync.RWMutex
 
+	// nonInteractive sessions (subagent depth > 0) never have an interactive
+	// client to answer a permission dialog — the mcpserver pump auto-grants.
+	// We skip the desktop notification for these sessions so the user isn't
+	// spammed with toast popups for every tool call in a workflow step session.
+	nonInteractive   map[string]bool
+	nonInteractiveMu sync.RWMutex
+
 	// onRequestPermission, if set, is invoked immediately before the blocking
 	// client permission request. The Bridge wires it to fire a desktop
 	// notification so a user who has switched away knows to come back. It is
@@ -56,9 +63,10 @@ type PermissionManager struct {
 // NewPermissionManager creates a new permission manager.
 func NewPermissionManager(handler *transport.Handler) *PermissionManager {
 	return &PermissionManager{
-		handler:    handler,
-		rules:      make(map[string][]PermissionRule),
-		sessionCWD: make(map[string]string),
+		handler:        handler,
+		rules:          make(map[string][]PermissionRule),
+		sessionCWD:     make(map[string]string),
+		nonInteractive: make(map[string]bool),
 	}
 }
 
@@ -350,8 +358,10 @@ func (pm *PermissionManager) requestPermission(ctx context.Context, sessionID st
 
 	// Notify the user (if wired) that an interactive decision is pending. The
 	// agent blocks on the Call below until the user responds, so this is the
-	// moment a desktop toast is most useful.
-	if pm.onRequestPermission != nil {
+	// moment a desktop toast is most useful. Skip it for non-interactive
+	// sessions (subagent depth > 0) — those auto-grant via the mcpserver pump
+	// and have no user to act on the toast, which would just spam the desktop.
+	if pm.onRequestPermission != nil && !pm.isNonInteractive(sessionID) {
 		title := toolCall.Title
 		if title == "" {
 			title = toolCall.Name
@@ -455,6 +465,23 @@ func (pm *PermissionManager) SetSessionCWD(sessionID, cwd string) {
 	pm.sessionCWDMu.Lock()
 	defer pm.sessionCWDMu.Unlock()
 	pm.sessionCWD[sessionID] = cwd
+}
+
+// SetSessionNonInteractive marks a session as non-interactive (subagent depth >
+// 0). Non-interactive sessions have no user to answer a permission dialog — the
+// mcpserver pump auto-grants — so the desktop notification is skipped to avoid
+// spamming the user with toast popups for every tool call in a workflow step.
+func (pm *PermissionManager) SetSessionNonInteractive(sessionID string) {
+	pm.nonInteractiveMu.Lock()
+	defer pm.nonInteractiveMu.Unlock()
+	pm.nonInteractive[sessionID] = true
+}
+
+// isNonInteractive reports whether the session was marked non-interactive.
+func (pm *PermissionManager) isNonInteractive(sessionID string) bool {
+	pm.nonInteractiveMu.RLock()
+	defer pm.nonInteractiveMu.RUnlock()
+	return pm.nonInteractive[sessionID]
 }
 
 // getSessionCWD returns the working directory for a session.

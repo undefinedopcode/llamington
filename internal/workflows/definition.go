@@ -26,6 +26,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/undefinedopcode/ollama-acp/internal/acp"
 )
 
 // ActionKind classifies what a state's on_enter action does.
@@ -67,6 +69,25 @@ type Action struct {
 	Prompt       string      `yaml:"prompt"`
 	Capture      *CaptureSpec `yaml:"capture"`
 	ToolsAllowed []string    `yaml:"tools_allowed"`
+
+	// Model overrides the session model for this step's child session. When
+	// empty, the child uses the server's default model. The value must match a
+	// name in config.Models (resolved by the SessionRegistry).
+	Model string `yaml:"model"`
+
+	// MCPServers wires additional MCP tool servers into the child session for
+	// this step. nil means "not specified" — the config default applies. An
+	// explicit empty array suppresses config servers for the step.
+	MCPServers []acp.MCPServer `yaml:"mcp_servers"`
+
+	// MaxTurns caps the child session's agent loop. 0 means use the server
+	// default (300).
+	MaxTurns int `yaml:"max_turns"`
+
+	// SystemPrompt, when non-empty, overrides the child's default system prompt
+	// for this step. Useful for tightly scoping a step's role without embedding
+	// the instruction in the prompt body.
+	SystemPrompt string `yaml:"system_prompt"`
 
 	// Noop is set when the YAML used { tool: "noop" } — encoded via a tool
 	// field rather than a kind field for ergonomic YAML.
@@ -169,6 +190,9 @@ func (w *Workflow) Validate() error {
 func (a *Action) resolve() error {
 	if a.Prompt != "" {
 		a.Kind = ActionPrompt
+		if a.MaxTurns < 0 {
+			return fmt.Errorf("max_turns must be non-negative (got %d)", a.MaxTurns)
+		}
 		return nil
 	}
 	switch strings.ToLower(a.Tool) {

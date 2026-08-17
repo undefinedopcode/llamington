@@ -119,6 +119,135 @@ states:
 	}
 }
 
+// captureRunner is a test StepRunner that records the full StepRequest for
+// each call, so tests can assert that model/mcp_servers/max_turns/system_prompt
+// are plumbed through correctly.
+type captureRunner struct {
+	reqs []StepRequest
+}
+
+func (c *captureRunner) Run(ctx context.Context, req StepRequest) (*StepResult, error) {
+	c.reqs = append(c.reqs, req)
+	return &StepResult{StopReason: "end_turn", AssistantText: "ok"}, nil
+}
+
+func TestParseActionOverrides(t *testing.T) {
+	def := `
+name: override-test
+states:
+  start:
+    on_enter: { tool: noop }
+    transitions:
+      - to: review
+  review:
+    on_enter:
+      prompt: "review the code"
+      model: "qwen3:32b"
+      max_turns: 50
+      system_prompt: "You are a code reviewer."
+      mcp_servers:
+        - name: "kb"
+          type: "stdio"
+          command: ["./ollama-acp-tools"]
+    transitions:
+      - to: done
+  done:
+    terminal: true
+`
+	w, err := Parse([]byte(def))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	a := w.States["review"].OnEnter
+	if a.Kind != ActionPrompt {
+		t.Fatalf("kind = %q, want prompt", a.Kind)
+	}
+	if a.Model != "qwen3:32b" {
+		t.Errorf("Model = %q, want qwen3:32b", a.Model)
+	}
+	if a.MaxTurns != 50 {
+		t.Errorf("MaxTurns = %d, want 50", a.MaxTurns)
+	}
+	if a.SystemPrompt != "You are a code reviewer." {
+		t.Errorf("SystemPrompt = %q", a.SystemPrompt)
+	}
+	if len(a.MCPServers) != 1 {
+		t.Fatalf("MCPServers len = %d, want 1", len(a.MCPServers))
+	}
+	if a.MCPServers[0].Name != "kb" {
+		t.Errorf("MCPServers[0].Name = %q, want kb", a.MCPServers[0].Name)
+	}
+}
+
+func TestNegativeMaxTurnsRejected(t *testing.T) {
+	def := `
+name: bad-turns
+states:
+  start:
+    on_enter:
+      prompt: "hi"
+      max_turns: -5
+    transitions:
+      - to: done
+  done:
+    terminal: true
+`
+	_, err := Parse([]byte(def))
+	if err == nil {
+		t.Fatal("expected error for negative max_turns, got nil")
+	}
+	if !strings.Contains(err.Error(), "max_turns must be non-negative") {
+		t.Fatalf("error %q does not mention max_turns", err.Error())
+	}
+}
+
+func TestStepRequestPlumbsOverrides(t *testing.T) {
+	def := `
+name: plumb-test
+states:
+  start:
+    on_enter: { tool: noop }
+    transitions:
+      - to: work
+  work:
+    on_enter:
+      prompt: "do work"
+      model: "llama3:70b"
+      max_turns: 20
+      system_prompt: "Be concise."
+    transitions:
+      - to: done
+  done:
+    terminal: true
+`
+	w, err := Parse([]byte(def))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	r := &captureRunner{}
+	e := NewEngine(DefaultConfig(), r)
+	e.Register(w)
+
+	inst, err := e.Start(context.Background(), StartArgs{Name: "plumb-test"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitForStatus(t, e, inst.ID, 5*time.Second)
+
+	if len(r.reqs) != 1 {
+		t.Fatalf("expected 1 StepRequest, got %d", len(r.reqs))
+	}
+	req := r.reqs[0]
+	if req.Model != "llama3:70b" {
+		t.Errorf("Model = %q, want llama3:70b", req.Model)
+	}
+	if req.MaxTurns != 20 {
+		t.Errorf("MaxTurns = %d, want 20", req.MaxTurns)
+	}
+	if req.SystemPrompt != "Be concise." {
+		t.Errorf("SystemPrompt = %q, want 'Be concise.'", req.SystemPrompt)
+	}
+}
 func TestLinearWorkflow(t *testing.T) {
 	def := `
 name: linear-test

@@ -25,6 +25,8 @@ import (
 	"sync"
 	"text/template"
 	"time"
+
+	"github.com/undefinedopcode/ollama-acp/internal/acp"
 )
 
 // Status is the lifecycle state of a workflow instance.
@@ -96,6 +98,20 @@ type StepRequest struct {
 	CWD           string
 	AllowedTools  []string
 	SubagentDepth int
+
+	// Model overrides the child session model (name from config.Models).
+	// Empty = server default.
+	Model string
+
+	// MCPServers wires additional MCP tool servers into the child session.
+	// nil = config default applies; empty slice = suppress config servers.
+	MCPServers []acp.MCPServer
+
+	// MaxTurns caps the child session's agent loop. 0 = server default.
+	MaxTurns int
+
+	// SystemPrompt, when non-empty, overrides the child's default system prompt.
+	SystemPrompt string
 }
 
 // StepResult is the outcome of a step action prompt.
@@ -380,6 +396,10 @@ func (e *Engine) runAction(ctx context.Context, def *Workflow, inst *Instance, s
 			CWD:           cwd,
 			AllowedTools:  state.OnEnter.ToolsAllowed,
 			SubagentDepth: 1, // workflow steps run as depth-1 subagents
+			Model:         state.OnEnter.Model,
+			MCPServers:    state.OnEnter.MCPServers,
+			MaxTurns:      state.OnEnter.MaxTurns,
+			SystemPrompt:  state.OnEnter.SystemPrompt,
 		})
 		if err != nil {
 			return "", "", fmt.Errorf("step runner: %w", err)

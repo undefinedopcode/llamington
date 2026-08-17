@@ -174,6 +174,12 @@ type Workflow struct {
 	// without copy-pasting into every state's prompt.
 	Preamble string `yaml:"preamble"`
 
+	// MCPServers, when non-nil, is the default MCP server list for every step
+	// that doesn't set its own mcp_servers. nil = config default; an explicit
+	// empty array suppresses config servers workflow-wide. A step's own
+	// mcp_servers, when set, overrides this.
+	MCPServers []acp.MCPServer `yaml:"mcp_servers"`
+
 	// rawStates preserves insertion order from YAML so error messages and
 	// listing output are stable. yaml.v3 does not preserve map order into a
 	// Go map, so this is populated from the raw node during Parse.

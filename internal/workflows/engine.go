@@ -401,7 +401,7 @@ func (e *Engine) runAction(ctx context.Context, def *Workflow, inst *Instance, s
 			AllowedTools:  state.OnEnter.ToolsAllowed,
 			SubagentDepth: 1, // workflow steps run as depth-1 subagents
 			Model:         state.OnEnter.Model,
-			MCPServers:    state.OnEnter.MCPServers,
+			MCPServers:    effectiveMCPServers(def, state.OnEnter.MCPServers),
 			MaxTurns:      state.OnEnter.MaxTurns,
 			SystemPrompt:  state.OnEnter.SystemPrompt,
 		})
@@ -441,6 +441,16 @@ func (e *Engine) runAction(ctx context.Context, def *Workflow, inst *Instance, s
 	}
 	return next, "", nil
 }
+// effectiveMCPServers returns the MCP server list for a step. A step-level
+// list (even empty) overrides the workflow-level default. When both are nil,
+// the config default applies downstream.
+func effectiveMCPServers(def *Workflow, stepServers []acp.MCPServer) []acp.MCPServer {
+	if stepServers != nil {
+		return stepServers
+	}
+	return def.MCPServers
+}
+
 // prependPreamble renders the workflow-level preamble (if any) against the
 // instance and prepends it to the already-rendered prompt. Returns the prompt
 // unchanged when no preamble is defined.
@@ -514,7 +524,7 @@ func (e *Engine) runForeach(ctx context.Context, def *Workflow, inst *Instance, 
 			AllowedTools:  state.OnEnter.ToolsAllowed,
 			SubagentDepth: 1,
 			Model:         state.OnEnter.Model,
-			MCPServers:    state.OnEnter.MCPServers,
+			MCPServers:    effectiveMCPServers(def, state.OnEnter.MCPServers),
 			MaxTurns:      state.OnEnter.MaxTurns,
 			SystemPrompt:  state.OnEnter.SystemPrompt,
 		})

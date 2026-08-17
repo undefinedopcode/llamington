@@ -347,13 +347,15 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	// Enable the built-in subagent tool for this connection's engine, unless
 	// disabled by config. Each connection gets its own registry so subagent
 	// sessions are scoped to the tab; self-injection lets them nest up to the
-	// configured depth.
+	// configured depth. The extra-tool provider is always wired so any child
+	// sessions created by this tab's runner can look up injected tools.
 	if s.cfg.MaxSubagentDepth > 0 {
 		registry := mcpserver.NewSessionRegistry(s.cfg)
 		runner := mcpserver.NewSubagentRunner(registry)
 		registry.SetSubagentRunner(runner)
 		engine.SetSubagentRunner(runner)
 	}
+	engine.SetExtraToolProvider(mcpserver.LookupExtraTools)
 
 	// Inject the shared artifact store so this connection's agent gets the
 	// artifact.* tools. The store is shared across all connections (and with

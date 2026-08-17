@@ -36,13 +36,31 @@ func (r *subagentRunner) Run(ctx context.Context, req bridge.SubagentRequest) (*
 	// Use a fresh UUID so concurrent/sequential subagent calls never collide.
 	id = newSubagentID()
 
+	// Register extra in-process tools (e.g. the workflow engine's submit_result
+	// validator) under a UUID tag. The tag travels through the JSON-RPC session
+	// creation path as a plain string; bridge.SetupSession looks the tools up
+	// by tag and appends them after the allowlist filter. The actual agent.Tool
+	// closures can't cross JSON-RPC, so they travel out-of-band via this
+	// process-local registry. Clean up after the session is torn down.
+	var extraToolsTag string
+	if len(req.ExtraTools) > 0 {
+		extraToolsTag = "extra-" + uuid.New().String()
+		RegisterExtraTools(extraToolsTag, req.ExtraTools)
+	}
+	defer func() {
+		if extraToolsTag != "" {
+			UnregisterExtraTools(extraToolsTag)
+		}
+	}()
+
 	createReq := CreateSessionRequest{
-		CWD:           req.CWD,
-		Model:         req.Model,
-		AllowedTools:  req.AllowedTools,
-		MaxTurns:      req.MaxTurns,
-		MCPServers:    req.MCPServers,
-		SubagentDepth: req.SubagentDepth,
+		CWD:            req.CWD,
+		Model:          req.Model,
+		AllowedTools:   req.AllowedTools,
+		MaxTurns:       req.MaxTurns,
+		MCPServers:     req.MCPServers,
+		SubagentDepth:  req.SubagentDepth,
+		ExtraToolsTag:  extraToolsTag,
 	}
 	ms, err := r.registry.Create(ctx, id, createReq)
 	if err != nil {

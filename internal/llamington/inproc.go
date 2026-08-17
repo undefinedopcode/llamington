@@ -54,6 +54,15 @@ func WithWorkflowStore(s bridge.WorkflowStore) InProcessOption {
 	return func(e *core.Engine) { e.SetWorkflowStore(s) }
 }
 
+// WithExtraToolProvider injects a lookup function for in-process extra tools
+// (e.g. the workflow engine's submit_result validator) that the subagent runner
+// registers under a tag. The bridge's SetupSession calls it to append extra
+// tools after the allowlist filter. Pass nil (or omit) to disable extra-tool
+// injection. The provider is typically mcpserver.LookupExtraTools.
+func WithExtraToolProvider(p bridge.ExtraToolProvider) InProcessOption {
+	return func(e *core.Engine) { e.SetExtraToolProvider(p) }
+}
+
 // WithCronManager injects a cron/scheduled-prompt manager into the in-process
 // engine, wires its fire callback to the engine's EnqueueCronPrompt (so a
 // fired schedule runs as a full agent turn in its owning session), and starts

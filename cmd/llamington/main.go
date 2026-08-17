@@ -355,6 +355,7 @@ func runOneShot(prompt, allowedToolsRaw string, maxTurns int, cfg *llamington.Co
 		cfg.AutoMode.ToSessionConfig(),
 		cfg.VisionProxy.ToSessionConfig(),
 		0,
+		"",
 	)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to create session: %v\n", err)

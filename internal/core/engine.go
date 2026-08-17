@@ -77,6 +77,15 @@ type Engine struct {
 	// SetWorkflowStore before Bind/Serve.
 	workflowStore bridge.WorkflowStore
 
+	// extraToolProvider, when set before Bind, is injected into the bridge so
+	// SetupSession can look up in-process tool closures registered by the
+	// subagent runner (e.g. the workflow engine's submit_result validator) and
+	// append them after the allowlist filter. It is a bridge.ExtraToolProvider
+	// (func type) so core never imports mcpserver — mirroring the other seams.
+	// The composition root constructs the provider (a thin wrapper around
+	// mcpserver.LookupExtraTools) and calls SetExtraToolProvider before Bind.
+	extraToolProvider bridge.ExtraToolProvider
+
 	// bridge is created lazily in Bind because it needs the transport.Handler
 	// for the client-callback direction. Only one Bind per Engine is expected.
 	bridge *bridge.Bridge
@@ -147,6 +156,12 @@ func (e *Engine) SetCronScheduler(s bridge.CronScheduler) { e.cronScheduler = s 
 // are desired.
 func (e *Engine) SetWorkflowStore(s bridge.WorkflowStore) { e.workflowStore = s }
 
+// SetExtraToolProvider injects a lookup function for in-process extra tools
+// registered by the subagent runner. The bridge calls it during SetupSession
+// to append workflow-injected tools (e.g. submit_result) after the allowlist
+// filter. Call before Bind/Serve.
+func (e *Engine) SetExtraToolProvider(p bridge.ExtraToolProvider) { e.extraToolProvider = p }
+
 // Bind constructs the bridge over the given handler and registers all ACP
 // method handlers onto it. The handler may be backed by ANY transport — the
 // process stdio or an in-memory io.Pipe pair — which is the seam ARCH-2 uses
@@ -165,7 +180,8 @@ func (e *Engine) Bind(handler *transport.Handler) {
 		SubagentRunner:    e.subagentRunner,
 		ArtifactStore:     e.artifactStore,
 		CronScheduler:    e.cronScheduler,
-		WorkflowStore:    e.workflowStore,
+		WorkflowStore:      e.workflowStore,
+		ExtraToolProvider:  e.extraToolProvider,
 	})
 
 	// Configure RAG if enabled.

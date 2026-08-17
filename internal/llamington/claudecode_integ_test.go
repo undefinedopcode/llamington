@@ -77,7 +77,7 @@ func TestInProcessClaudeMultiTurnStream(t *testing.T) {
 		t.Fatalf("initialize: %v", err)
 	}
 
-	sessionID, err := client.NewSession(ctx, t.TempDir(), nil, nil, nil, 0, nil, nil, nil, nil, 0)
+	sessionID, err := client.NewSession(ctx, t.TempDir(), nil, nil, nil, 0, nil, nil, nil, nil, 0, "")
 	if err != nil {
 		t.Fatalf("session/new: %v", err)
 	}

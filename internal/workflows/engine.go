@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/agent"
 )
 
 // Status is the lifecycle state of a workflow instance.
@@ -112,6 +113,15 @@ type StepRequest struct {
 
 	// SystemPrompt, when non-empty, overrides the child's default system prompt.
 	SystemPrompt string
+
+	// ExtraTools are in-process tool closures (agent.Tool with Handler funcs)
+	// injected by the engine into the child session's tool surface. They bypass
+	// the AllowedTools filter (appended after it by SetupSession) and are used
+	// to give the step's agent a submit_result validation tool. Nil = none.
+	// These can't cross the JSON-RPC boundary; the bridge's SubagentRunner
+	// registers them in a process-local map and passes a tag through the
+	// session creation path.
+	ExtraTools []agent.Tool
 }
 
 // StepResult is the outcome of a step action prompt.
@@ -119,6 +129,13 @@ type StepResult struct {
 	StopReason    string
 	AssistantText string
 	Error         string
+
+	// CapturedResult holds the validated structured result when the agent
+	// called submit_result during its turn. When non-nil, the engine writes
+	// this directly to the context bag instead of parsing AssistantText.
+	// This shifts validation from post-hoc (fail the step) to in-loop (the
+	// tool returned an error the agent could self-correct on).
+	CapturedResult any
 }
 
 // Config holds workflow engine configuration.
@@ -395,6 +412,15 @@ func (e *Engine) runAction(ctx context.Context, def *Workflow, inst *Instance, s
 		if err != nil {
 			return "", "", fmt.Errorf("render preamble: %w", err)
 		}
+		// Build the submit_result tool when the step has a JSON capture with
+		// a schema. The tool validates the agent's structured output inside
+		// its own turn — a validation failure becomes a tool error the agent
+		// can self-correct on, instead of a post-hoc step failure.
+		slot := &resultSlot{}
+		extraTools := extraToolsForCapture(state.OnEnter.Capture, slot)
+		if len(extraTools) > 0 {
+			rendered = appendSubmitPrompt(rendered, state.OnEnter.Capture.Schema)
+		}
 		res, err := e.runner.Run(ctx, StepRequest{
 			Prompt:        rendered,
 			CWD:           cwd,
@@ -404,6 +430,7 @@ func (e *Engine) runAction(ctx context.Context, def *Workflow, inst *Instance, s
 			MCPServers:    effectiveMCPServers(def, state.OnEnter.MCPServers),
 			MaxTurns:      state.OnEnter.MaxTurns,
 			SystemPrompt:  state.OnEnter.SystemPrompt,
+			ExtraTools:    extraTools,
 		})
 		if err != nil {
 			return "", "", fmt.Errorf("step runner: %w", err)
@@ -413,8 +440,15 @@ func (e *Engine) runAction(ctx context.Context, def *Workflow, inst *Instance, s
 		}
 		// Capture into the context bag if a capture spec is present.
 		if cap := state.OnEnter.Capture; cap != nil && cap.As != "" {
-			if err := setContextPath(inst.Context, cap.As, res.AssistantText, cap.Parse, cap.Schema); err != nil {
-				return "", res.AssistantText, fmt.Errorf("capture %s: %w", cap.As, err)
+			if captured := slot.get(); captured != nil {
+				// Agent called submit_result — already validated. Write directly.
+				key := strings.TrimPrefix(cap.As, "context.")
+				inst.Context[key] = captured
+			} else {
+				// Fallback: parse AssistantText (legacy path).
+				if err := setContextPath(inst.Context, cap.As, res.AssistantText, cap.Parse, cap.Schema); err != nil {
+					return "", res.AssistantText, fmt.Errorf("capture %s: %w", cap.As, err)
+				}
 			}
 		}
 		next, err := e.evalTransitions(def, inst, state.Transitions)
@@ -518,6 +552,15 @@ func (e *Engine) runForeach(ctx context.Context, def *Workflow, inst *Instance, 
 			results[idx].err = fmt.Errorf("render preamble for item %d: %w", idx, rerr)
 			return
 		}
+		// Build a per-iteration submit_result tool when the collect spec
+		// has parse: json + a schema. Each iteration gets its own slot so
+		// parallel iterations don't clobber each other.
+		slot := &resultSlot{}
+		var extraTools []agent.Tool
+		if fe.Collect != nil && fe.Collect.Parse == CaptureJSON && len(fe.Collect.Schema) > 0 {
+			extraTools = []agent.Tool{buildSubmitResultTool(slot, fe.Collect.Schema)}
+			rendered = appendSubmitPrompt(rendered, fe.Collect.Schema)
+		}
 		res, runErr := e.runner.Run(ctx, StepRequest{
 			Prompt:        rendered,
 			CWD:           cwd,
@@ -527,6 +570,7 @@ func (e *Engine) runForeach(ctx context.Context, def *Workflow, inst *Instance, 
 			MCPServers:    effectiveMCPServers(def, state.OnEnter.MCPServers),
 			MaxTurns:      state.OnEnter.MaxTurns,
 			SystemPrompt:  state.OnEnter.SystemPrompt,
+			ExtraTools:    extraTools,
 		})
 		if runErr != nil {
 			results[idx].err = fmt.Errorf("step runner for item %d: %w", idx, runErr)
@@ -537,8 +581,11 @@ func (e *Engine) runForeach(ctx context.Context, def *Workflow, inst *Instance, 
 			return
 		}
 		results[idx].text = res.AssistantText
-		// Parse per-iteration capture if a collect spec with parse: json is set.
-		if fe.Collect != nil && fe.Collect.Parse == CaptureJSON {
+		// If the agent called submit_result, use the validated result.
+		if captured := slot.get(); captured != nil {
+			results[idx].parsed = captured
+		} else if fe.Collect != nil && fe.Collect.Parse == CaptureJSON {
+			// Fallback: parse AssistantText (legacy path).
 			parsed, perr := parseJSONLenient(res.AssistantText)
 			if perr != nil {
 				// For collect, a per-item parse failure is non-fatal — store raw text.

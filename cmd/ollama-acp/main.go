@@ -87,6 +87,9 @@ func main() {
 		registry.SetSubagentRunner(runner)
 		engine.SetSubagentRunner(runner)
 	}
+	// Wire the extra-tool provider so workflow step sessions can look up
+	// submit_result and other injected tools registered under a tag.
+	engine.SetExtraToolProvider(mcpserver.LookupExtraTools)
 
 	// Enable the built-in artifact tools by injecting a shared artifact store,
 	// unless the config disables it. The stdio path has no HTTP server, so

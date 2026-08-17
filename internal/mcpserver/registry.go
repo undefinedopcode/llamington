@@ -48,7 +48,14 @@ type CreateSessionRequest struct {
 	AllowedBashPrefixes []string
 	AutoMode            *acp.SessionAutoModeConfig
 	VisionProxy         *acp.SessionVisionProxyConfig
-	SubagentDepth       int // nesting depth of this session as a subagent (0 = top level)
+	SubagentDepth       int    // nesting depth of this session as a subagent (0 = top level)
+
+	// ExtraToolsTag is an opaque key for looking up in-process tool closures
+	// (agent.Tool with Handler funcs) that can't cross the JSON-RPC boundary.
+	// The subagent runner registers them before creating the session;
+	// bridge.SetupSession looks them up and appends them after the allowlist
+	// filter. Empty = no extra tools.
+	ExtraToolsTag string
 }
 
 // PromptResult is the structured outcome of a prompt turn.
@@ -111,12 +118,15 @@ func (r *SessionRegistry) SetSubagentRunner(runner bridge.SubagentRunner) {
 
 // subagentOpts returns the InProcessOption slice to pass when building a child
 // in-process engine, injecting the subagent runner when one is configured. It
-// keeps the NewInProcessClient call sites free of nil checks.
+// keeps the NewInProcessClient call sites free of nil checks. The extra-tool
+// provider is always wired so workflow step sessions can look up submit_result
+// and other injected tools registered under a tag.
 func (r *SessionRegistry) subagentOpts() []llamington.InProcessOption {
-	if r.subagentRunner == nil {
-		return nil
+	opts := []llamington.InProcessOption{llamington.WithExtraToolProvider(LookupExtraTools)}
+	if r.subagentRunner != nil {
+		opts = append(opts, llamington.WithSubagentRunner(r.subagentRunner))
 	}
-	return []llamington.InProcessOption{llamington.WithSubagentRunner(r.subagentRunner)}
+	return opts
 }
 
 // DefaultTeaChan returns the tea channel for the shared default client, so a
@@ -261,7 +271,7 @@ func (r *SessionRegistry) Create(ctx context.Context, id string, req CreateSessi
 		mcpServers = r.defaultCfg.MCPServers
 	}
 
-	acpID, err := client.NewSession(ctx, cwd, mcpServers, r.defaultCfg.HiddenTools, req.AllowedTools, maxTurns, ragCfg, bashPrefixes, autoMode, visionProxy, req.SubagentDepth)
+	acpID, err := client.NewSession(ctx, cwd, mcpServers, r.defaultCfg.HiddenTools, req.AllowedTools, maxTurns, ragCfg, bashPrefixes, autoMode, visionProxy, req.SubagentDepth, req.ExtraToolsTag)
 	if err != nil {
 		if ownsClient {
 			client.Close()

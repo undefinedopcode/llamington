@@ -56,6 +56,7 @@ func (a *stepRunnerAdapter) Run(ctx context.Context, req workflows.StepRequest) 
 		MCPServers:    req.MCPServers,
 		MaxTurns:      req.MaxTurns,
 		SystemPrompt:  req.SystemPrompt,
+		ExtraTools:    req.ExtraTools,
 	})
 	if err != nil {
 		return nil, err

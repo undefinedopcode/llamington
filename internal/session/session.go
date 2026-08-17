@@ -33,6 +33,13 @@ type Session struct {
 	// subagent tool can read and enforce MaxSubagentDepth.
 	SubagentDepth int
 
+	// ExtraToolsTag is an opaque key for looking up in-process tool closures
+	// (agent.Tool with Handler funcs) that can't cross the JSON-RPC boundary.
+	// The bridge's SetupSession uses it to find and append extra tools (e.g.
+	// the workflow engine's submit_result validator) after the allowlist
+	// filter. Empty = no extra tools. Workflow-only.
+	ExtraToolsTag string
+
 	// Agent instance for this session
 	agent      *agent.Agent
 	mcpManager *agent.MCPManager

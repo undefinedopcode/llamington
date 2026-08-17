@@ -75,6 +75,13 @@ type BridgeConfig struct {
 	// workflow tools are still registered but prompt-action states fail at run
 	// time (noop/router workflows still work). Nil hides the workflow tools.
 	WorkflowStore WorkflowStore
+
+	// ExtraToolProvider, when non-nil, lets SetupSession look up in-process
+	// tool closures (registered by the subagent runner under a UUID tag) and
+	// append them after the allowlist filter. Used by the workflow engine to
+	// inject the submit_result validation tool into step sessions. Nil
+	// disables extra-tool injection (no submit_result in step sessions).
+	ExtraToolProvider ExtraToolProvider
 }
 
 // Bridge connects ACP client capabilities to the Agent.
@@ -147,6 +154,11 @@ type Bridge struct {
 	// BridgeConfig.WorkflowStore. Step execution reuses the subagent runner.
 	// Nil hides the workflow tools.
 	workflowStore WorkflowStore
+
+	// extraToolProvider, when non-nil, lets SetupSession look up in-process
+	// tool closures by tag (registered by the subagent runner) and append them
+	// after the allowlist filter. See ExtraToolProvider for details.
+	extraToolProvider ExtraToolProvider
 }
 
 // SubagentRunner drives in-process child agent sessions on behalf of the
@@ -162,6 +174,15 @@ type SubagentRunner interface {
 	// (assistant chunks, tool-call starts/finishes) as the child runs.
 	Run(ctx context.Context, req SubagentRequest) (*SubagentResult, error)
 }
+
+// ExtraToolProvider returns the in-process tool closures registered under the
+// given tag, or nil if none are registered. The bridge calls it during
+// SetupSession to look up extra tools (e.g. the workflow engine's
+// submit_result validator) that were registered by the subagent runner before
+// the session was created. The provider is typically a thin wrapper around
+// mcpserver.LookupExtraTools; it is defined here (in the bridge) so SetupSession
+// can call it without importing mcpserver.
+type ExtraToolProvider func(tag string) []agent.Tool
 
 // SubagentRequest is the bridge-side description of one subagent invocation.
 type SubagentRequest struct {
@@ -179,6 +200,14 @@ type SubagentRequest struct {
 	// Progress, when non-nil, is called with incremental SubagentEvents as the
 	// child session runs (assistant chunks, tool-call starts/finishes).
 	Progress func(SubagentEvent)
+
+	// ExtraTools are in-process tool closures (agent.Tool with Handler funcs)
+	// that can't cross the JSON-RPC boundary. The subagent runner registers
+	// them under a UUID tag and passes the tag through NewSessionRequest;
+	// bridge.SetupSession looks them up and appends them after the allowlist
+	// filter. Used by the workflow engine to inject the submit_result
+	// validation tool into step sessions. Nil or empty = no extra tools.
+	ExtraTools []agent.Tool
 }
 
 // SubagentEvent is one incremental event from a running subagent.
@@ -339,6 +368,7 @@ func NewBridge(handler *transport.Handler, cfg BridgeConfig) *Bridge {
 		artifactStore:     cfg.ArtifactStore,
 		cronScheduler:     cfg.CronScheduler,
 		workflowStore:     cfg.WorkflowStore,
+		extraToolProvider: cfg.ExtraToolProvider,
 	}
 	b.init()
 	return b
@@ -824,6 +854,20 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 			}
 		}
 		tools = filtered
+	}
+
+	// Append extra in-process tools registered by the subagent runner (e.g. the
+	// workflow engine's submit_result validator). These bypass the allowlist
+	// filter by design — they are injected by the orchestrator, not requested
+	// by the model — so they are appended after filtering. The tag is carried
+	// through the JSON-RPC session creation path as a plain string; the actual
+	// agent.Tool closures (with Handler funcs) travel out-of-band via the
+	// process-local extra-tools registry.
+	if sess.ExtraToolsTag != "" && b.extraToolProvider != nil {
+		if extra := b.extraToolProvider(sess.ExtraToolsTag); len(extra) > 0 {
+			tools = append(tools, extra...)
+			slog.Debug("injected extra tools", "tag", sess.ExtraToolsTag, "count", len(extra), "session", sess.ID)
+		}
 	}
 
 	// Wrap non-plan tools to inject plan reminders after tool results. The plan

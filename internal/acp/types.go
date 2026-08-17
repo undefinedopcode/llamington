@@ -226,6 +226,14 @@ type NewSessionRequest struct {
 	// may live behind a JSON-RPC boundary (in-process pipe or external process)
 	// that does not propagate context values.
 	SubagentDepth int `json:"subagentDepth,omitempty"`
+
+	// ExtraToolsTag is an opaque key that the bridge uses to look up extra
+	// in-process tool closures (agent.Tool with Handler funcs) that can't
+	// cross the JSON-RPC boundary. The subagent runner registers them under
+	// this tag before creating the session; SetupSession looks them up and
+	// appends them after the allowlist filter. Empty = no extra tools.
+	// Workflow-only; never set by interactive sessions.
+	ExtraToolsTag string `json:"extraToolsTag,omitempty"`
 }
 
 // NewSessionResponse returns the created session.

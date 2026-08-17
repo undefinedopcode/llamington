@@ -120,15 +120,19 @@ func extraToolsForCapture(cap *CaptureSpec, slot *resultSlot) []agent.Tool {
 }
 
 // appendSubmitPrompt adds an instruction to the rendered prompt telling the
-// agent to call submit_result with its structured answer. This is appended only
+// agent to call submit_result with its structured answer. This is prepended
+// (not appended) so it's the first thing the agent reads — the last instruction
+// at the end of a long prompt is easily lost. The instruction is added only
 // when the submit_result tool was injected (JSON capture with a schema).
 func appendSubmitPrompt(prompt string, schema []string) string {
-	instruction := "\n\n## Submitting your result\n\n" +
-		"You MUST call the submit_result tool with your answer. " +
-		"The tool takes one argument: \"result\" — your JSON object. " +
-		"It validates the JSON and checks for required fields: " +
+	instruction := "## IMPORTANT: How to return your result\n\n" +
+		"When you have completed the work above, you MUST call the submit_result " +
+		"tool with your answer. The tool takes one argument: \"result\" — a JSON " +
+		"object with these required fields: " +
 		fmt.Sprintf("%v", schema) + ". " +
-		"If it returns an error, fix your response and call it again. " +
-		"Do NOT return the JSON as plain text — call the tool."
-	return prompt + instruction
+		"The tool validates your JSON and required fields. If it returns an " +
+		"error, fix your response and call it again. " +
+		"Do NOT return the JSON as plain text in your final message — the " +
+		"submit_result tool is the ONLY way to submit your answer.\n\n---\n\n"
+	return instruction + prompt
 }

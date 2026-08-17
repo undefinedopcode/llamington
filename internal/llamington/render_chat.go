@@ -1,6 +1,7 @@
 package llamington
 
 import (
+	"context"
 	"fmt"
 	"math/rand"
 	"os/exec"
@@ -668,6 +669,23 @@ func (m Model) renderStatus() string {
 		}
 		if taskCount := m.handlers.TaskCount(); taskCount > 0 {
 			rightParts = append(rightParts, fmt.Sprintf("%d tasks", taskCount))
+		}
+		// Running workflow instances — same ambient-background signal as the
+		// task count. List() is an in-memory map read under a mutex (Phase 1),
+		// cheap enough for the render path. nil wfStore = disabled (external
+		// mode); the chip is omitted.
+		if m.wfStore != nil {
+			if summaries, err := m.wfStore.List(context.Background()); err == nil {
+				wfRunning := 0
+				for _, s := range summaries {
+					if s.Status == "running" {
+						wfRunning++
+					}
+				}
+				if wfRunning > 0 {
+					rightParts = append(rightParts, fmt.Sprintf("⚙ %d wf", wfRunning))
+				}
+			}
 		}
 	}
 

@@ -77,6 +77,10 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 		// Show the background tasks dialog.
 		return true, *m, m.showTaskDialog()
 
+	case "/workflows", "/wf":
+		// Show the workflow instances dialog (running + recent).
+		return true, *m, m.showWorkflowDialog()
+
 	case "/permissions", "/perms":
 		m.handlePermissionsCommand(parts)
 		m.viewport.SetContent(m.renderChat())

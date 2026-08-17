@@ -19,6 +19,7 @@ import (
 	"github.com/charmbracelet/glamour"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/bridge"
 	"github.com/undefinedopcode/ollama-acp/internal/version"
 )
 
@@ -80,6 +81,7 @@ type Model struct {
 	// Connection
 	client    *Client
 	handlers  *Handlers
+	wfStore   bridge.WorkflowStore // workflow engine for the /workflows view; nil when disabled
 	sessionID string
 	connected bool
 	cwd       string
@@ -121,6 +123,9 @@ type Model struct {
 
 	// Task dialog (nil if not showing)
 	taskDialog *TaskDialog
+
+	// Workflow dialog (nil if not showing)
+	workflowDialog *WorkflowDialog
 
 	// Question dialog (nil if not showing)
 	questionDialog *QuestionDialog
@@ -311,7 +316,7 @@ const (
 )
 
 // NewModel creates a new TUI model.
-func NewModel(client *Client, handlers *Handlers, config *Config, teaChan chan tea.Msg, cwd, acpPath string) Model {
+func NewModel(client *Client, handlers *Handlers, wfStore bridge.WorkflowStore, config *Config, teaChan chan tea.Msg, cwd, acpPath string) Model {
 	ta := textarea.New()
 	ta.Placeholder = "Type a message..."
 	ta.Focus()
@@ -345,6 +350,7 @@ func NewModel(client *Client, handlers *Handlers, config *Config, teaChan chan t
 	m := Model{
 		client:           client,
 		handlers:         handlers,
+		wfStore:          wfStore,
 		config:           config,
 		teaChan:          teaChan,
 		cwd:              cwd,
@@ -781,6 +787,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				Description: "Show background tasks",
 			},
 			acp.SlashCommand{
+				Name:        "workflows",
+				Description: "Show workflow instances",
+			},
+			acp.SlashCommand{
 				Name:        "permissions",
 				Description: "List or clear saved permission rules",
 				Args:        "[clear]",
@@ -1111,6 +1121,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			acp.SlashCommand{Name: "prompt", Description: "Edit system prompt"},
 			acp.SlashCommand{Name: "resume", Description: "Resume a previous session"},
 			acp.SlashCommand{Name: "tasks", Description: "Show background tasks"},
+			acp.SlashCommand{Name: "workflows", Description: "Show workflow instances"},
 			acp.SlashCommand{Name: "permissions", Description: "List or clear saved permission rules", Args: "[clear]"},
 		)
 		for _, cc := range m.customCommands {

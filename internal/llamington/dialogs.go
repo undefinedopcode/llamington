@@ -39,6 +39,8 @@ func (m Model) activeDialog() Dialog {
 		return m.sessionDialog
 	case m.taskDialog != nil:
 		return m.taskDialog
+	case m.workflowDialog != nil:
+		return m.workflowDialog
 	case m.questionDialog != nil:
 		return m.questionDialog
 	case m.searchDialog != nil:

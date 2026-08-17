@@ -390,91 +390,10 @@ func (a *Agent) RunStreaming(ctx context.Context, prompt string, images []ImageC
 			break
 		}
 
-		// Execute tool calls
-		for _, call := range resp.ToolCalls {
-			// Check if tool exists before requesting approval
-			toolExists := false
-			for i := range a.tools {
-				if a.tools[i].Name == call.Name {
-					toolExists = true
-					break
-				}
-			}
-			if !toolExists {
-				errMsg := fmt.Sprintf("[ERROR] Unknown tool: %s. Check available tools and try again.", call.Name)
-				a.messages = append(a.messages, Message{
-					Role:       RoleTool,
-					ToolCallID: call.ID,
-					Name:       call.Name,
-					Content:    errMsg,
-				})
-				if callbacks != nil && callbacks.OnToolResult != nil {
-					callbacks.OnToolResult(call, errMsg, "", true)
-				}
-				continue
-			}
-
-			// Check approval first (sends "pending" status)
-			if callbacks != nil && callbacks.OnApproval != nil {
-				approved, reason, err := callbacks.OnApproval(call)
-				if err != nil {
-					return finalContent, fmt.Errorf("approval: %w", err)
-				}
-				if !approved {
-					// Build denial message. An optional reason (e.g. from the
-					// auto-mode risk assessor) is included so the model and the
-					// user understand *why* the call was blocked, not just that
-					// it was.
-					denied := "[DENIED] User denied this tool call. STOP and ask the user how to proceed. Do NOT retry."
-					if reason != "" {
-						denied = fmt.Sprintf("[DENIED] %s STOP and ask the user how to proceed. Do NOT retry.", reason)
-					}
-					// Add denial result
-					a.messages = append(a.messages, Message{
-						Role:       RoleTool,
-						ToolCallID: call.ID,
-						Name:       call.Name,
-						Content:    denied,
-					})
-					if callbacks.OnToolResult != nil {
-						callbacks.OnToolResult(call, denied, "", true)
-					}
-					continue
-				}
-			}
-
-			// Tool approved - notify it's starting (sends "in_progress" status)
-			if callbacks != nil && callbacks.OnToolCall != nil {
-				callbacks.OnToolCall(call)
-			}
-
-			slog.Debug("agent executing tool", "name", call.Name, "id", call.ID)
-
-			// Execute the tool
-			result, display, isError := a.executeTool(ctx, call)
-
-			slog.Debug("agent tool result", "name", call.Name, "is_error", isError, "result_len", len(result))
-
-			// Compress tool result if too large
-			storedResult := result
-			if a.contextManager != nil && a.maxToolResult > 0 {
-				storedResult = a.contextManager.CompressToolResultWithName(call.Name, result, a.maxToolResult)
-			}
-
-			if callbacks != nil && callbacks.OnToolResult != nil {
-				// Send the full model-facing result plus any display-only
-				// payload to the callback; only the model-facing result is
-				// appended to a.messages below.
-				callbacks.OnToolResult(call, result, display, isError)
-			}
-
-			// Add tool result message (possibly compressed)
-			a.messages = append(a.messages, Message{
-				Role:       RoleTool,
-				ToolCallID: call.ID,
-				Name:       call.Name,
-				Content:    storedResult,
-			})
+		// Execute the batch of tool calls (concurrently when every call is a
+		// read-like kind; see runToolCalls).
+		if err := a.runToolCalls(ctx, resp.ToolCalls, callbacks); err != nil {
+			return finalContent, err
 		}
 
 		// Auto-compact if context is getting full

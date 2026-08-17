@@ -122,6 +122,18 @@ func RegisterToolKind(name string, kind acp.ToolKind) {
 	toolKinds[name] = kind
 }
 
+// parallelSafeKind reports whether calls of this kind carry no mutation or
+// ordering hazards, so a batch made exclusively of them can run concurrently
+// (see Agent.runToolCalls). Edit/delete/execute — and unknown "other" kinds,
+// which include unregistered MCP tools — stay sequential.
+func parallelSafeKind(k acp.ToolKind) bool {
+	switch k {
+	case acp.ToolKindRead, acp.ToolKindSearch, acp.ToolKindFetch:
+		return true
+	}
+	return false
+}
+
 // GetToolKindFromName determines the tool kind based on the tool name.
 func GetToolKindFromName(name string) acp.ToolKind {
 	if kind, ok := toolKinds[name]; ok {

@@ -60,6 +60,15 @@ type Engine struct {
 	// server and every engine so artifacts are visible process-wide.
 	artifactStore bridge.ArtifactStore
 
+	// cronScheduler, when set before Bind, is injected into the bridge so the
+	// built-in cron.* tools can schedule one-off or recurring prompts that fire
+	// as full agent turns. It is a bridge.CronScheduler (interface) so core
+	// never imports the concrete *cron.Manager — mirroring the artifactStore
+	// seam. The composition root constructs the shared manager, wires its fire
+	// callback to this engine's EnqueueCronPrompt (which closes over the
+	// session manager), and calls SetCronScheduler before Bind/Serve.
+	cronScheduler bridge.CronScheduler
+
 	// bridge is created lazily in Bind because it needs the transport.Handler
 	// for the client-callback direction. Only one Bind per Engine is expected.
 	bridge *bridge.Bridge
@@ -113,6 +122,14 @@ func (e *Engine) SetSubagentRunner(r bridge.SubagentRunner) { e.subagentRunner =
 // lifecycle (the same instance should be shared with the web UI's HTTP route).
 func (e *Engine) SetArtifactStore(s bridge.ArtifactStore) { e.artifactStore = s }
 
+// SetCronScheduler injects the shared cron/scheduled-prompt store so the
+// bridge's built-in cron.* tools can schedule and manage prompts. It must be
+// called before Bind/Serve. Pass nil to disable the cron tools. The engine
+// does not own the scheduler; the caller is responsible for its lifecycle
+// (including starting/stopping its ticker and wiring its fire callback, which
+// should call this engine's EnqueueCronPrompt).
+func (e *Engine) SetCronScheduler(s bridge.CronScheduler) { e.cronScheduler = s }
+
 // Bind constructs the bridge over the given handler and registers all ACP
 // method handlers onto it. The handler may be backed by ANY transport — the
 // process stdio or an in-memory io.Pipe pair — which is the seam ARCH-2 uses
@@ -130,6 +147,7 @@ func (e *Engine) Bind(handler *transport.Handler) {
 		MaxSubagentDepth:  e.cfg.MaxSubagentDepth,
 		SubagentRunner:    e.subagentRunner,
 		ArtifactStore:     e.artifactStore,
+		CronScheduler:    e.cronScheduler,
 	})
 
 	// Configure RAG if enabled.

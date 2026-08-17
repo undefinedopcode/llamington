@@ -19,6 +19,7 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
 	"github.com/undefinedopcode/ollama-acp/internal/artifacts"
 	"github.com/undefinedopcode/ollama-acp/internal/config"
+	"github.com/undefinedopcode/ollama-acp/internal/cron"
 	"github.com/undefinedopcode/ollama-acp/internal/llamington"
 	"github.com/undefinedopcode/ollama-acp/internal/mcpserver"
 	"github.com/undefinedopcode/ollama-acp/internal/webui"
@@ -150,6 +151,27 @@ func buildArtifactStore(cfg *config.Config) *artifacts.Manager {
 	return store
 }
 
+// buildCronManager constructs a shared cron/scheduled-prompt manager from the
+// server config when cron is enabled. The returned manager is opened against
+// the current working directory (project-local scoping). The fire callback and
+// ticker are wired by the caller (WithCronManager for the in-process path).
+// Returns nil when cron is disabled or unconfigured.
+func buildCronManager(cfg *config.Config) *cron.Manager {
+	if cfg.Cron == nil || !cfg.Cron.Enabled {
+		return nil
+	}
+	m := cron.NewManager(cfg.Cron.ToCron())
+	cwd, err := os.Getwd()
+	if err != nil {
+		cwd = ""
+	}
+	if err := m.Open(context.Background(), cwd); err != nil {
+		slog.Warn("cron manager open failed", "error", err)
+		return nil
+	}
+	return m
+}
+
 // buildClient constructs an ACP client (external or in-process) for the active
 // model. It returns the client, the external binary path (empty in-process), and
 // any construction error.
@@ -196,6 +218,16 @@ func buildClient(cfg *llamington.Config, activeModel llamington.ModelConfig, ext
 	// mode the store is also injected into the HTTP server.
 	if store := buildArtifactStore(serverCfg); store != nil {
 		subagentOpts = append(subagentOpts, llamington.WithArtifactStore(store))
+	}
+
+	// Build a shared cron/scheduled-prompt manager when cron is enabled. The
+	// option wires the fire callback (so a fired schedule runs as a full agent
+	// turn in its owning session) and starts the ticker. Session-scoped: a
+	// fired prompt enqueues into the session's prompt queue with the entry's
+	// collision policy.
+	if cm := buildCronManager(serverCfg); cm != nil {
+		subagentOpts = append(subagentOpts, llamington.WithCronManager(cm))
+		defer cm.Close()
 	}
 
 	client, err := llamington.NewInProcessClient(serverCfg, teaChan, subagentOpts...)

@@ -3,12 +3,14 @@ package llamington
 import (
 	"context"
 	"io"
+	"log/slog"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/undefinedopcode/ollama-acp/internal/bridge"
 	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/internal/core"
+	"github.com/undefinedopcode/ollama-acp/internal/cron"
 	"github.com/undefinedopcode/ollama-acp/internal/transport"
 )
 
@@ -30,6 +32,47 @@ func WithSubagentRunner(r bridge.SubagentRunner) InProcessOption {
 // back the web UI's /artifact/<uuid> route when running in webui mode).
 func WithArtifactStore(s bridge.ArtifactStore) InProcessOption {
 	return func(e *core.Engine) { e.SetArtifactStore(s) }
+}
+
+// WithCronScheduler injects a shared cron/scheduled-prompt store into the
+// in-process engine so the bridge's built-in cron.* tools are enabled. Pass nil
+// (or omit the option) to leave the cron tools disabled. The engine does not
+// own the scheduler; the caller is responsible for its lifecycle (including
+// starting/stopping its ticker and wiring its fire callback to the engine's
+// EnqueueCronPrompt).
+func WithCronScheduler(s bridge.CronScheduler) InProcessOption {
+	return func(e *core.Engine) { e.SetCronScheduler(s) }
+}
+
+// WithCronManager injects a cron/scheduled-prompt manager into the in-process
+// engine, wires its fire callback to the engine's EnqueueCronPrompt (so a
+// fired schedule runs as a full agent turn in its owning session), and starts
+// the manager's ticker. This is the one-stop option for the in-process path
+// (TUI + one-shot). Pass nil (or omit) to leave the cron tools disabled.
+//
+// The fire callback captures the engine; EnqueueCronPrompt checks that the
+// bridge is bound, so applying this option before Bind is safe (the ticker
+// only fires asynchronously, well after Bind). The caller owns the manager's
+// lifecycle via Close; the option starts the ticker with a background context
+// derived from the engine's session lifetime.
+func WithCronManager(m *cron.Manager) InProcessOption {
+	return func(e *core.Engine) {
+		if m == nil || !m.Enabled() {
+			return
+		}
+		e.SetCronScheduler(m)
+		m.SetFireFunc(func(sessionID, prompt, policy string) {
+			// A cron fire is best-effort: if the session is gone or the engine
+			// isn't bound yet, log and drop. The manager already logged the fire.
+			decision, err := e.EnqueueCronPrompt(context.Background(), sessionID, prompt, policy)
+			if err != nil {
+				slog.Warn("cron fire delivery failed", "session", sessionID, "error", err)
+				return
+			}
+			slog.Info("cron fire delivered", "session", sessionID, "decision", decision)
+		})
+		m.Start(context.Background())
+	}
 }
 
 // NewInProcessClient constructs a Client backed by an in-process core.Engine.

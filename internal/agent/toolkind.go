@@ -107,6 +107,18 @@ var defaultToolKinds = map[string]acp.ToolKind{
 	// bridge (see createSubagentTool).
 	"subagent": acp.ToolKindRead,
 
+	// Cron — schedule one-off or recurring prompts. list is read-only; the
+	// create/update/pause/resume mutate the schedule store (gated); delete is
+	// destructive (gated). A fired prompt runs as a full agent turn under the
+	// session's existing permissions, so scheduling itself carries no extra
+	// risk beyond "the agent decided to run something later".
+	"cron_list":     acp.ToolKindRead,
+	"cron_schedule": acp.ToolKindEdit,
+	"cron_update":   acp.ToolKindEdit,
+	"cron_pause":    acp.ToolKindEdit,
+	"cron_resume":   acp.ToolKindEdit,
+	"cron_delete":   acp.ToolKindDelete,
+
 	// Kate editor MCP tools
 	"kate__katecode_read":      acp.ToolKindRead,
 	"kate__katecode_documents": acp.ToolKindRead,

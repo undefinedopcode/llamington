@@ -118,6 +118,33 @@ type ArtifactsConfig struct {
 	MaxSizeKB int `json:"maxSizeKb,omitempty" yaml:"maxSizeKb"`
 }
 
+// CronConfig holds settings for the scheduled-prompt store — one-off or
+// recurring prompts that fire as full agent turns in the owning session. See
+// internal/cron.
+type CronConfig struct {
+	// Enabled controls whether the cron store is active.
+	Enabled bool `json:"enabled" yaml:"enabled"`
+
+	// Dir overrides the on-disk root for the global schedule file. When empty,
+	// the global store lives under ~/.llamington/.
+	Dir string `json:"dir,omitempty" yaml:"dir"`
+
+	// MaxSchedules caps the number of schedules per project. 0 = unlimited.
+	MaxSchedules int `json:"maxSchedules,omitempty" yaml:"maxSchedules"`
+
+	// MaxQueueDepth caps how many fired prompts may be queued for a single
+	// session before a cron fire is skipped. 0 = default (8).
+	MaxQueueDepth int `json:"maxQueueDepth,omitempty" yaml:"maxQueueDepth"`
+
+	// AllowInterrupt permits the "interrupt" collision policy, which cancels
+	// the active turn to run a fired prompt. Off by default.
+	AllowInterrupt bool `json:"allowInterrupt,omitempty" yaml:"allowInterrupt"`
+
+	// CatchUpOnRestart replays one missed fire per entry after downtime
+	// (capped internally). Off by default.
+	CatchUpOnRestart bool `json:"catchUpOnRestart,omitempty" yaml:"catchUpOnRestart"`
+}
+
 // AutoModeConfig holds LLM risk-assessment auto-approval settings. When enabled,
 // bash commands that aren't auto-approved by allowedBashPrefixes are classified
 // by an LLM risk assessor: safe commands run automatically, unsafe ones are
@@ -346,6 +373,10 @@ type Config struct {
 	// served at /artifact/<uuid> by the web UI).
 	Artifacts *ArtifactsConfig `json:"artifacts,omitempty" yaml:"artifacts"`
 
+	// Cron holds scheduled-prompt settings (one-off or recurring prompts that
+	// fire as full agent turns in the owning session).
+	Cron *CronConfig `json:"cron,omitempty" yaml:"cron"`
+
 	// AutoMode configures the LLM risk-assessment auto-approval mode.
 	AutoMode *AutoModeConfig `json:"autoMode,omitempty" yaml:"autoMode"`
 
@@ -416,6 +447,11 @@ func DefaultConfig() *Config {
 		Artifacts: &ArtifactsConfig{
 			Enabled:   true,
 			MaxSizeKB: 256,
+		},
+		Cron: &CronConfig{
+			Enabled:       true,
+			MaxSchedules:  32,
+			MaxQueueDepth: 8,
 		},
 		Notifications: &NotificationsConfig{
 			Enabled:           true,
@@ -501,6 +537,17 @@ func finalizeDefaults(cfg *Config) {
 	} else if d := defaults.Artifacts; d != nil {
 		if cfg.Artifacts.MaxSizeKB == 0 {
 			cfg.Artifacts.MaxSizeKB = d.MaxSizeKB
+		}
+	}
+
+	if cfg.Cron == nil {
+		cfg.Cron = defaults.Cron
+	} else if d := defaults.Cron; d != nil {
+		if cfg.Cron.MaxSchedules == 0 {
+			cfg.Cron.MaxSchedules = d.MaxSchedules
+		}
+		if cfg.Cron.MaxQueueDepth == 0 {
+			cfg.Cron.MaxQueueDepth = d.MaxQueueDepth
 		}
 	}
 

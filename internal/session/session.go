@@ -51,16 +51,23 @@ type Session struct {
 	mu           sync.RWMutex
 	activePrompt bool
 	promptCancel context.CancelFunc // Cancel function for current prompt
+
+	// queue serializes prompt delivery: at most one turn runs at a time, the
+	// rest FIFO-queue. User prompts always queue; cron prompts apply their
+	// collision policy. maxDepth caps the queue (0 = unlimited). Set in
+	// NewSession from the caller-provided cap; 0 keeps the legacy
+	// unbounded-queue behaviour.
+	queue *promptQueue
 }
 
 // NewSession creates a new session.
 func NewSession(id string, cwd string, mcpServers []acp.MCPServer, clientCaps *acp.ClientCapabilities, hiddenTools []string, maxTurns int, allowedBashPrefixes []string, autoMode *acp.SessionAutoModeConfig, visionProxy *acp.SessionVisionProxyConfig, subagentDepth int) *Session {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Session{
+	s := &Session{
 		ID:                  id,
 		CWD:                 cwd,
 		MCPServers:          mcpServers,
-		ClientCaps:          clientCaps,
+		ClientCaps:           clientCaps,
 		HiddenTools:         hiddenTools,
 		MaxTurns:            maxTurns,
 		AllowedBashPrefixes: allowedBashPrefixes,
@@ -71,6 +78,16 @@ func NewSession(id string, cwd string, mcpServers []acp.MCPServer, clientCaps *a
 		ctx:                 ctx,
 		cancel:              cancel,
 	}
+	s.queue = newPromptQueue(s, 0)
+	return s
+}
+
+// SetMaxQueueDepth sets the per-session prompt queue depth cap (number of
+// prompts that may be queued while a turn is active). 0 = unlimited. It must
+// be called before the first prompt is enqueued. The engine sets this from
+// the cron config when a session is created.
+func (s *Session) SetMaxQueueDepth(n int) {
+	s.queue.maxDepth = n
 }
 
 // SetAgent sets the Agent instance for this session.
@@ -257,4 +274,22 @@ func (s *Session) Prompt(ctx context.Context, text string, images []agent.ImageC
 	}
 
 	return response, acp.StopReasonEndTurn, nil
+}
+// RunQueuedPrompt enqueues a user-initiated prompt and blocks until it runs and
+// returns the result. It serializes through the per-session prompt queue so a
+// prompt that arrives while another turn is active waits its turn instead of
+// clobbering the active promptCancel. This is the path the prompt RPC handler
+// uses; it preserves the existing blocking RPC semantics while making the
+// session safe for concurrent (user + cron) callers.
+func (s *Session) RunQueuedPrompt(ctx context.Context, text string, images []agent.ImageContent, callbacks PromptCallbacks) (string, acp.StopReason, error) {
+	return s.queue.enqueueUser(ctx, text, images, callbacks)
+}
+
+// EnqueueCronPrompt applies the cron collision policy and, if accepted,
+// enqueues a cron-fired prompt to run as the next turn. It is non-blocking:
+// the fired turn runs asynchronously and streams its result through cb (the
+// same callbacks a user turn uses). Returns the policy decision: "queued",
+// "skipped", or "interrupted".
+func (s *Session) EnqueueCronPrompt(ctx context.Context, text, policy string, callbacks PromptCallbacks) string {
+	return s.queue.enqueueCron(ctx, text, policy, callbacks)
 }

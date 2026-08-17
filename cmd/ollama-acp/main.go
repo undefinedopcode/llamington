@@ -12,6 +12,7 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/artifacts"
 	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/internal/core"
+	"github.com/undefinedopcode/ollama-acp/internal/cron"
 	"github.com/undefinedopcode/ollama-acp/internal/mcpserver"
 	"github.com/undefinedopcode/ollama-acp/internal/transport"
 )
@@ -102,9 +103,45 @@ func main() {
 		}
 	}
 
+	// Enable the built-in cron.* tools by injecting a shared cron manager,
+	// unless the config disables it. The fire callback is wired to the
+	// engine's EnqueueCronPrompt so a fired schedule runs as a full agent turn
+	// in its owning session (session-scoped). The ticker is started (below)
+	// with the run context so it stops on shutdown.
+	var cronMgr *cron.Manager
+	if cfg.Cron != nil && cfg.Cron.Enabled {
+		cronMgr = cron.NewManager(cfg.Cron.ToCron())
+		cwd, err := os.Getwd()
+		if err != nil {
+			cwd = ""
+		}
+		if err := cronMgr.Open(context.Background(), cwd); err != nil {
+			slog.Warn("cron manager open failed", "error", err)
+			cronMgr = nil
+		} else {
+			engine.SetCronScheduler(cronMgr)
+			cronMgr.SetFireFunc(func(sessionID, prompt, policy string) {
+				decision, err := engine.EnqueueCronPrompt(context.Background(), sessionID, prompt, policy)
+				if err != nil {
+					slog.Warn("cron fire delivery failed", "session", sessionID, "error", err)
+					return
+				}
+				slog.Info("cron fire delivered", "session", sessionID, "decision", decision)
+			})
+		}
+	}
+	if cronMgr != nil {
+		defer cronMgr.Close()
+	}
+
 	// Setup context with cancellation
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+
+	// Start the cron ticker with the run context so it stops on shutdown.
+	if cronMgr != nil {
+		cronMgr.Start(ctx)
+	}
 
 	// Handle shutdown signals
 	sigCh := make(chan os.Signal, 1)

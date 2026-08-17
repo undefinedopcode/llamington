@@ -1,0 +1,232 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+
+	"github.com/google/uuid"
+	"github.com/undefinedopcode/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/agent"
+	"github.com/undefinedopcode/ollama-acp/internal/authz"
+	"github.com/undefinedopcode/ollama-acp/internal/session"
+)
+
+// buildPromptCallbacks constructs the PromptCallbacks that stream a turn's
+// tool calls, chunks, and compaction events to the client (and run the bash
+// authz waterfall + interactive permission dialog). It is shared by the
+// session/prompt RPC handler and the cron fire path (Engine.EnqueueCronPrompt)
+// so a fired scheduled turn is indistinguishable from a user turn on the wire.
+//
+// ctx and sess are captured by the closures; the caller is responsible for
+// their lifetime (ctx must live for the whole turn).
+func (s *server) buildPromptCallbacks(ctx context.Context, sess *session.Session) session.PromptCallbacks {
+	// Tool call ID generation and tracking: name+args -> ID for matching calls
+	// to results. Per-turn map; safe because the queue runs one turn at a time.
+	toolCallIDs := make(map[string]string)
+	getToolCallID := func(name, args string) string {
+		key := name + args
+		if id, ok := toolCallIDs[key]; ok {
+			return id
+		}
+		id := uuid.New().String()
+		toolCallIDs[key] = id
+		return id
+	}
+
+	return session.PromptCallbacks{
+		OnToolApproval: func(toolName, toolArgs string) (bool, string, error) {
+			// Bash authorization runs through the internal/authz pipeline, which
+			// encodes the full SEC-4 waterfall in one place: built-in denylist →
+			// prefix allowlist → optional LLM risk assessor → interactive ask.
+			// The denylist runs BEFORE the allowlist so an irreversible command
+			// (rm -rf, dd, mkfs, git push --force, ...) can never be
+			// auto-approved just because a prefix matches. Anything the pipeline
+			// does not resolve to Allow/Deny falls through to the interactive
+			// permission dialog below.
+			if toolName == "bash" {
+				var args struct {
+					Command string `json:"command"`
+					Cwd     string `json:"cwd"`
+				}
+				if err := json.Unmarshal([]byte(toolArgs), &args); err == nil {
+					cwd := args.Cwd
+					if cwd == "" {
+						cwd = sess.CWD
+					}
+					pipeline := authz.NewPipeline(
+						authz.WithAllowedPrefixes(sess.AllowedBashPrefixes),
+						authz.WithAssessor(s.bridge.RiskAssessor(sess.ID)),
+					)
+					decision := pipeline.Check(ctx, args.Command, cwd)
+					switch decision.Action {
+					case authz.Allow:
+						slog.Info("bash auto-approved", "command", args.Command, "stage", decision.Stage, "reason", decision.Reason)
+						return true, "", nil
+					case authz.Deny:
+						reason := "Auto-mode denied this command."
+						if decision.Reason != "" {
+							reason = "Auto-mode denied: " + decision.Reason
+						}
+						slog.Info("bash auto-denied", "command", args.Command, "stage", decision.Stage, "reason", decision.Reason)
+						// Generate the tool call ID so the denial is tracked
+						// like any other tool result.
+						id := getToolCallID(toolName, toolArgs)
+						s.bridge.SendToolCallUpdate(ctx, sess.ID, acp.ToolCallUpdate{
+							ToolCallID: id,
+							Title:      toolName,
+							Kind:       agent.GetToolKindFromName(toolName),
+							Status:     acp.ToolStatusFailed,
+							RawInput:   json.RawMessage(toolArgs),
+						})
+						return false, reason, nil
+					default: // authz.Ask: fall through to interactive dialog.
+						slog.Info("bash asks user", "command", args.Command, "stage", decision.Stage, "reason", decision.Reason)
+					}
+				}
+			}
+
+			// Interactive permission dialog on the client.
+			// Generate ID here first (approval happens before OnToolCall)
+			id := getToolCallID(toolName, toolArgs)
+			// Send pending status before requesting permission
+			s.bridge.SendToolCallUpdate(ctx, sess.ID, acp.ToolCallUpdate{
+				ToolCallID: id,
+				Title:      toolName,
+				Kind:       agent.GetToolKindFromName(toolName),
+				Status:     acp.ToolStatusPending,
+				RawInput:   json.RawMessage(toolArgs),
+			})
+			return s.bridge.ApproveToolCall(ctx, sess.ID, id, toolName, toolArgs)
+		},
+		OnToolCall: func(name, args string) {
+			id := getToolCallID(name, args)
+			s.bridge.SendToolCallUpdate(ctx, sess.ID, acp.ToolCallUpdate{
+				ToolCallID: id,
+				Title:      name,
+				Kind:       agent.GetToolKindFromName(name),
+				Status:     acp.ToolStatusInProgress,
+				RawInput:   json.RawMessage(args),
+			})
+		},
+		OnToolResult: func(name, args, result, display string, isError bool) {
+			status := acp.ToolStatusCompleted
+			if isError {
+				status = acp.ToolStatusFailed
+			}
+			id := getToolCallID(name, args)
+			delete(toolCallIDs, name+args)
+
+			// Parse tool result to extract content for display
+			var content []acp.ToolCallContent
+			var rawOutput json.RawMessage
+
+			// Get the text content - either from MCP format or raw
+			text := result
+
+			// Try to parse as MCP content format first (for backward compatibility)
+			var mcpResult struct {
+				Content []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"content"`
+			}
+			if err := json.Unmarshal([]byte(result), &mcpResult); err == nil && len(mcpResult.Content) > 0 {
+				text = mcpResult.Content[0].Text
+			}
+
+			// Handle bash tool specially - parse structured JSON if present
+			if name == "bash" {
+				var bashResult struct {
+					ExitCode int    `json:"exitCode"`
+					Stdout   string `json:"stdout"`
+					Stderr   string `json:"stderr"`
+				}
+				if err := json.Unmarshal([]byte(text), &bashResult); err == nil {
+					// Use structured rawOutput for bash
+					rawOutput, _ = json.Marshal(bashResult)
+					// Display combined output in content
+					displayText := bashResult.Stdout
+					if bashResult.Stderr != "" {
+						if displayText != "" {
+							displayText += "\n"
+						}
+						displayText += bashResult.Stderr
+					}
+					if displayText != "" {
+						content = append(content, acp.ToolCallContent{
+							Type: "content",
+							Content: &acp.ContentBlock{
+								Type: "text",
+								Text: displayText,
+							},
+						})
+					}
+				}
+			}
+
+			// Default: use text as content if not already set
+			if len(content) == 0 && text != "" {
+				content = append(content, acp.ToolCallContent{
+					Type: "content",
+					Content: &acp.ContentBlock{
+						Type: "text",
+						Text: text,
+					},
+				})
+			}
+
+			if rawOutput == nil {
+				// Wrap result in MCP-like format so extractMCPText can find it.
+				// A display-only payload (e.g. replace_lines' removed lines, sent
+				// via the agent display side channel) is a JSON object whose keys
+				// — such as "old_content" — are merged in at the top level next to
+				// "text". The TUI reads those keys for rendering (see
+				// internal/llamington/render_tool.go); the model never sees them
+				// because the display payload is kept out of the agent's message
+				// history. On session restore the sibling keys are stripped before
+				// replay so they never re-enter model context (see
+				// handleSessionLoadContext / modelToolOutput).
+				wrapped := map[string]json.RawMessage{}
+				if display != "" {
+					if err := json.Unmarshal([]byte(display), &wrapped); err != nil {
+						wrapped = map[string]json.RawMessage{}
+					}
+				}
+				wrapped["text"], _ = json.Marshal(text)
+				rawOutput, _ = json.Marshal(wrapped)
+			}
+
+			s.bridge.SendToolCallUpdate(ctx, sess.ID, acp.ToolCallUpdate{
+				ToolCallID: id,
+				Title:      name,
+				Kind:       agent.GetToolKindFromName(name),
+				Status:     status,
+				RawInput:   json.RawMessage(args),
+				RawOutput:  rawOutput,
+				Content:    content,
+			})
+
+			// After a planner tool mutates the plan, emit a plan_update so a
+			// UI can render the live plan state without parsing tool text.
+			if s.bridge.IsPlannerTool(name) {
+				s.bridge.SendPlanUpdate(ctx, sess.ID, s.bridge.Plan(sess.ID))
+			}
+		},
+		OnChunk: func(chunk string) {
+			s.bridge.SendMessageChunk(ctx, sess.ID, chunk)
+		},
+		OnCompacted: func(summary string, tokensBefore, tokensAfter int) {
+			// Refresh TUI status bar token count
+			if a := sess.Agent(); a != nil {
+				info := a.ContextInfo()
+				s.bridge.SendContextInfo(ctx, sess.ID, info.EstimatedTokens, info.MaxTokens, a.Model())
+			}
+			// Notify user
+			s.bridge.SendCommandOutput(ctx, sess.ID,
+				fmt.Sprintf("[Auto-compact] Conversation history summarized to save context space. (%d → %d tokens)",
+					tokensBefore, tokensAfter))
+		},
+	}
+}

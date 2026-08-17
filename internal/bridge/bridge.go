@@ -21,6 +21,7 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/artifacts"
 	"github.com/undefinedopcode/ollama-acp/internal/authz"
 	"github.com/undefinedopcode/ollama-acp/internal/config"
+	"github.com/undefinedopcode/ollama-acp/internal/cron"
 	"github.com/undefinedopcode/ollama-acp/internal/memory"
 	"github.com/undefinedopcode/ollama-acp/internal/notify"
 	"github.com/undefinedopcode/ollama-acp/internal/planner"
@@ -57,6 +58,14 @@ type BridgeConfig struct {
 	// and injects it here (and into the web UI server) so artifacts are
 	// visible process-wide. Nil hides the artifact tools.
 	ArtifactStore ArtifactStore
+
+	// CronScheduler, when non-nil, enables the built-in cron.* tools that
+	// schedule one-off or recurring prompts firing as full agent turns in the
+	// owning session. The composition root constructs the shared *cron.Manager
+	// and injects it here; the manager's fire callback is wired to enqueue
+	// prompts via the engine's per-session prompt queue. Nil hides the cron
+	// tools.
+	CronScheduler CronScheduler
 }
 
 // Bridge connects ACP client capabilities to the Agent.
@@ -114,6 +123,14 @@ type Bridge struct {
 	// one session are visible to the HTTP route and to other sessions. Nil
 	// hides the artifact tools.
 	artifactStore ArtifactStore
+
+	// cronScheduler, when non-nil, backs the built-in cron.* tools that schedule
+	// one-off or recurring prompts firing as full agent turns. It is a shared
+	// instance (one per process) injected by the composition root via
+	// BridgeConfig.CronScheduler. The manager's fire callback is wired (by the
+	// composition root) to enqueue prompts into the owning session. Nil hides
+	// the cron tools.
+	cronScheduler CronScheduler
 }
 
 // SubagentRunner drives in-process child agent sessions on behalf of the
@@ -216,6 +233,31 @@ type ArtifactStore interface {
 	Resolve(uuid string) (filePath string, ok bool)
 }
 
+// CronScheduler is the bridge-side interface for the scheduled-prompt store. It
+// is satisfied by *cron.Manager; the interface lives here (in the bridge
+// package) so the core engine can hold and inject it without importing
+// internal/cron — mirroring the ArtifactStore seam. The bridge uses it to
+// build the cron.* tools; the composition root wires the manager's fire
+// callback to the engine's prompt-enqueue path.
+type CronScheduler interface {
+	// Open initializes the store against a project directory. Called once
+	// per session with the session's CWD (project-local scoping). A shared
+	// store opened by the composition root may already be open; Open must be
+	// idempotent.
+	Open(ctx context.Context, projectDir string) error
+	// Enabled reports whether the store is usable.
+	Enabled() bool
+	// Status returns a short diagnostic string.
+	Status() string
+	// CRUD + pause/resume, mirroring *cron.Manager.
+	Create(ctx context.Context, args cron.CreateArgs) (*cron.Entry, error)
+	Update(ctx context.Context, args cron.UpdateArgs) (*cron.Entry, error)
+	List(ctx context.Context, args cron.ListArgs) ([]*cron.Entry, error)
+	Delete(ctx context.Context, id string) error
+	Pause(ctx context.Context, id string) error
+	Resume(ctx context.Context, id string) error
+}
+
 // planReminderInterval is the cadence for re-appending the plan reminder: the
 // reminder is appended at most once per this many tool results while the plan
 // is unchanged. A plan change (or a result that doesn't yet echo the plan)
@@ -254,6 +296,7 @@ func NewBridge(handler *transport.Handler, cfg BridgeConfig) *Bridge {
 		subagentRunner:    cfg.SubagentRunner,
 		maxSubagentDepth:  cfg.MaxSubagentDepth,
 		artifactStore:     cfg.ArtifactStore,
+		cronScheduler:    cfg.CronScheduler,
 	}
 	b.init()
 	return b
@@ -674,6 +717,29 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 				b.createArtifactListTool(b.artifactStore),
 				b.createArtifactUpdateTool(b.artifactStore),
 				b.createArtifactDeleteTool(b.artifactStore),
+			)
+		}
+	}
+
+	// Initialize the cron/scheduled-prompt store if a shared scheduler was
+	// injected. The store is shared process-wide (one manager per process), so
+	// Open is idempotent; we call it per session to seed the project-local
+	// directory for this session's CWD. The fire callback is wired by the
+	// composition root (it closes over the session manager + prompt enqueue
+	// path), so the bridge only needs to expose the tools here.
+	if b.cronScheduler != nil && b.cronScheduler.Enabled() {
+		if err := b.cronScheduler.Open(ctx, sess.CWD); err != nil {
+			slog.Warn("cron initialization failed", "error", err)
+		}
+		if b.cronScheduler.Enabled() {
+			slog.Debug("cron enabled for session", "session", sess.ID, "status", b.cronScheduler.Status())
+			tools = append(tools,
+				b.createCronScheduleTool(b.cronScheduler, sess.ID, sess.CWD),
+				b.createCronUpdateTool(b.cronScheduler),
+				b.createCronListTool(b.cronScheduler, sess.ID),
+				b.createCronPauseTool(b.cronScheduler),
+				b.createCronResumeTool(b.cronScheduler),
+				b.createCronDeleteTool(b.cronScheduler),
 			)
 		}
 	}

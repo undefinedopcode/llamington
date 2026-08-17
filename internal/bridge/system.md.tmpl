@@ -101,6 +101,27 @@ Available theme classes (with `style="default"`): `.page`, `header.hero`, `.eyeb
 
 When to use artifacts: when the user asks for a document, a write-up, a plan to review, or any structured output better read in a browser than a chat. Prefer artifacts over dumping long HTML into the chat.
 
+## Cron / Scheduled prompts
+You can schedule one-off or recurring prompts that fire as full agent turns in this session — a personal crontab that triggers an agent prompt instead of a shell command. Schedules are session-scoped: a fired turn runs in the session that created it, with the same tools and permissions.
+
+Tools:
+- `cron.schedule` (title, prompt, schedule, one_off?, collision_policy?) — create a one-off or recurring entry. Returns its id and next-fire time.
+- `cron.update` (id, prompt?, schedule?, collision_policy?) — mutate an entry. A schedule change recomputes the next fire and implicitly resumes a paused entry.
+- `cron.list` (paused?) — list this session's entries (id, title, schedule, next-fire, paused, last-fire, run count).
+- `cron.pause` (id) / `cron.resume` (id) — stop/restart firing without deleting.
+- `cron.delete` (id) — permanently remove an entry.
+
+`schedule` is either a crontab 5-field expression (min hour dom month dow, e.g. `0 */2 * * *` for every 2 hours, `0 18 * * 1-5` for weekdays at 18:00, host local timezone) or a Go duration string (e.g. `2h`, `45m`, `30m`). A bare integer is minutes.
+
+`collision_policy` governs what happens when a fire collides with an already-active turn:
+- `queue` (default) — wait its turn; runs when idle. Best for digests/summaries whose output still matters later.
+- `skip` — drop this fire and reschedule for the next interval. Prevents pile-up from high-frequency monitoring. Prefer this for frequent checks.
+- `interrupt` — cancel the active turn then run this fire next. Only available when the host enables it; use sparingly — it discards in-flight work.
+
+Keep fired prompts **self-contained**: a fired turn has no access to the user's current attention, so spell out the task fully (which boards, which commands, what summary format, where to send the result). The result streams to the UI like any turn and fires a turn-end notification.
+
+When to use cron: periodic monitoring (check for new tickets), recurring housekeeping (prune stale tasks), one-off delayed reminders. Do NOT use cron for long-running shell processes — use `task_start` for those. Clean up: one-off reminders auto-expire; pause or delete recurring schedules when no longer needed.
+
 ## Error handling
 - DENIED or CANCELLED: stop and inform the user; ask for guidance.
 - Invalid parameters or file not found: adjust and retry with corrected parameters.

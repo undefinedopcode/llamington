@@ -3,6 +3,7 @@ package config
 import (
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
 	"github.com/undefinedopcode/ollama-acp/internal/artifacts"
+	"github.com/undefinedopcode/ollama-acp/internal/cron"
 	"github.com/undefinedopcode/ollama-acp/internal/memory"
 	"github.com/undefinedopcode/ollama-acp/internal/rag"
 )
@@ -90,6 +91,22 @@ func (c *ArtifactsConfig) ToArtifacts() artifacts.Config {
 		Enabled:   c.Enabled,
 		Dir:       c.Dir,
 		MaxSizeKB: c.MaxSizeKB,
+	}
+}
+
+// ToCron converts the unified cron settings into the internal cron.Config.
+// Returns the zero config for a nil receiver.
+func (c *CronConfig) ToCron() cron.Config {
+	if c == nil {
+		return cron.Config{}
+	}
+	return cron.Config{
+		Enabled:          c.Enabled,
+		Dir:              c.Dir,
+		MaxSchedules:     c.MaxSchedules,
+		MaxQueueDepth:    c.MaxQueueDepth,
+		AllowInterrupt:   c.AllowInterrupt,
+		CatchUpOnRestart: c.CatchUpOnRestart,
 	}
 }
 

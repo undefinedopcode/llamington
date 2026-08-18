@@ -73,7 +73,7 @@ func TestStartSession(t *testing.T) {
 	dir := t.TempDir()
 	logger, _ := NewLogger(dir)
 
-	err := logger.StartSession("session-123", "/home/user/project")
+	err := logger.StartSession("session-123", "/home/user/project", 0)
 	if err != nil {
 		t.Fatalf("StartSession failed: %v", err)
 	}
@@ -88,7 +88,7 @@ func TestStartSession(t *testing.T) {
 func TestLogIncomingAndOutgoing(t *testing.T) {
 	dir := t.TempDir()
 	logger, _ := NewLogger(dir)
-	logger.StartSession("test-session", "/tmp")
+	logger.StartSession("test-session", "/tmp", 0)
 
 	// Log incoming message
 	id := jsonrpc.NewStringID("1")
@@ -159,7 +159,7 @@ func TestLogWithoutSession(t *testing.T) {
 func TestLoggerClose(t *testing.T) {
 	dir := t.TempDir()
 	logger, _ := NewLogger(dir)
-	logger.StartSession("test", "/tmp")
+	logger.StartSession("test", "/tmp", 0)
 
 	err := logger.Close()
 	if err != nil {
@@ -271,7 +271,7 @@ func TestListSessionsWithTranscripts(t *testing.T) {
 	logger, _ := NewLogger(dir)
 
 	// Create a session with some content
-	logger.StartSession("session-1", "/home/user/project")
+	logger.StartSession("session-1", "/home/user/project", 0)
 	logger.LogIncoming(&jsonrpc.Message{
 		Method: "session/prompt",
 		Params: json.RawMessage(`{"prompt":[{"text":"Test prompt"}]}`),
@@ -298,11 +298,11 @@ func TestStartSessionClosesExisting(t *testing.T) {
 	logger, _ := NewLogger(dir)
 
 	// Start first session
-	logger.StartSession("session-1", "/tmp")
+	logger.StartSession("session-1", "/tmp", 0)
 	logger.LogOutgoing(map[string]any{"test": 1})
 
 	// Start second session (should close first)
-	logger.StartSession("session-2", "/tmp")
+	logger.StartSession("session-2", "/tmp", 0)
 	logger.LogOutgoing(map[string]any{"test": 2})
 	logger.Close()
 
@@ -315,5 +315,76 @@ func TestStartSessionClosesExisting(t *testing.T) {
 	}
 	if _, err := os.Stat(path2); err != nil {
 		t.Error("session-2.jsonl should exist")
+	}
+}
+
+func TestStartSessionSubagentDepthSeparatesPath(t *testing.T) {
+	dir := t.TempDir()
+	logger, _ := NewLogger(dir)
+
+	// A top-level session (depth 0) lands in the project folder root.
+	if err := logger.StartSession("main-session", "/home/user/project", 0); err != nil {
+		t.Fatalf("StartSession main failed: %v", err)
+	}
+	logger.Close()
+
+	// A subagent session (depth > 0) lands in the subagents/ subfolder.
+	if err := logger.StartSession("sub-session", "/home/user/project", 1); err != nil {
+		t.Fatalf("StartSession subagent failed: %v", err)
+	}
+	logger.Close()
+
+	mainPath := filepath.Join(dir, "home_user_project", "main-session.jsonl")
+	subPath := filepath.Join(dir, "home_user_project", "subagents", "sub-session.jsonl")
+
+	if _, err := os.Stat(mainPath); err != nil {
+		t.Errorf("main session transcript not at expected path %q: %v", mainPath, err)
+	}
+	if _, err := os.Stat(subPath); err != nil {
+		t.Errorf("subagent transcript not at expected path %q: %v", subPath, err)
+	}
+}
+
+func TestListSessionsExcludesSubagentTranscripts(t *testing.T) {
+	dir := t.TempDir()
+	logger, _ := NewLogger(dir)
+
+	// Create a main session and a subagent session for the same project.
+	logger.StartSession("main-session", "/home/user/project", 0)
+	logger.LogIncoming(&jsonrpc.Message{
+		Method: "session/prompt",
+		Params: json.RawMessage(`{"prompt":[{"text":"Main prompt"}]}`),
+	})
+	logger.Close()
+
+	logger.StartSession("sub-session", "/home/user/project", 1)
+	logger.LogIncoming(&jsonrpc.Message{
+		Method: "session/prompt",
+		Params: json.RawMessage(`{"prompt":[{"text":"Subagent prompt"}]}`),
+	})
+	logger.Close()
+
+	sessions, err := ListSessions(dir, "/home/user/project")
+	if err != nil {
+		t.Fatalf("ListSessions failed: %v", err)
+	}
+
+	if len(sessions) != 1 {
+		t.Fatalf("expected 1 main session (subagent excluded), got %d: %+v", len(sessions), sessions)
+	}
+	if sessions[0].ID != "main-session" {
+		t.Errorf("expected main-session, got %q", sessions[0].ID)
+	}
+}
+
+func TestFindSessionDoesNotResolveSubagent(t *testing.T) {
+	dir := t.TempDir()
+	logger, _ := NewLogger(dir)
+
+	logger.StartSession("sub-session", "/home/user/project", 1)
+	logger.Close()
+
+	if _, err := FindSession(dir, "sub-session"); err == nil {
+		t.Error("FindSession should not resolve subagent transcripts, but it did")
 	}
 }

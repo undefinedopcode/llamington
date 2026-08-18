@@ -233,6 +233,13 @@ type Model struct {
 	// being discarded. Cleared on the next sendPrompt so it only catches the
 	// just-finished turn's stragglers. -1 means no message to merge into.
 	streamFlushedIdx int
+
+	// resumePath, when non-empty, holds the transcript path of the most recent
+	// main session to resume on startup (set by the -continue CLI flag). It is
+	// consumed once on the first ConnectedMsg: the conversation is loaded via
+	// loadSession and the field cleared. Subagent transcripts are excluded
+	// because ListSessions only returns top-level sessions.
+	resumePath string
 }
 
 // planPanelWidth is the fixed width of the right-hand plan panel body, in
@@ -524,6 +531,16 @@ func (m Model) initializeConnection() tea.Cmd {
 	}
 }
 
+// SetResumePath configures the model to resume the transcript at path once the
+// connection is established. It is used by the -continue CLI flag: main.go
+// resolves the newest main-session transcript (subagent transcripts are
+// excluded by ListSessions) and hands the path here so the first ConnectedMsg
+// triggers a loadSession. Safe to call on the value receiver returned by
+// NewModel before the program starts.
+func (m *Model) SetResumePath(path string) {
+	m.resumePath = path
+}
+
 // Update handles messages.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
@@ -803,6 +820,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Banner already shown on WindowSizeMsg
 		m.viewport.SetContent(m.renderChat())
 		m.viewport.GotoBottom()
+
+		// If -continue was passed, resume the latest main-session transcript
+		// now that the connection (and a fresh session id) is established.
+		// loadSession loads the conversation and feeds it into the agent via
+		// the SessionLoadedMsg handler. The path is consumed once.
+		if m.resumePath != "" {
+			path := m.resumePath
+			m.resumePath = ""
+			cmds = append(cmds, m.loadSession(path))
+		}
 
 	case DisconnectedMsg:
 		m.connected = false

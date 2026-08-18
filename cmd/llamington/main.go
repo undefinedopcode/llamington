@@ -23,6 +23,7 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/cron"
 	"github.com/undefinedopcode/ollama-acp/internal/llamington"
 	"github.com/undefinedopcode/ollama-acp/internal/mcpserver"
+	"github.com/undefinedopcode/ollama-acp/internal/transcript"
 	"github.com/undefinedopcode/ollama-acp/internal/webui"
 	"github.com/undefinedopcode/ollama-acp/internal/workflows"
 )
@@ -59,6 +60,7 @@ func main() {
 	webuiMode := flag.Bool("webui", false, "run as a web UI server instead of the TUI")
 	webuiAddr := flag.String("webui-addr", "127.0.0.1:0", "address for the web UI server (default: random port on localhost)")
 	webuiDev := flag.String("webui-dev", "", "serve web UI frontend from this directory instead of embedded (for development)")
+	continueFlag := flag.Bool("continue", false, "resume the most recent main-session transcript for this project on startup")
 	flag.Parse()
 
 	if logFile := setupLogging(); logFile != nil {
@@ -116,6 +118,19 @@ func main() {
 	// own engine); the /workflows view guards on a nil store.
 	model := llamington.NewModel(client, handlers, wfStore, cfg, teaChan, workDir, acpBinary)
 
+	// -continue: resume the most recent main-session transcript for this
+	// project on startup. Subagent transcripts live in a subagents/ subfolder
+	// and are excluded by transcript.ListSessions, so only top-level sessions
+	// are considered. If there is no prior main session, warn on stderr and
+	// start fresh.
+	if *continueFlag {
+		if resumePath, ok := latestMainSessionPath(cfg, workDir); ok {
+			model.SetResumePath(resumePath)
+		} else {
+			fmt.Fprintln(os.Stderr, "llamington: -continue set but no prior main-session transcript found for this project; starting fresh.")
+		}
+	}
+
 	// Start client read loop
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -132,6 +147,25 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// latestMainSessionPath resolves the transcript path of the most recent
+// main session for the given project, for use by the -continue flag. It uses
+// transcript.ListSessions, which scans only top-level *.jsonl in the project
+// folder and so naturally excludes subagent transcripts (kept in a
+// subagents/ subfolder). ListSessions sorts newest-first, so the first entry
+// is the latest. Returns ok=false when there are no prior main sessions or
+// the transcript directory cannot be read.
+func latestMainSessionPath(cfg *llamington.Config, workDir string) (string, bool) {
+	transcriptDir := cfg.TranscriptDir
+	if transcriptDir == "" {
+		transcriptDir = config.DefaultConfig().TranscriptDir
+	}
+	sessions, err := transcript.ListSessions(transcriptDir, workDir)
+	if err != nil || len(sessions) == 0 {
+		return "", false
+	}
+	return sessions[0].Path, true
 }
 
 // buildArtifactStore constructs a shared artifact store from the server config

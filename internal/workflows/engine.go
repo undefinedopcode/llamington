@@ -639,8 +639,24 @@ func (e *Engine) runForeach(ctx context.Context, def *Workflow, inst *Instance, 
 			// Fallback: parse AssistantText (legacy path).
 			parsed, perr := parseJSONLenient(res.AssistantText)
 			if perr != nil {
-				// For collect, a per-item parse failure is non-fatal — store raw text.
-				results[idx].parsed = res.AssistantText
+				// Nudge: when extraTools (submit_result) are available, re-run
+				// with a short prompt including the previous output. Reuses the
+				// same slot. Only possible when there's a schema (extraTools are
+				// only built for schema'd JSON captures).
+				if len(extraTools) > 0 {
+					slog.Warn("foreach capture failed, nudging agent to call submit_result",
+						"state", inst.CurrentState, "instance", inst.ID, "item", idx)
+					captured2, ok := e.nudgeSubmitResult(ctx, def, inst, state, cwd, extraTools, slot, res.AssistantText)
+					if ok {
+						results[idx].parsed = captured2
+					} else {
+						// For collect, a per-item parse failure is non-fatal — store raw text.
+						results[idx].parsed = res.AssistantText
+					}
+				} else {
+					// For collect, a per-item parse failure is non-fatal — store raw text.
+					results[idx].parsed = res.AssistantText
+				}
 			} else {
 				results[idx].parsed = parsed
 			}

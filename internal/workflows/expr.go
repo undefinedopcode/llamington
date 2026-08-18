@@ -449,10 +449,35 @@ func isAlpha(b byte) bool {
 
 // templateFuncs is the sandboxed func map for prompt template rendering.
 var templateFuncs = template.FuncMap{
-	"len":   func(v any) int { return int(lengthOf(v)) },
-	"lower": strings.ToLower,
-	"upper": strings.ToUpper,
-	"join":  strings.Join,
+	"len":     func(v any) int { return int(lengthOf(v)) },
+	"lower":   strings.ToLower,
+	"upper":   strings.ToUpper,
+	"join":    strings.Join,
+	"default": defaultValue,
+}
+
+// defaultValue returns dflt if v is nil or empty, otherwise v.
+// In Go template pipe syntax `{{ .x | default "fallback" }}`, the piped value
+// becomes the LAST argument, so the signature is (dflt, v).
+func defaultValue(dflt any, v any) any {
+	if v == nil {
+		return dflt
+	}
+	switch val := v.(type) {
+	case string:
+		if val == "" {
+			return dflt
+		}
+	case []any:
+		if len(val) == 0 {
+			return dflt
+		}
+	case map[string]any:
+		if len(val) == 0 {
+			return dflt
+		}
+	}
+	return v
 }
 
 // userHomeDir wraps os.UserHomeDir for testability.

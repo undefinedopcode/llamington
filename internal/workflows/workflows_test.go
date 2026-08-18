@@ -1281,3 +1281,47 @@ states:
 		t.Errorf("error = %q, want it to mention the missing field name", inst.Error)
 	}
 }
+func TestTemplateDefaultFunc(t *testing.T) {
+	def := `
+name: default-func-test
+states:
+  start:
+    on_enter:
+      prompt: |
+        Plan: {{ .inputs.plan | default "(derive a plan)" }}
+        Nil: {{ .inputs.missing | default "fallback" }}
+    transitions:
+      - to: done
+  done:
+    terminal: true
+`
+	w, err := Parse([]byte(def))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	r := &echoRunner{}
+	e := NewEngine(DefaultConfig(), r)
+	e.Register(w)
+
+	inst, err := e.Start(context.Background(), StartArgs{
+		Name:   "default-func-test",
+		Inputs: map[string]any{"plan": "the actual plan"},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitForStatus(t, e, inst.ID, 5*time.Second)
+
+	if inst.Status != StatusSucceeded {
+		t.Fatalf("status = %s, want succeeded", inst.Status)
+	}
+	// The echoRunner returns the first non-empty line of the prompt.
+	// With plan set, it should echo "Plan: the actual plan".
+	prompt := r.calls[0]
+	if !strings.Contains(prompt, "Plan: the actual plan") {
+		t.Errorf("prompt should contain the provided plan, got: %s", prompt)
+	}
+	if !strings.Contains(prompt, "Nil: fallback") {
+		t.Errorf("prompt should use default for missing key, got: %s", prompt)
+	}
+}

@@ -212,3 +212,52 @@ export interface ArtifactListResult {
 export interface ArtifactReadResult {
   html: string;
 }
+
+// ---- Workflows (mirror internal/workflows engine types) ----
+
+/** Lifecycle state of a workflow instance. */
+export type WorkflowStatus = 'running' | 'succeeded' | 'failed' | 'cancelled' | 'paused';
+
+/** One completed state visit in an instance's history. */
+export interface WorkflowStepLog {
+  state: string;
+  started: string;   // ISO timestamp
+  ended: string;     // ISO timestamp
+  captured?: string; // context key written, if any
+  nextState?: string;
+  error?: string;
+}
+
+/** A single workflow instance snapshot (workflow_status response body). */
+export interface WorkflowInstance {
+  id: string;
+  definition: string;
+  status: WorkflowStatus;
+  currentState: string;
+  context: Record<string, unknown>;
+  inputs: Record<string, unknown>;
+  history: WorkflowStepLog[];
+  createdAt: string; // ISO timestamp
+  updatedAt: string; // ISO timestamp
+  error?: string;
+}
+
+/** Listing view of a workflow instance (workflow_list entry). */
+export interface WorkflowSummary {
+  id: string;
+  definition: string;
+  status: WorkflowStatus;
+  currentState: string;
+  createdAt: string; // ISO timestamp
+  updatedAt: string; // ISO timestamp
+}
+
+/** workflow_list response: { instances: WorkflowSummary[] } */
+export interface WorkflowListResult {
+  instances: WorkflowSummary[];
+}
+
+/** workflow_status response: { instance: WorkflowInstance } */
+export interface WorkflowStatusResult {
+  instance: WorkflowInstance;
+}

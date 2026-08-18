@@ -135,7 +135,8 @@ states:
              card/<first-8-of-id>-<kebab-slug>.
         4. Only the "question" decision posts a comment in this step.
 
-        Your submit_result must include: decision (implement|integrate-branch|
+        Your submit_result must include: cardId (string, the card id),
+        cardTitle (string, the card title), decision (implement|integrate-branch|
         already-implemented|question|skip), reason (string), plan (string),
         branch (string).
       model: glm-5.2
@@ -148,7 +149,7 @@ states:
         collect:
           as: context.triaged
           parse: json
-          schema: ["decision", "reason", "plan", "branch"]
+          schema: ["cardId", "cardTitle", "decision", "reason", "plan", "branch"]
     transitions:
       - to: implement
         when: "len(context.triaged) > 0"
@@ -161,7 +162,7 @@ states:
       prompt: |
         ## This step: implement one card on its own branch
 
-        Card: "{{ .item.card.title }}" (id {{ .item.card.id }}).
+        Card: "{{ .item.cardTitle }}" (id {{ .item.cardId }}).
         Triage plan: {{ .item.plan | default "(derive a plan from the card)" }}
 
         1. get_card for latest comments — a trusted "stop"/"hold" comment
@@ -183,8 +184,8 @@ states:
         checkout to {{ .inputs.forkBase }}, comment explaining the blocker,
         return success=false.
 
-        Your submit_result must include: success (bool), branch (string),
-        summary (string).
+        Your submit_result must include: cardId (string, the card id), success
+        (bool), branch (string), summary (string).
       model: glm-5.2
       max_turns: 80
       tools_allowed: ["bash", "read", "edit", "write", "grep", "glob", "symbols", "insert", "replace_lines", "kandoo__*"]
@@ -196,7 +197,7 @@ states:
         collect:
           as: context.built
           parse: json
-          schema: ["success", "branch", "summary"]
+          schema: ["cardId", "success", "branch", "summary"]
     transitions:
       - to: review
 
@@ -206,8 +207,7 @@ states:
       prompt: |
         ## This step: independently review one build
 
-        Card: "{{ .item.card.title }}" (id {{ .item.card.id }}).
-        Branch {{ .item.branch }}.
+        Reviewing card id {{ .item.cardId }} on branch {{ .item.branch }}.
 
         1. Read the diff (`git diff {{ .inputs.forkBase }}..{{ .item.branch }}`)
            and the card's comments. Do NOT check the branch out.
@@ -243,7 +243,7 @@ states:
         ## This step: integrate, deploy, and move cards
 
         Built cards (merge each branch):
-        {{ range .context.built }}- "{{ .card.title }}" on branch {{ .branch }}
+        {{ range .context.built }}- card {{ .cardId }} on branch {{ .branch }}
         {{ end }}
 
         1. `git checkout {{ .inputs.integrationBranch }}`.

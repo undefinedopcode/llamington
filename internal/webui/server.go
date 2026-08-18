@@ -28,6 +28,7 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/core"
 	"github.com/undefinedopcode/ollama-acp/internal/mcpserver"
 	"github.com/undefinedopcode/ollama-acp/internal/transport"
+	"github.com/undefinedopcode/ollama-acp/internal/workflows"
 	"github.com/undefinedopcode/ollama-acp/pkg/jsonrpc"
 )
 
@@ -508,6 +509,13 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
+		if handled, err := s.interceptWorkflowBrowser(ctx, wsWrite, message); err != nil {
+			slog.Debug("websocket read ended", "error", err)
+			return
+		} else if handled {
+			continue
+		}
+
 		// Write the raw JSON-RPC message to the engine.
 		if err := writeToEngine(message); err != nil {
 			slog.Debug("engine write failed", "error", err)
@@ -682,5 +690,84 @@ func (s *Server) sendArtifactResponse(wsWrite func(int, []byte) error, id *jsonr
 	}
 	if werr := wsWrite(websocket.TextMessage, data); werr != nil {
 		slog.Debug("artifact browser response write failed", "error", werr)
+	}
+}
+
+// interceptWorkflowBrowser inspects an inbound JSON-RPC message from the
+// browser. If it is a request for workflow_list or workflow_status and the
+// shared workflow store is available, it dispatches the call directly to the
+// store and writes the response back to the WebSocket, returning (true, nil) so
+// the caller does not forward the request to the engine. All other messages
+// pass through. This mirrors interceptArtifactBrowser: the engine exposes
+// workflow_list/workflow_status only as agent tools, not as RPC methods the
+// browser can call directly, so the UI's workflow view needs this intercept to
+// read workflow state without a session/prompt in flight.
+func (s *Server) interceptWorkflowBrowser(ctx context.Context, wsWrite func(int, []byte) error, raw []byte) (bool, error) {
+	if s.workflowStore == nil || !s.workflowStore.Enabled() {
+		return false, nil
+	}
+	var msg struct {
+		ID     *jsonrpc.RequestID `json:"id"`
+		Method string             `json:"method,omitempty"`
+		Params json.RawMessage    `json:"params,omitempty"`
+	}
+	if err := json.Unmarshal(raw, &msg); err != nil {
+		return false, nil
+	}
+	// Only handle requests with an id and a recognized workflow method.
+	if msg.ID == nil || msg.ID.IsNil() || msg.Method == "" {
+		return false, nil
+	}
+	if msg.Method != workflows.ToolList && msg.Method != workflows.ToolStatus {
+		return false, nil
+	}
+
+	var result any
+	switch msg.Method {
+	case workflows.ToolList:
+		summaries, err := s.workflowStore.List(ctx)
+		if err != nil {
+			s.sendWorkflowResponse(wsWrite, msg.ID, nil, err)
+			return true, nil
+		}
+		result = struct {
+			Instances []workflows.Summary `json:"instances"`
+		}{Instances: summaries}
+	case workflows.ToolStatus:
+		var args struct {
+			ID string `json:"id"`
+		}
+		if len(msg.Params) > 0 {
+			_ = json.Unmarshal(msg.Params, &args)
+		}
+		inst, err := s.workflowStore.Status(ctx, args.ID)
+		if err != nil {
+			s.sendWorkflowResponse(wsWrite, msg.ID, nil, err)
+			return true, nil
+		}
+		result = struct {
+			Instance *workflows.Instance `json:"instance"`
+		}{Instance: inst}
+	}
+
+	s.sendWorkflowResponse(wsWrite, msg.ID, result, nil)
+	return true, nil
+}
+
+// sendWorkflowResponse marshals a JSON-RPC result or error for a workflow
+// browser request and writes it via the mutex-protected WebSocket writer.
+func (s *Server) sendWorkflowResponse(wsWrite func(int, []byte) error, id *jsonrpc.RequestID, result any, err error) {
+	var resp *jsonrpc.Response
+	if err != nil {
+		resp = jsonrpc.NewError(id, -32603, err.Error(), nil)
+	} else {
+		resp, _ = jsonrpc.NewResult(*id, result)
+	}
+	data, marshalErr := json.Marshal(resp)
+	if marshalErr != nil {
+		return
+	}
+	if werr := wsWrite(websocket.TextMessage, data); werr != nil {
+		slog.Debug("workflow browser response write failed", "error", werr)
 	}
 }

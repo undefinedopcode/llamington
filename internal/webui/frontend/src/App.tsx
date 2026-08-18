@@ -4,6 +4,7 @@ import type {
   ChatMessage, ImageSource, SessionSummary,
   RequestPermissionRequest, AskUserQuestionRequest, SlashCommand,
   ContextMessage, ArtifactInfo, ArtifactListResult,
+  WorkflowSummary,
 } from './types';
 import { Update } from './types';
 import { Sidebar } from './components/Sidebar';
@@ -12,6 +13,7 @@ import { Composer } from './components/Composer';
 import { PermissionDialog, QuestionDialog } from './components/Dialogs';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { ArtifactsBrowser } from './components/ArtifactsBrowser';
+import { WorkflowsPanel } from './components/WorkflowsPanel';
 import { SearchBar } from './components/SearchBar';
 import { PlanPanel } from './components/PlanPanel';
 import { useTheme } from './useTheme';
@@ -81,6 +83,12 @@ export default function App() {
   const showArtifactsRef = useRef(false);
   useEffect(() => { showArtifactsRef.current = showArtifacts; }, [showArtifacts]);
 
+  // Workflows panel state. The panel fetches from the shared workflow store via
+  // the server-side intercept, independent of any active session. The running
+  // count drives an unobtrusive chip in the topbar (mirrors the TUI's ⚙ wf chip).
+  const [showWorkflows, setShowWorkflows] = useState(false);
+  const [wfRunning, setWfRunning] = useState(0);
+
   const chatRef = useRef<HTMLDivElement>(null);
   const loadedForSessionRef = useRef<string | null>(null);
   const loadingSessionRef = useRef<string | null>(null);
@@ -122,6 +130,23 @@ export default function App() {
     const list = (resp.result as ArtifactListResult | null)?.artifacts ?? [];
     setArtifacts(list);
   }, [ws]);
+
+  // Fetch the running-workflow count for the topbar chip from the shared store.
+  // Polls every 10s so the chip appears/disappears as workflows start/finish,
+  // without the user opening the panel. Best-effort: errors are silently
+  // ignored (the store may be disabled in external mode).
+  const refreshWfRunning = useCallback(async () => {
+    const resp = await ws.call('workflow_list', {});
+    if (resp.error) return;
+    const list = (resp.result as { instances?: WorkflowSummary[] } | null)?.instances ?? [];
+    setWfRunning(list.filter(s => s.status === 'running').length);
+  }, [ws]);
+
+  useEffect(() => {
+    refreshWfRunning();
+    const timer = setInterval(refreshWfRunning, 10000);
+    return () => clearInterval(timer);
+  }, [refreshWfRunning]);
 
   // Insert a markdown reference to an artifact into the composer. The link
   // points at the /artifact/<uuid> route the server serves; the link text is
@@ -516,6 +541,17 @@ export default function App() {
               title="Browse artifacts"
               aria-label="Browse artifacts"
             >▦</button>
+            <button
+              className="workflows-btn"
+              onClick={() => setShowWorkflows(true)}
+              title="View workflows"
+              aria-label="View workflows"
+            >⚙</button>
+            {wfRunning > 0 && (
+              <span className="wf-chip" title={`${wfRunning} workflow(s) running`}>
+                ⚙ {wfRunning}
+              </span>
+            )}
             {model && <span className="model-pill" title="Active model">{model}</span>}
             {contextTokens > 0 && maxTokens > 0 && (
               <span className="ctx-pill" title={`Context: ${contextTokens} / ${maxTokens} tokens`}>
@@ -635,6 +671,12 @@ export default function App() {
           error={artifactsError}
           onClose={() => setShowArtifacts(false)}
           onInsert={handleInsertArtifact}
+        />
+      )}
+      {showWorkflows && (
+        <WorkflowsPanel
+          wsCall={ws.call}
+          onClose={() => setShowWorkflows(false)}
         />
       )}
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />

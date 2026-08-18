@@ -159,7 +159,7 @@ func (s *server) handleSessionNew(ctx context.Context, params json.RawMessage) (
 	}
 
 	// Start transcript logging for this session
-	if err := s.engine.logger.StartSession(sess.ID, sess.CWD); err != nil {
+	if err := s.engine.logger.StartSession(sess.ID, sess.CWD, sess.SubagentDepth); err != nil {
 		slog.Warn("failed to start transcript", "error", err)
 	}
 
@@ -390,6 +390,7 @@ func (s *server) handleSessionLoad(ctx context.Context, params json.RawMessage) 
 	}
 	return &acp.SessionGetResponse{Messages: out}, nil
 }
+
 // handleSessionPrompt handles the session/prompt method.
 func (s *server) handleSessionPrompt(ctx context.Context, params json.RawMessage) (any, error) {
 	var req acp.PromptRequest

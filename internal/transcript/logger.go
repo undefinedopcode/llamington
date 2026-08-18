@@ -77,7 +77,13 @@ func cwdToFolder(cwd string) string {
 
 // StartSession creates a new transcript file for a session.
 // The cwd parameter is used to organize transcripts by project.
-func (l *Logger) StartSession(sessionID, cwd string) error {
+// The subagentDepth parameter distinguishes top-level sessions (0) from
+// subagent sessions (>0): subagent transcripts are written into a
+// "subagents" subfolder so that ListSessions and FindSession — which only
+// scan top-level *.jsonl — naturally exclude them. Subagent transcripts are
+// not resumable; this keeps the /resume picker and -continue flag showing
+// only main sessions.
+func (l *Logger) StartSession(sessionID, cwd string, subagentDepth int) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -91,6 +97,16 @@ func (l *Logger) StartSession(sessionID, cwd string) error {
 	projectDir := filepath.Join(l.dir, projectFolder)
 	if err := os.MkdirAll(projectDir, 0755); err != nil {
 		return fmt.Errorf("create project transcript dir: %w", err)
+	}
+
+	// Subagent transcripts are segregated into a subagents/ subfolder so
+	// they are excluded from the main-session listing (ListSessions only
+	// scans top-level *.jsonl in the project folder).
+	if subagentDepth > 0 {
+		projectDir = filepath.Join(projectDir, "subagents")
+		if err := os.MkdirAll(projectDir, 0755); err != nil {
+			return fmt.Errorf("create subagent transcript dir: %w", err)
+		}
 	}
 
 	// Create new transcript file
@@ -213,10 +229,18 @@ func ListSessions(transcriptDir, cwd string) ([]SessionInfo, error) {
 
 	return sessions, nil
 }
+
 // FindSession locates a transcript file by session ID, searching all project
 // folders under transcriptDir. Returns the full path, or an error if not found.
 // Unlike ListSessions (which is scoped to one project folder), FindSession
 // resolves any session id regardless of which project created it.
+//
+// FindSession intentionally only looks at top-level <projectFolder>/<id>.jsonl
+// files (one level deep) and does NOT descend into the "subagents/" subfolder.
+// Subagent transcripts are not resumable — you don't resume a subagent — so
+// excluding them here is the desired behavior. If debug access to subagent
+// transcripts is later needed, extend FindSession to also check the
+// subagents/ subdir; that is out of scope for this change.
 func FindSession(transcriptDir, sessionID string) (string, error) {
 	// Expand ~ in path
 	if len(transcriptDir) >= 2 && transcriptDir[:2] == "~/" {

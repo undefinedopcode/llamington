@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -115,5 +116,224 @@ func TestDetachedDeadlineCtx(t *testing.T) {
 	case <-child.Done():
 	case <-time.After(time.Second):
 		t.Fatal("child was not cancelled when parent was cancelled")
+	}
+}
+
+// blockingRunner is a SubagentRunner stub that blocks until release is closed,
+// then records the call. It lets tests verify the background path returns
+// immediately while the child is still running.
+type blockingRunner struct {
+	mu      sync.Mutex
+	calls   int
+	release chan struct{}
+	done    chan struct{}
+	result  *SubagentResult
+}
+
+func newBlockingRunner() *blockingRunner {
+	return &blockingRunner{
+		release: make(chan struct{}),
+		done:    make(chan struct{}),
+		result:  &SubagentResult{AssistantText: "child done", StopReason: "end_turn"},
+	}
+}
+
+func (r *blockingRunner) Run(ctx context.Context, req SubagentRequest) (*SubagentResult, error) {
+	r.mu.Lock()
+	r.calls++
+	r.mu.Unlock()
+	select {
+	case <-r.release:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	close(r.done)
+	return r.result, nil
+}
+
+// recordingEnqueue is a stub EnqueueFunc that records deliveries.
+type recordingEnqueue struct {
+	mu       sync.Mutex
+	delivers []struct{ sessionID, prompt, policy string }
+}
+
+func (e *recordingEnqueue) enqueue(ctx context.Context, sessionID, prompt, policy string) (string, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.delivers = append(e.delivers, struct{ sessionID, prompt, policy string }{sessionID, prompt, policy})
+	return "queued", nil
+}
+
+func (e *recordingEnqueue) count() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return len(e.delivers)
+}
+
+func (e *recordingEnqueue) last() (string, string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.delivers) == 0 {
+		return "", ""
+	}
+	d := e.delivers[len(e.delivers)-1]
+	return d.sessionID, d.prompt
+}
+
+// TestSubagentBackgroundReturnsImmediately verifies that background=true makes
+// the tool return an ack with a task_id right away, without waiting for the
+// child to finish. The child runner blocks until released; the tool must have
+// already returned by then.
+func TestSubagentBackgroundReturnsImmediately(t *testing.T) {
+	runner := newBlockingRunner()
+	ens := &recordingEnqueue{}
+	b := NewBridge(nil, BridgeConfig{
+		Model:           "ollama:test",
+		SubagentRunner:  runner,
+		MaxSubagentDepth: 3,
+		EnqueueFunc:     ens.enqueue,
+	})
+	tool := b.createSubagentTool("parent-sess")
+
+	start := time.Now()
+	out, err := tool.Handler(context.Background(), map[string]any{
+		"prompt":     "explore the repo",
+		"background":  true,
+	})
+	elapsed := time.Since(start)
+
+	if err != nil {
+		t.Fatalf("background subagent should not error, got: %v", err)
+	}
+	// The blocking runner hasn't been released, so if we got here at all the
+	// tool returned without waiting. Still, assert it was fast.
+	if elapsed > time.Second {
+		t.Fatalf("background subagent should return immediately, took %v", elapsed)
+	}
+	if !strings.Contains(out, "task_id") {
+		t.Fatalf("background ack should contain task_id, got: %q", out)
+	}
+	if !strings.Contains(out, "running") {
+		t.Fatalf("background ack should report running status, got: %q", out)
+	}
+
+	// The child should have been called (goroutine launched) but not finished.
+	// The goroutine may not have called Run yet, so poll briefly for the call.
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		runner.mu.Lock()
+		calls := runner.calls
+		runner.mu.Unlock()
+		if calls >= 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	runner.mu.Lock()
+	calls := runner.calls
+	runner.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("runner should have been called once, got %d", calls)
+	}
+	// No notification yet — the child is still blocked.
+	if got := ens.count(); got != 0 {
+		t.Fatalf("no notification expected before child completes, got %d", got)
+	}
+
+	// Release the child and wait for it to finish + notify.
+	close(runner.release)
+	select {
+	case <-runner.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("child did not complete after release")
+	}
+	// The notify happens after Run returns, in the same goroutine. Give it a
+	// moment to deliver.
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if ens.count() >= 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := ens.count(); got != 1 {
+		t.Fatalf("expected 1 notification on completion, got %d", got)
+	}
+	sid, prompt := ens.last()
+	if sid != "parent-sess" {
+		t.Errorf("notification sessionID = %q, want parent-sess", sid)
+	}
+	if !strings.Contains(prompt, "Subagent notification") {
+		t.Errorf("notification should be a subagent notification, got: %s", prompt)
+	}
+	if !strings.Contains(prompt, "child done") {
+		t.Errorf("notification should contain the child's assistant text, got: %s", prompt)
+	}
+}
+
+// TestSubagentBackgroundNoEnqueue verifies that background=true without an
+// EnqueueFunc returns a model-facing error rather than silently falling back
+// to blocking or dropping the result.
+func TestSubagentBackgroundNoEnqueue(t *testing.T) {
+	runner := newBlockingRunner()
+	b := NewBridge(nil, BridgeConfig{
+		Model:            "ollama:test",
+		SubagentRunner:   runner,
+		MaxSubagentDepth: 3,
+		// No EnqueueFunc — notifications not configured.
+	})
+	tool := b.createSubagentTool("parent-sess")
+
+	_, err := tool.Handler(context.Background(), map[string]any{
+		"prompt":    "go",
+		"background": true,
+	})
+	if err == nil {
+		t.Fatal("expected an error for background=true without EnqueueFunc")
+	}
+	// The runner must not have been called.
+	runner.mu.Lock()
+	calls := runner.calls
+	runner.mu.Unlock()
+	if calls != 0 {
+		t.Fatalf("runner must not be called when notifications are unconfigured; calls = %d", calls)
+	}
+	// Clean up the unused release channel so the blockingRunner doesn't leak.
+	close(runner.release)
+}
+
+// TestSubagentForegroundStillBlocks verifies that background=false (the
+// default) still uses the synchronous blocking path and returns the digest
+// directly. This guards against the background branch accidentally swallowing
+// the foreground path.
+func TestSubagentForegroundStillBlocks(t *testing.T) {
+	rec := &recordingRunner{}
+	ens := &recordingEnqueue{}
+	b := NewBridge(nil, BridgeConfig{
+		Model:            "ollama:test",
+		SubagentRunner:   rec,
+		MaxSubagentDepth: 3,
+		EnqueueFunc:      ens.enqueue,
+	})
+	tool := b.createSubagentTool("parent-sess")
+
+	out, err := tool.Handler(context.Background(), map[string]any{
+		"prompt":    "hello",
+		"background": false,
+	})
+	if err != nil {
+		t.Fatalf("foreground subagent should not error, got: %v", err)
+	}
+	// Foreground returns the JSON-marshalled SubagentResult, which the
+	// recordingRunner echoes as the assistant text.
+	if !strings.Contains(out, "hello") {
+		t.Fatalf("foreground result should contain the echoed prompt, got: %q", out)
+	}
+	// No notification should be delivered in foreground mode.
+	if got := ens.count(); got != 0 {
+		t.Fatalf("foreground subagent must not notify, got %d deliveries", got)
+	}
+	if rec.calls != 1 {
+		t.Fatalf("runner should have been called once, got %d", rec.calls)
 	}
 }

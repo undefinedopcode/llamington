@@ -182,6 +182,13 @@ func (e *Engine) Bind(handler *transport.Handler) {
 		CronScheduler:    e.cronScheduler,
 		WorkflowStore:      e.workflowStore,
 		ExtraToolProvider:  e.extraToolProvider,
+		// EnqueueFunc lets the bridge build a per-session workflows.Notifier
+		// that delivers workflow completion/failure/cancel messages back to
+		// the parent session as a full agent turn, reusing the cron-enqueue
+		// path (which closes over the session manager). Nil when the engine
+		// has no session manager (never); the bridge treats nil as
+		// "notifications disabled".
+		EnqueueFunc:        e.EnqueueCronPrompt,
 	})
 
 	// Configure RAG if enabled.

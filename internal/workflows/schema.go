@@ -15,7 +15,7 @@ const (
 // ToolDescriptions returns human-readable descriptions for each workflow tool,
 // keyed by tool name.
 var ToolDescriptions = map[string]string{
-	ToolStart: "Start a new instance of a defined workflow, passing named inputs. The workflow runs to completion (or until a gate/terminal state) and returns the instance id and final status. Use for codified, multi-step, stateful agent processes that should be repeatable and resumable.",
+	ToolStart: "Start a new instance of a defined workflow, passing named inputs. The workflow runs to completion (or until a gate/terminal state) and returns the instance id and final status. Use for codified, multi-step, stateful agent processes that should be repeatable and resumable. When notifications are configured, a new turn is delivered to this session when the workflow completes, fails, or is cancelled — no need to poll workflow_status.",
 	ToolStatus: "Get the current status, state, and history of a workflow instance by id. Returns the current state, the context snapshot, and the per-state step log.",
 	ToolList:   "List available workflow definitions and any running/recent instances. Returns each definition's name, description, and state count, plus instance ids with their current status.",
 	ToolCancel: "Cancel a running workflow instance. The current step (if any) is abandoned and the instance is marked cancelled. Destructive to in-flight work.",

@@ -3,6 +3,7 @@ package workflows
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -1323,5 +1324,167 @@ states:
 	}
 	if !strings.Contains(prompt, "Nil: fallback") {
 		t.Errorf("prompt should use default for missing key, got: %s", prompt)
+	}
+}
+
+// recordingNotifier is a test Notifier that records each Enqueue call.
+type recordingNotifier struct {
+	mu       sync.Mutex
+	delivers []struct{ sessionID, prompt string }
+}
+
+func (n *recordingNotifier) Enqueue(_ context.Context, sessionID, prompt string) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.delivers = append(n.delivers, struct{ sessionID, prompt string }{sessionID, prompt})
+	return nil
+}
+
+func (n *recordingNotifier) count() int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return len(n.delivers)
+}
+
+func (n *recordingNotifier) last() (string, string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if len(n.delivers) == 0 {
+		return "", ""
+	}
+	d := n.delivers[len(n.delivers)-1]
+	return d.sessionID, d.prompt
+}
+
+// TestNotifierFiredOnCompletion verifies that the engine delivers a
+// completion notification to the parent session when a workflow reaches a
+// terminal state. The notification carries the parent sessionID and a
+// self-contained prompt the model can act on without prior context.
+func TestNotifierFiredOnCompletion(t *testing.T) {
+	def := `
+name: notify-ok
+states:
+  start:
+    on_enter: { tool: noop }
+    transitions:
+      - to: done
+  done:
+    terminal: true
+`
+	w, err := Parse([]byte(def))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	nt := &recordingNotifier{}
+	e := NewEngine(DefaultConfig(), &mockRunner{fallback: "ok"})
+	e.SetNotifier(nt)
+	e.Register(w)
+
+	inst, err := e.Start(context.Background(), StartArgs{
+		Name:      "notify-ok",
+		SessionID: "parent-sess-1",
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	final := waitForStatus(t, e, inst.ID, 2*time.Second)
+	if final.Status != StatusSucceeded {
+		t.Fatalf("status = %s, want succeeded", final.Status)
+	}
+	// The engine should have delivered exactly one notification (on terminal).
+	if got := nt.count(); got != 1 {
+		t.Fatalf("notifier delivers = %d, want 1", got)
+	}
+	sid, prompt := nt.last()
+	if sid != "parent-sess-1" {
+		t.Errorf("notifier sessionID = %q, want parent-sess-1", sid)
+	}
+	if !strings.Contains(prompt, inst.ID) {
+		t.Errorf("notifier prompt should contain the instance id %q, got: %s", inst.ID, prompt)
+	}
+	if !strings.Contains(prompt, string(StatusSucceeded)) {
+		t.Errorf("notifier prompt should contain the status %q, got: %s", StatusSucceeded, prompt)
+	}
+}
+
+// TestNotifierFiredOnFailure verifies a notification is delivered when a
+// workflow step fails (runAction returns an error), carrying the error text.
+func TestNotifierFiredOnFailure(t *testing.T) {
+	def := `
+name: notify-fail
+states:
+  start:
+    on_enter:
+      prompt: "do something"
+      capture: { as: context.out, parse: json, schema: [x] }
+    transitions:
+      - to: done
+  done:
+    terminal: true
+`
+	w, err := Parse([]byte(def))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	// Runner returns prose that can't satisfy the JSON schema → runAction fails.
+	nt := &recordingNotifier{}
+	e := NewEngine(DefaultConfig(), &mockRunner{fallback: "not json"})
+	e.SetNotifier(nt)
+	e.Register(w)
+
+	inst, err := e.Start(context.Background(), StartArgs{
+		Name:      "notify-fail",
+		SessionID: "parent-sess-2",
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	final := waitForStatus(t, e, inst.ID, 2*time.Second)
+	if final.Status != StatusFailed {
+		t.Fatalf("status = %s, want failed", final.Status)
+	}
+	if got := nt.count(); got != 1 {
+		t.Fatalf("notifier delivers = %d, want 1", got)
+	}
+	sid, prompt := nt.last()
+	if sid != "parent-sess-2" {
+		t.Errorf("notifier sessionID = %q, want parent-sess-2", sid)
+	}
+	if !strings.Contains(prompt, string(StatusFailed)) {
+		t.Errorf("notifier prompt should contain the status %q, got: %s", StatusFailed, prompt)
+	}
+}
+
+// TestNotifierNotConfigured verifies that when no notifier is set, the engine
+// completes normally without attempting delivery (no panic, no goroutine leak).
+func TestNotifierNotConfigured(t *testing.T) {
+	def := `
+name: notify-none
+states:
+  start:
+    on_enter: { tool: noop }
+    transitions:
+      - to: done
+  done:
+    terminal: true
+`
+	w, err := Parse([]byte(def))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	e := NewEngine(DefaultConfig(), &mockRunner{fallback: "ok"})
+	// No SetNotifier — notifications disabled.
+	e.Register(w)
+
+	inst, err := e.Start(context.Background(), StartArgs{
+		Name:      "notify-none",
+		SessionID: "parent-sess-3",
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	final := waitForStatus(t, e, inst.ID, 2*time.Second)
+	if final.Status != StatusSucceeded {
+		t.Fatalf("status = %s, want succeeded", final.Status)
 	}
 }

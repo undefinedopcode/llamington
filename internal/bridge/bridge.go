@@ -2,6 +2,8 @@ package bridge
 
 import (
 	"context"
+	cryptorand "crypto/rand"
+	"encoding/hex"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -82,7 +84,23 @@ type BridgeConfig struct {
 	// inject the submit_result validation tool into step sessions. Nil
 	// disables extra-tool injection (no submit_result in step sessions).
 	ExtraToolProvider ExtraToolProvider
+
+	// EnqueueFunc, when non-nil, lets the bridge build a per-session
+	// workflows.Notifier that delivers completion/failure/cancel messages back
+	// to the parent session as a full agent turn (reusing the cron-enqueue
+	// path). The composition root sets this to core.Engine.EnqueueCronPrompt,
+	// which closes over the session manager. The workflow_start tool calls it
+	// with the parent session's ID. Nil disables workflow notifications (the
+	// model must poll workflow_status). See createWorkflowStartTool.
+	EnqueueFunc EnqueueFunc
 }
+
+// EnqueueFunc enqueues a prompt as a new agent turn in the named session,
+// mirroring core.Engine.EnqueueCronPrompt. It is non-blocking: the policy
+// decision is returned immediately and the turn runs asynchronously. The
+// prompt streams to the UI exactly like a user turn. Defined here (in bridge)
+// so the bridge can build a workflows.Notifier without importing core.
+type EnqueueFunc func(ctx context.Context, sessionID, prompt, policy string) (string, error)
 
 // Bridge connects ACP client capabilities to the Agent.
 type Bridge struct {
@@ -159,6 +177,11 @@ type Bridge struct {
 	// tool closures by tag (registered by the subagent runner) and append them
 	// after the allowlist filter. See ExtraToolProvider for details.
 	extraToolProvider ExtraToolProvider
+
+	// enqueueFunc, when non-nil, backs the per-session workflows.Notifier built
+	// by createWorkflowStartTool to deliver workflow completion messages to the
+	// parent session. Set from BridgeConfig.EnqueueFunc.
+	enqueueFunc EnqueueFunc
 }
 
 // SubagentRunner drives in-process child agent sessions on behalf of the
@@ -369,6 +392,7 @@ func NewBridge(handler *transport.Handler, cfg BridgeConfig) *Bridge {
 		cronScheduler:     cfg.CronScheduler,
 		workflowStore:     cfg.WorkflowStore,
 		extraToolProvider: cfg.ExtraToolProvider,
+		enqueueFunc:       cfg.EnqueueFunc,
 	}
 	b.init()
 	return b
@@ -837,7 +861,7 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 		if b.workflowStore.Enabled() {
 			slog.Debug("workflows enabled for session", "session", sess.ID, "status", b.workflowStore.Diagnostic())
 			tools = append(tools,
-				b.createWorkflowStartTool(b.workflowStore, sess.CWD),
+				b.createWorkflowStartTool(b.workflowStore, sess.CWD, sess.ID),
 				b.createWorkflowStatusTool(b.workflowStore),
 				b.createWorkflowListTool(b.workflowStore),
 				b.createWorkflowCancelTool(b.workflowStore),
@@ -2284,11 +2308,14 @@ func (b *Bridge) createSubagentTool(sessionID string) agent.Tool {
 	const toolName = "subagent"
 	return agent.Tool{
 		Name: toolName,
-		Description: "Spawn a child Llamington agent session to work on a focused sub-task and block until it completes. " +
+		Description: "Spawn a child Llamington agent session to work on a focused sub-task. " +
 			"The child has its own conversation history, scoped tool surface, CWD, and optional model — isolated from the parent. " +
 			"Returns the child's final assistant text plus a structured digest of its tool calls and file edits. " +
 			"Use this to delegate self-contained sub-tasks (explore a directory, implement one function, run a build) " +
-			"so the parent's context stays clean. Nesting is capped by the server's maxSubagentDepth.",
+			"so the parent's context stays clean. Nesting is capped by the server's maxSubagentDepth. " +
+			"Set background=true to run the child asynchronously: the tool returns immediately with a task id, " +
+			"and a new turn is delivered to this session when the child completes (or fails) carrying the full digest. " +
+			"Background mode requires the server to support notifications; if unavailable, the tool returns an error.",
 		Parameters: []byte(`{
   "type": "object",
   "properties": {
@@ -2312,6 +2339,10 @@ func (b *Bridge) createSubagentTool(sessionID string) agent.Tool {
     "max_turns": {
       "type": "integer",
       "description": "Maximum agent turns for the child (0 = use config default). Cap this for bounded sub-tasks."
+    },
+    "background": {
+      "type": "boolean",
+      "description": "If true, run the child asynchronously and return immediately with a task id. A new turn is delivered to this session when the child completes or fails, carrying the full digest (assistant text, tool calls, file edits). Use this for long sub-tasks so the parent can continue other work. Requires notifications to be configured; the tool returns an error otherwise. Default false (blocking)."
     }
   },
   "required": ["prompt"]
@@ -2368,6 +2399,42 @@ func (b *Bridge) createSubagentTool(sessionID string) agent.Tool {
 				case "tool_result":
 					agent.SetToolDisplayOutput(ctx, fmt.Sprintf("[subagent %s done: %s]\n", ev.ToolName, ev.Status))
 				}
+			}
+
+			// Background mode: launch the child asynchronously and return
+			// immediately with a task id. A new turn is delivered to this
+			// session when the child completes or fails, carrying the full
+			// digest, so the parent model can continue other work meanwhile.
+			// Requires b.enqueueFunc (set by core.Engine.Bind to
+			// EnqueueCronPrompt) + a non-empty sessionID to route the
+			// notification. The child runs with a fresh timeout that does NOT
+			// inherit the parent tool-call ctx (which dies when this handler
+			// returns); only the server's process lifetime bounds it.
+			if boolField(args, "background") {
+				if b.enqueueFunc == nil || sessionID == "" {
+					return "", &agent.ToolResultError{Text: "background subagent requires notifications to be configured on the server; " +
+						"set background=false to run the child synchronously instead"}
+				}
+				taskID := newSubagentTaskID()
+				ef := b.enqueueFunc
+				sid := sessionID
+				runner := b.subagentRunner
+				runReq := req
+				// Fresh timeout, detached from the parent tool-call ctx so the
+				// child survives this handler returning. The goroutine owns it.
+				runCtx, cancel := context.WithTimeout(context.Background(), subagentDefaultTimeout)
+				go func() {
+					defer cancel()
+					res, err := runner.Run(runCtx, runReq)
+					notifySubagentComplete(ef, sid, taskID, runReq.Prompt, res, err)
+				}()
+				ack, _ := json.Marshal(map[string]any{
+					"background":  true,
+					"task_id":     taskID,
+					"status":      "running",
+					"message":     "Subagent launched in the background. A new turn will be delivered here when it completes or fails.",
+				})
+				return string(ack), nil
 			}
 
 			// The child session can outlive the parent's per-call tool deadline
@@ -2435,6 +2502,15 @@ func intField(args map[string]any, key string) int {
 	return 0
 }
 
+// boolField returns args[key] as a bool. JSON booleans decode to bool under
+// encoding/json, so this is a simple type assertion. false when absent.
+func boolField(args map[string]any, key string) bool {
+	if v, ok := args[key].(bool); ok {
+		return v
+	}
+	return false
+}
+
 // subagentDefaultTimeout is the deadline applied to each subagent invocation
 // when the parent context carries no deadline (or one that is too tight for a
 // nested child to make progress). It is intentionally generous: the child's
@@ -2457,6 +2533,70 @@ func detachedDeadlineCtx(parent context.Context, d time.Duration) context.Contex
 		}
 	}()
 	return ctx
+}
+
+// newSubagentTaskID generates a short unique id for a background subagent task.
+// It mirrors the workflow engine's id scheme (short hex) so background
+// subagent tasks are identifiable in notifications and logs.
+func newSubagentTaskID() string {
+	b := make([]byte, 6)
+	if _, err := cryptorand.Read(b); err != nil {
+		// Fallback to a timestamp-derived id; cryptorand.Read essentially never
+		// fails, but a graceful fallback keeps the tool from erroring out.
+		return fmt.Sprintf("t%d", time.Now().UnixNano())
+	}
+	return "sa_" + hex.EncodeToString(b)
+}
+
+// notifySubagentComplete delivers a best-effort completion notification to the
+// parent session for a background subagent. It marshals the result (or error)
+// into a self-contained prompt and enqueues it via the provided EnqueueFunc,
+// mirroring the workflow engine's notify path. Errors are logged and dropped —
+// the goroutine has no caller to return them to.
+func notifySubagentComplete(ef EnqueueFunc, sessionID, taskID, prompt string, res *SubagentResult, runErr error) {
+	var sb strings.Builder
+	sb.WriteString("[Subagent notification] Background subagent task ")
+	sb.WriteString(taskID)
+	if runErr != nil {
+		sb.WriteString(" failed: ")
+		sb.WriteString(runErr.Error())
+		sb.WriteString("\n\nThe child session could not run. You may want to retry the task synchronously (background=false).")
+	} else if res != nil {
+		sb.WriteString(" completed.\n\n")
+		sb.WriteString("Prompt (truncated): ")
+		sb.WriteString(truncateForNotify(prompt, 200))
+		sb.WriteString("\n\nStop reason: ")
+		sb.WriteString(res.StopReason)
+		if res.Error != "" {
+			sb.WriteString("\nError: ")
+			sb.WriteString(res.Error)
+		}
+		if res.AssistantText != "" {
+			sb.WriteString("\n\nAssistant text (truncated):\n")
+			sb.WriteString(truncateForNotify(res.AssistantText, 1500))
+		}
+		if len(res.ToolCalls) > 0 {
+			sb.WriteString(fmt.Sprintf("\n\nTool calls: %d", len(res.ToolCalls)))
+		}
+		if len(res.FileEdits) > 0 {
+			sb.WriteString(fmt.Sprintf("\nFile edits: %d", len(res.FileEdits)))
+		}
+	} else {
+		sb.WriteString(" completed with no result.")
+	}
+	notif := sb.String()
+	if _, err := ef(context.Background(), sessionID, notif, "queue"); err != nil {
+		slog.Warn("subagent notify failed", "task", taskID, "session", sessionID, "error", err)
+	}
+}
+
+// truncateForNotify clamps a string to n bytes with an ellipsis, for inclusion
+// in a notification prompt that must stay within a reasonable turn size.
+func truncateForNotify(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…[truncated]"
 }
 
 // GetToolKindFromName delegates to agent.GetToolKindFromName. The tool-kind

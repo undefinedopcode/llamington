@@ -70,7 +70,21 @@ func (a *stepRunnerAdapter) Run(ctx context.Context, req workflows.StepRequest) 
 
 // createWorkflowStartTool builds the workflow_start tool. The cwd (session
 // CWD) is passed to the engine so child sessions inherit the project context.
-func (b *Bridge) createWorkflowStartTool(store WorkflowStore, cwd string) agent.Tool {
+// sessionID is the parent session that started the workflow; when b.enqueueFunc
+// is set, a per-instance workflows.Notifier delivers completion/failure/cancel
+// messages back to this session as a full agent turn (reusing the cron-enqueue
+// path), so the model doesn't have to poll workflow_status.
+func (b *Bridge) createWorkflowStartTool(store WorkflowStore, cwd, sessionID string) agent.Tool {
+	// Build the per-instance notifier once. When enqueueFunc is nil, no
+	// notifier is configured and the engine falls back to no notifications.
+	var notifier workflows.Notifier
+	if b.enqueueFunc != nil && sessionID != "" {
+		ef := b.enqueueFunc // capture to avoid racing Close
+		notifier = workflows.NotifierFunc(func(ctx context.Context, sid, prompt string) error {
+			_, err := ef(ctx, sid, prompt, "queue")
+			return err
+		})
+	}
 	return agent.Tool{
 		Name:        workflows.ToolStart,
 		Description: workflows.ToolDescriptions[workflows.ToolStart],
@@ -82,15 +96,21 @@ func (b *Bridge) createWorkflowStartTool(store WorkflowStore, cwd string) agent.
 			}
 			inputs, _ := args["inputs"].(map[string]any)
 			inst, err := store.Start(ctx, workflows.StartArgs{
-				Name:   name,
-				Inputs: inputs,
-				CWD:    cwd,
+				Name:      name,
+				Inputs:    inputs,
+				CWD:       cwd,
+				SessionID: sessionID,
+				Notifier:  notifier,
 			})
 			if err != nil {
 				return "Error: " + err.Error(), nil
 			}
-			return fmt.Sprintf("Started workflow %q (id=%s).\nStatus: %s\nCurrent state: %s",
-				inst.Definition, inst.ID, inst.Status, inst.CurrentState), nil
+			out := fmt.Sprintf("Started workflow %q (id=%s).\nStatus: %s\nCurrent state: %s",
+				inst.Definition, inst.ID, inst.Status, inst.CurrentState)
+			if notifier != nil {
+				out += "\nYou will be notified in a new turn when it completes, fails, or is cancelled — no need to poll workflow_status."
+			}
+			return out, nil
 		},
 	}
 }

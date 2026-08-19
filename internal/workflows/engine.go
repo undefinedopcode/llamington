@@ -67,6 +67,13 @@ type Instance struct {
 
 	// cancel is closed by Cancel to signal the step loop to stop.
 	cancel chan struct{}
+
+	// sessionID is the parent session that started this instance, used to
+	// route completion notifications. Empty when no notifier is configured.
+	sessionID string
+	// notifier delivers a completion/failure/cancel message to the parent
+	// session. nil = no notifications (run() skips the notify step).
+	notifier Notifier
 }
 
 // Summary is the listing view of an instance.
@@ -84,6 +91,18 @@ type StartArgs struct {
 	Name   string
 	Inputs map[string]any
 	CWD    string // working directory for child sessions
+
+	// SessionID is the parent session that started this workflow. When a
+	// Notifier is set (on the engine or below), it receives a best-effort
+	// notification when the instance completes, fails, or is cancelled, so the
+	// parent model doesn't have to poll. Empty = no notifications for this
+	// instance.
+	SessionID string
+
+	// Notifier overrides the engine-wide Notifier for this instance. nil =
+	// fall back to the engine's Notifier (set via SetNotifier). Explicit nil
+	// does NOT disable notifications; pass a no-op Notifier to silence.
+	Notifier Notifier
 }
 
 // StepRunner runs one agent prompt in a child session and returns the result.
@@ -91,6 +110,27 @@ type StartArgs struct {
 // interface here keeps workflows from importing internal/bridge.
 type StepRunner interface {
 	Run(ctx context.Context, req StepRequest) (*StepResult, error)
+}
+
+// Notifier delivers an asynchronous message to the parent session that started
+// a workflow instance, so the parent model learns the workflow transitioned or
+// completed without polling workflow_status. The concrete adapter closes over
+// core.Engine.EnqueueCronPrompt; defining the interface here keeps workflows
+// free of core/bridge imports, mirroring StepRunner.
+//
+// Enqueue is best-effort: if the parent session is gone or the host is shutting
+// down, the implementation logs and drops. It must be safe to call from the
+// workflow engine's step-loop goroutine.
+type Notifier interface {
+	Enqueue(ctx context.Context, sessionID, prompt string) error
+}
+
+// NotifierFunc is a func adapter for Notifier.
+type NotifierFunc func(ctx context.Context, sessionID, prompt string) error
+
+// Enqueue implements Notifier.
+func (f NotifierFunc) Enqueue(ctx context.Context, sessionID, prompt string) error {
+	return f(ctx, sessionID, prompt)
 }
 
 // StepRequest is the workflows-side description of one state action prompt.
@@ -165,6 +205,7 @@ func DefaultConfig() Config {
 type Engine struct {
 	config   Config
 	runner   StepRunner
+	notifier Notifier // optional; when set, Engine.Start stamps it onto each instance
 	now      func() time.Time // injectable clock for tests
 
 	mu         sync.Mutex
@@ -287,6 +328,13 @@ func (e *Engine) Register(w *Workflow) {
 // disable prompt actions (noop/router workflows still work).
 func (e *Engine) SetStepRunner(r StepRunner) { e.runner = r }
 
+// SetNotifier sets the notifier used to deliver asynchronous workflow
+// completion/transition messages to the parent session. When non-nil, it is
+// stamped onto every instance started by this engine (unless StartArgs
+// overrides it). Call before any Start. Pass nil to disable notifications
+// (the model must then poll workflow_status).
+func (e *Engine) SetNotifier(n Notifier) { e.notifier = n }
+
 // Start begins a new instance of the named workflow. It resolves inputs against
 // the definition defaults, seeds the context bag, and launches the step loop
 // in a background goroutine. Returns the instance id immediately.
@@ -330,6 +378,17 @@ func (e *Engine) Start(ctx context.Context, args StartArgs) (*Instance, error) {
 		UpdatedAt:    e.now(),
 		cancel:       make(chan struct{}),
 	}
+	// Resolve the notifier: per-Start override wins, else engine-wide. The
+	// sessionID is only meaningful when a notifier is present, but we stamp
+	// both unconditionally so CloneInstance/persist preserve them.
+	notifier := args.Notifier
+	if notifier == nil {
+		notifier = e.notifier
+	}
+	if notifier != nil {
+		inst.sessionID = args.SessionID
+		inst.notifier = notifier
+	}
 	e.mu.Lock()
 	e.instances[inst.ID] = inst
 	e.mu.Unlock()
@@ -350,6 +409,7 @@ func (e *Engine) run(ctx context.Context, def *Workflow, inst *Instance, cwd str
 		case <-inst.cancel:
 			inst.Status = StatusCancelled
 			e.persist(inst)
+			e.notify(inst)
 			return
 		default:
 		}
@@ -359,12 +419,14 @@ func (e *Engine) run(ctx context.Context, def *Workflow, inst *Instance, cwd str
 			inst.Status = StatusFailed
 			inst.Error = fmt.Sprintf("unknown state %q", inst.CurrentState)
 			e.persist(inst)
+			e.notify(inst)
 			return
 		}
 
 		if state.Terminal {
 			inst.Status = StatusSucceeded
 			e.persist(inst)
+			e.notify(inst)
 			return
 		}
 
@@ -380,6 +442,7 @@ func (e *Engine) run(ctx context.Context, def *Workflow, inst *Instance, cwd str
 			inst.Status = StatusFailed
 			inst.Error = err.Error()
 			e.persist(inst)
+			e.notify(inst)
 			return
 		}
 		step.Captured = rawOutput
@@ -389,6 +452,30 @@ func (e *Engine) run(ctx context.Context, def *Workflow, inst *Instance, cwd str
 
 		inst.CurrentState = nextState
 		e.persist(inst)
+	}
+}
+
+// notify delivers a best-effort completion/failure/cancel message to the parent
+// session that started this instance. It is a no-op when inst.notifier is nil
+// (no notifier configured) or inst.sessionID is empty. Errors are logged and
+// dropped — the workflow has already reached a terminal state and must not
+// block on delivery. The prompt is self-contained: a fired turn has no access
+// to the user's current attention, so it spells out the instance id, final
+// state, and status.
+func (e *Engine) notify(inst *Instance) {
+	if inst.notifier == nil || inst.sessionID == "" {
+		return
+	}
+	prompt := fmt.Sprintf(
+		"[Workflow notification] Workflow %q (instance id=%s) finished with status %s. "+
+			"Final state: %s. "+
+			"If this workflow produced an outcome you need to act on, call workflow_status with id=%s for the full history and captured context.",
+		inst.Definition, inst.ID, inst.Status, inst.CurrentState, inst.ID)
+	if inst.Error != "" {
+		prompt += " Error: " + inst.Error
+	}
+	if err := inst.notifier.Enqueue(context.Background(), inst.sessionID, prompt); err != nil {
+		slog.Warn("workflow notify failed", "instance", inst.ID, "session", inst.sessionID, "error", err)
 	}
 }
 

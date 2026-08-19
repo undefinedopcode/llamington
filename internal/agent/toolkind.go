@@ -107,6 +107,11 @@ var defaultToolKinds = map[string]acp.ToolKind{
 	// bridge (see createSubagentTool).
 	"subagent": acp.ToolKindRead,
 
+	// subagent_result — retrieves the cached full result of a background
+	// subagent by task id. Pure read of an in-process registry; the child
+	// session already enforced its own permissions when it ran.
+	"subagent_result": acp.ToolKindRead,
+
 	// Cron — schedule one-off or recurring prompts. list is read-only; the
 	// create/update/pause/resume mutate the schedule store (gated); delete is
 	// destructive (gated). A fired prompt runs as a full agent turn under the

@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"sync"
 	"testing"
@@ -335,5 +336,144 @@ func TestSubagentForegroundStillBlocks(t *testing.T) {
 	}
 	if rec.calls != 1 {
 		t.Fatalf("runner should have been called once, got %d", rec.calls)
+	}
+}
+
+// TestSubagentResultToolRetrievesFullResult verifies that after a background
+// subagent completes, the subagent_result tool returns the FULL result
+// (untruncated assistant text), not just the 1500-char digest from the
+// notification. This is the regression guard for the friction the user hit:
+// having to parse transcript JSONL to recover a long writeup.
+func TestSubagentResultToolRetrievesFullResult(t *testing.T) {
+	runner := newBlockingRunner()
+	// A long assistant text that exceeds the 1500-char notification clamp.
+	longText := strings.Repeat("the quick brown fox. ", 200) // ~4400 chars
+	runner.result = &SubagentResult{AssistantText: longText, StopReason: "end_turn"}
+	ens := &recordingEnqueue{}
+	b := NewBridge(nil, BridgeConfig{
+		Model:            "ollama:test",
+		SubagentRunner:   runner,
+		MaxSubagentDepth: 3,
+		EnqueueFunc:      ens.enqueue,
+	})
+	spawn := b.createSubagentTool("parent-sess")
+	resTool := b.createSubagentResultTool("parent-sess")
+
+	// Launch the background subagent and extract the task id.
+	out, err := spawn.Handler(context.Background(), map[string]any{
+		"prompt":    "write a long essay",
+		"background": true,
+	})
+	if err != nil {
+		t.Fatalf("spawn: %v", err)
+	}
+	var ack struct {
+		TaskID string `json:"task_id"`
+	}
+	if err := json.Unmarshal([]byte(out), &ack); err != nil || ack.TaskID == "" {
+		t.Fatalf("could not parse task_id from ack %q: %v", out, err)
+	}
+
+	// Before release: the result is not yet available.
+	pre, _ := resTool.Handler(context.Background(), map[string]any{"task_id": ack.TaskID})
+	if strings.Contains(pre, longText) {
+		t.Fatal("result should not be available before the child completes")
+	}
+	if !strings.Contains(pre, "running or unknown") {
+		t.Fatalf("pre-completion result should say running/unknown, got: %q", pre)
+	}
+
+	// Release the child and wait for completion + notification.
+	close(runner.release)
+	select {
+	case <-runner.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("child did not complete after release")
+	}
+	// Wait for the notification (which fires after storeSubagentResult).
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if ens.count() >= 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if ens.count() != 1 {
+		t.Fatalf("expected 1 notification, got %d", ens.count())
+	}
+
+	// Now the subagent_result tool must return the FULL text.
+	got, err := resTool.Handler(context.Background(), map[string]any{"task_id": ack.TaskID})
+	if err != nil {
+		t.Fatalf("subagent_result: %v", err)
+	}
+	if !strings.Contains(got, longText) {
+		// Find how much of the text IS present to diagnose truncation.
+		t.Fatalf("subagent_result should return the FULL assistant text (%d chars), but it was truncated (got %d chars)", len(longText), len(got))
+	}
+	if !strings.Contains(got, `"status": "completed"`) {
+		t.Errorf("result should report completed status, got: %q", got)
+	}
+	// The notification, by contrast, must be truncated.
+	_, notif := ens.last()
+	if strings.Contains(notif, longText) {
+		t.Error("notification should NOT contain the full text (it must be truncated)")
+	}
+	if !strings.Contains(notif, "subagent_result") {
+		t.Error("notification should point the model at the subagent_result tool")
+	}
+}
+
+// TestSubagentResultToolUnknownID verifies the tool handles an unknown or
+// evicted task id gracefully (returns running/unknown, not an error).
+func TestSubagentResultToolUnknownID(t *testing.T) {
+	b := NewBridge(nil, BridgeConfig{
+		Model:            "ollama:test",
+		SubagentRunner:   newBlockingRunner(),
+		MaxSubagentDepth: 3,
+	})
+	resTool := b.createSubagentResultTool("parent-sess")
+	out, err := resTool.Handler(context.Background(), map[string]any{"task_id": "sa_deadbeef"})
+	if err != nil {
+		t.Fatalf("unknown id should not error, got: %v", err)
+	}
+	if !strings.Contains(out, "running or unknown") {
+		t.Fatalf("unknown id should report running/unknown, got: %q", out)
+	}
+}
+
+// TestSubagentResultToolMissingID verifies the tool requires a task_id.
+func TestSubagentResultToolMissingID(t *testing.T) {
+	b := NewBridge(nil, BridgeConfig{
+		Model:            "ollama:test",
+		SubagentRunner:   newBlockingRunner(),
+		MaxSubagentDepth: 3,
+	})
+	resTool := b.createSubagentResultTool("parent-sess")
+	out, _ := resTool.Handler(context.Background(), map[string]any{})
+	if !strings.Contains(out, "task_id is required") {
+		t.Fatalf("missing id should error, got: %q", out)
+	}
+}
+
+// TestSubagentResultRegistryEviction verifies the registry evicts the oldest
+// entry when at capacity, so a long-lived session can't leak. With a tiny cap
+// (set directly), storing cap+1 entries evicts the first.
+func TestSubagentResultRegistryEviction(t *testing.T) {
+	b := NewBridge(nil, BridgeConfig{
+		Model:            "ollama:test",
+		SubagentRunner:   newBlockingRunner(),
+		MaxSubagentDepth: 3,
+	})
+	b.subagentResultsMax = 2
+	b.storeSubagentResult("sa_1", "p1", &SubagentResult{AssistantText: "r1"}, nil)
+	b.storeSubagentResult("sa_2", "p2", &SubagentResult{AssistantText: "r2"}, nil)
+	b.storeSubagentResult("sa_3", "p3", &SubagentResult{AssistantText: "r3"}, nil)
+	// sa_1 should be evicted (oldest); sa_2 and sa_3 present.
+	if b.getSubagentResult("sa_1") != nil {
+		t.Error("sa_1 should have been evicted")
+	}
+	if b.getSubagentResult("sa_2") == nil || b.getSubagentResult("sa_3") == nil {
+		t.Error("sa_2 and sa_3 should still be present")
 	}
 }

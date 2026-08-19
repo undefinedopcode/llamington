@@ -150,6 +150,16 @@ type Bridge struct {
 	subagentRunner   SubagentRunner
 	maxSubagentDepth int
 
+	// subagentResults stores the completed results of background subagent
+	// invocations, keyed by task id (sa_<hex>), so the parent model can fetch
+	// the full SubagentResult via the subagent_result tool instead of being
+	// limited to the truncated digest in the completion notification. Entries
+	// are evicted FIFO once subagentResultsMax is reached so the map can't
+	// grow unbounded for a long-lived session. subagentResMu guards the map.
+	subagentResults   map[string]*subagentResultEntry
+	subagentResMu     sync.Mutex
+	subagentResultsMax int
+
 	// artifactStore, when non-nil, backs the built-in artifact.* tools that
 	// publish self-contained HTML documents served at /artifact/<uuid> by the
 	// web UI. It is a shared instance (one per process) injected by the
@@ -276,6 +286,62 @@ type SubagentFileEdit struct {
 	IsError  bool   `json:"isError,omitempty"`
 }
 
+// subagentResultEntry is a completed background subagent's result held in the
+// bridge registry for retrieval via the subagent_result tool. It stores the
+// full SubagentResult (not the truncated notification digest) plus the prompt
+// and completion time. The registry is bounded (subagentResultsMax) and evicts
+// FIFO so a long-lived session can't leak. orderedIDs preserves insertion
+// order for eviction.
+type subagentResultEntry struct {
+	result    *SubagentResult
+	prompt    string
+	completed time.Time
+	runErr    error // non-nil when the child session itself failed to run
+}
+
+// storeSubagentResult records a completed background subagent's result in the
+// bridge registry under the given task id, so the parent model can retrieve
+// the full output via the subagent_result tool. It evicts the oldest entry
+// when the registry is at capacity (FIFO, via orderedIDs). Safe for concurrent
+// use by multiple background goroutines.
+func (b *Bridge) storeSubagentResult(taskID, prompt string, res *SubagentResult, runErr error) {
+	b.subagentResMu.Lock()
+	defer b.subagentResMu.Unlock()
+	if b.subagentResults == nil {
+		b.subagentResults = make(map[string]*subagentResultEntry)
+	}
+	// Evict FIFO when at capacity. The first-inserted key is the oldest; map
+	// iteration order is not deterministic, so track an order slice.
+	if len(b.subagentResults) >= b.subagentResultsMax && b.subagentResultsMax > 0 {
+		var oldest string
+		var oldestTime time.Time
+		for id, e := range b.subagentResults {
+			if oldest == "" || e.completed.Before(oldestTime) {
+				oldest = id
+				oldestTime = e.completed
+			}
+		}
+		if oldest != "" {
+			delete(b.subagentResults, oldest)
+		}
+	}
+	b.subagentResults[taskID] = &subagentResultEntry{
+		result:    res,
+		prompt:    prompt,
+		completed: time.Now(),
+		runErr:    runErr,
+	}
+}
+
+// getSubagentResult returns the registry entry for a background subagent task
+// id, or nil if no result has been recorded (the task is still running, or the
+// id is unknown / was evicted).
+func (b *Bridge) getSubagentResult(taskID string) *subagentResultEntry {
+	b.subagentResMu.Lock()
+	defer b.subagentResMu.Unlock()
+	return b.subagentResults[taskID]
+}
+
 // ArtifactStore is the bridge-side interface for the artifact store. It is
 // satisfied by *artifacts.Manager; the interface lives here (in the bridge
 // package) so the core engine can hold and inject it without importing
@@ -388,6 +454,8 @@ func NewBridge(handler *transport.Handler, cfg BridgeConfig) *Bridge {
 		planner:           planner.NewPlanner(),
 		subagentRunner:    cfg.SubagentRunner,
 		maxSubagentDepth:  cfg.MaxSubagentDepth,
+		subagentResults:   make(map[string]*subagentResultEntry),
+		subagentResultsMax: 64,
 		artifactStore:     cfg.ArtifactStore,
 		cronScheduler:     cfg.CronScheduler,
 		workflowStore:     cfg.WorkflowStore,
@@ -716,6 +784,9 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 	// HiddenTools or AllowedTools can still restrict it.
 	if b.subagentRunner != nil && b.maxSubagentDepth > 0 {
 		tools = append(tools, b.createSubagentTool(sess.ID))
+		// subagent_result retrieves the full result of a background subagent
+		// by task id. Only useful when subagents are enabled; same gating.
+		tools = append(tools, b.createSubagentResultTool(sess.ID))
 	}
 
 	// Initialize RAG if configured — client settings override server defaults
@@ -913,7 +984,9 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 		"plan_move_step":   true,
 		// The subagent tool returns a self-contained structured digest; appending
 		// the parent's plan reminder to it would only confuse the parent model.
-		"subagent": true,
+		// subagent_result likewise returns a self-contained result payload.
+		"subagent":        true,
+		"subagent_result": true,
 	}
 	for i, tool := range tools {
 		if planToolNames[tool.Name] {
@@ -2426,6 +2499,11 @@ func (b *Bridge) createSubagentTool(sessionID string) agent.Tool {
 				go func() {
 					defer cancel()
 					res, err := runner.Run(runCtx, runReq)
+					// Store the full result so the parent can retrieve it via
+					// the subagent_result tool (the notification only carries a
+					// truncated digest). Best-effort: storage errors are
+					// ignored, the notification still fires.
+					b.storeSubagentResult(taskID, runReq.Prompt, res, err)
 					notifySubagentComplete(ef, sid, taskID, runReq.Prompt, res, err)
 				}()
 				ack, _ := json.Marshal(map[string]any{
@@ -2453,6 +2531,68 @@ func (b *Bridge) createSubagentTool(sessionID string) agent.Tool {
 				return "", fmt.Errorf("subagent: marshal result: %w", mErr)
 			}
 			return string(out), nil
+		},
+	}
+}
+
+// createSubagentResultTool creates the built-in `subagent_result` tool that
+// retrieves the full result of a background subagent by its task id. The
+// completion notification carries only a truncated digest (assistant text
+// clamped to 1500 chars); this tool returns the complete SubagentResult —
+// full assistant text, every tool call with args/result, every file edit —
+// so the parent model can read a long writeup without parsing transcript
+// files. Mirrors task_logs for background shell tasks. Classified as read
+// (no permission gate): the child session already enforced its own
+// permissions; this only reads a cached result.
+func (b *Bridge) createSubagentResultTool(sessionID string) agent.Tool {
+	return agent.Tool{
+		Name:        "subagent_result",
+		Description: "Retrieve the full result of a background subagent task by its task_id (returned from the subagent tool with background=true). Use this to read the complete assistant text and tool-call history after the completion notification arrives — the notification itself is truncated.",
+		Parameters: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"task_id": {
+					"type": "string",
+					"description": "The task_id (sa_<hex>) returned by the subagent tool when background=true"
+				}
+			},
+			"required": ["task_id"]
+		}`),
+		Handler: func(ctx context.Context, args map[string]any) (string, error) {
+			taskID, _ := args["task_id"].(string)
+			if taskID = strings.TrimSpace(taskID); taskID == "" {
+				return "Error: task_id is required", nil
+			}
+			entry := b.getSubagentResult(taskID)
+			if entry == nil {
+				// Not registered: either still running, unknown id, or evicted.
+				return fmt.Sprintf("[running or unknown] No completed result for task %s. If the task was just launched it may still be running; the completion notification will arrive as a new turn. If the id is wrong or the result was evicted (registry cap %d), it is unavailable.", taskID, b.subagentResultsMax), nil
+			}
+			// Build a status-prefixed JSON payload with the full result.
+			out := map[string]any{
+				"task_id":   taskID,
+				"status":    "completed",
+				"prompt":    entry.prompt,
+				"completed": entry.completed.Format(time.RFC3339),
+			}
+			if entry.runErr != nil {
+				out["status"] = "failed"
+				out["error"] = entry.runErr.Error()
+			} else if entry.result != nil {
+				out["stop_reason"] = entry.result.StopReason
+				out["assistant_text"] = entry.result.AssistantText
+				out["tool_calls"] = entry.result.ToolCalls
+				out["file_edits"] = entry.result.FileEdits
+				out["summary"] = entry.result.Summary
+				if entry.result.Error != "" {
+					out["error"] = entry.result.Error
+				}
+			}
+			raw, err := json.MarshalIndent(out, "", "  ")
+			if err != nil {
+				return "", fmt.Errorf("subagent_result: marshal: %w", err)
+			}
+			return string(raw), nil
 		},
 	}
 }
@@ -2572,7 +2712,7 @@ func notifySubagentComplete(ef EnqueueFunc, sessionID, taskID, prompt string, re
 			sb.WriteString(res.Error)
 		}
 		if res.AssistantText != "" {
-			sb.WriteString("\n\nAssistant text (truncated):\n")
+			sb.WriteString("\n\nAssistant text (truncated to first 1500 chars):\n")
 			sb.WriteString(truncateForNotify(res.AssistantText, 1500))
 		}
 		if len(res.ToolCalls) > 0 {
@@ -2581,6 +2721,12 @@ func notifySubagentComplete(ef EnqueueFunc, sessionID, taskID, prompt string, re
 		if len(res.FileEdits) > 0 {
 			sb.WriteString(fmt.Sprintf("\nFile edits: %d", len(res.FileEdits)))
 		}
+		// Point the model at the retrieval tool so it can read the full,
+		// untruncated result (assistant text, every tool call with args +
+		// results, every file edit) instead of parsing transcript files.
+		sb.WriteString("\n\nThe text above is truncated. Call the subagent_result tool with task_id \"")
+		sb.WriteString(taskID)
+		sb.WriteString("\" to retrieve the complete result.")
 	} else {
 		sb.WriteString(" completed with no result.")
 	}

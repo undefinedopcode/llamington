@@ -13,6 +13,26 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/session"
 )
 
+// canonicalToolKey returns a stable name+args key for matching a tool call's
+// lifecycle events (approval → in_progress → result) to a single ToolCallID.
+// The args JSON is round-tripped through encoding/json — which sorts object
+// keys and normalizes whitespace — so two semantically-identical argument
+// payloads produce the same key regardless of how their emitter serialized
+// them (e.g. the claude code approval path re-marshals a decoded map while
+// the tool_use block carries the provider's original bytes). Non-JSON args
+// fall back to the raw string, preserving the old behaviour.
+func canonicalToolKey(name, args string) string {
+	var v any
+	if err := json.Unmarshal([]byte(args), &v); err != nil {
+		return name + args
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return name + args
+	}
+	return name + string(b)
+}
+
 // buildPromptCallbacks constructs the PromptCallbacks that stream a turn's
 // tool calls, chunks, and compaction events to the client (and run the bash
 // authz waterfall + interactive permission dialog). It is shared by the
@@ -24,9 +44,18 @@ import (
 func (s *server) buildPromptCallbacks(ctx context.Context, sess *session.Session) session.PromptCallbacks {
 	// Tool call ID generation and tracking: name+args -> ID for matching calls
 	// to results. Per-turn map; safe because the queue runs one turn at a time.
+	//
+	// The key uses canonicalToolKey, not the raw args string: the same tool
+	// call's lifecycle events can carry differently-serialized args. With the
+	// claude code provider, the approval path (can_use_tool control request)
+	// decodes the input to a map and re-marshals it (Go sorts object keys),
+	// while OnToolCall/OnToolResult carry the tool_use block's raw bytes in
+	// claude's original key order. Keying on the raw string minted TWO IDs for
+	// one call, so the Pending update's ID never received a terminal status —
+	// the TUI status line accumulated zombie "running Edit, Edit, ..." entries.
 	toolCallIDs := make(map[string]string)
 	getToolCallID := func(name, args string) string {
-		key := name + args
+		key := canonicalToolKey(name, args)
 		if id, ok := toolCallIDs[key]; ok {
 			return id
 		}
@@ -116,7 +145,7 @@ func (s *server) buildPromptCallbacks(ctx context.Context, sess *session.Session
 				status = acp.ToolStatusFailed
 			}
 			id := getToolCallID(name, args)
-			delete(toolCallIDs, name+args)
+			delete(toolCallIDs, canonicalToolKey(name, args))
 
 			// Parse tool result to extract content for display
 			var content []acp.ToolCallContent

@@ -569,6 +569,25 @@ func (m *Model) SetResumePath(path string) {
 	m.resumePath = path
 }
 
+// closeStaleToolCalls drops any tool call still marked pending or in_progress
+// from the tracking map when a turn ends. Nothing can still be running once
+// the turn is over, but a tool whose terminal update never arrived (or
+// arrived under a different ToolCallID — a server-side ID-matching bug the
+// claude code provider exposed) would otherwise sit in m.toolCalls forever
+// and accumulate in the status line's "running Edit, Edit, ..." label on
+// every subsequent turn. Entries with a terminal status stay: completed and
+// failed tools are referenced by transcript messages. Dropped entries carry
+// no message (messages are only appended on completed/failed), and a late
+// terminal update for a dropped ID is simply treated as new and re-tracked,
+// which is the correct outcome anyway.
+func (m *Model) closeStaleToolCalls() {
+	for id, tc := range m.toolCalls {
+		if tc.Status == "pending" || tc.Status == "in_progress" {
+			delete(m.toolCalls, id)
+		}
+	}
+}
+
 // setChatContentFollow replaces the chat viewport's content, auto-scrolling to
 // the bottom only when the viewport was already at the bottom beforehand
 // ("follow mode"). Agent-driven updates (streaming ticks, tool-call updates,
@@ -605,6 +624,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.pendingPrompt && m.sessionID != "" {
 				m.client.Cancel(context.Background(), m.sessionID)
 				m.pendingPrompt = false
+				// The turn was cancelled: sweep tool entries stuck in a
+				// non-terminal status (a cancelled tool never completes).
+				m.closeStaleToolCalls()
 				// Flush any partial stream content before showing cancelled.
 				// Record the index so a late straggler chunk merges in
 				// (same race as PromptDoneMsg).
@@ -932,6 +954,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case PromptDoneMsg:
 		m.pendingPrompt = false
 		m.turnCount++
+		// The turn is over: nothing is still running, so drop any tool entry
+		// that never received a terminal status — otherwise it would haunt
+		// the status line's "running ..." label on every later turn.
+		m.closeStaleToolCalls()
 		// Flush any remaining stream buffer. The final streaming chunk can
 		// arrive after PromptDoneMsg (the listenForMessages Cmd reading teaChan
 		// races this Cmd's result in bubbletea's batched delivery), so record
@@ -1001,6 +1027,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case ErrorMsg:
 		m.pendingPrompt = false
 		m.lastError = msg.Err.Error()
+		// The turn ended (in error): sweep tool entries stuck in a non-terminal
+		// status so they don't linger in the "running ..." label.
+		m.closeStaleToolCalls()
 		// Flush any partial stream content before showing the error. Record
 		// the index so a late straggler chunk merges in (same race as
 		// PromptDoneMsg).
@@ -1616,6 +1645,10 @@ func (m *Model) handleSessionUpdate(update acp.SessionUpdate) bool {
 		// flushed message (the "notification merged into the previous reply"
 		// bug).
 		m.stragglerWindowOpen = false
+		// The finalize marker also means the turn's tools are done — sweep any
+		// entry stuck in a non-terminal status (async turns have no
+		// PromptDoneMsg, so this is their only turn-end sweep point).
+		m.closeStaleToolCalls()
 		if m.streamBuffer.Len() > 0 {
 			m.messages = append(m.messages, ChatMessage{
 				Role:      "assistant",

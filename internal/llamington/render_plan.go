@@ -170,13 +170,17 @@ func (m *Model) refreshPlanViewport() {
 	if m.planViewport.Width == 0 {
 		return
 	}
-	body := m.renderPlanPanel()
-	m.planViewport.SetContent(body)
-	// Auto-follow the latest content: as steps complete the interesting row
-	// is the active/pending one near the bottom, so keep the view pinned there
-	// unless the user has scrolled up. (The viewport's own pager tracks the
-	// user's scroll position; GotoBottom only moves forward.)
-	m.planViewport.GotoBottom()
+	// Auto-follow the latest content only when the user is already at the
+	// bottom (the resting position): as steps complete the interesting row is
+	// the active one near the bottom, but if the user has wheel-scrolled up to
+	// read earlier steps, a plan update must not yank them back down. A fresh
+	// (empty) viewport reports AtBottom, so the first fill still lands pinned
+	// to the latest step.
+	follow := m.planViewport.AtBottom()
+	m.planViewport.SetContent(m.renderPlanPanel())
+	if follow {
+		m.planViewport.GotoBottom()
+	}
 }
 
 // renderPlanTab renders the collapsed tab: a thin vertical strip on the right

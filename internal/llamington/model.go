@@ -181,10 +181,13 @@ type Model struct {
 	// a done/total count visible (mirrors the webui's .plan-panel.collapsed).
 	planCollapsed bool
 	// planPanelEnabled gates the entire plan-panel feature (the side-by-side
-	// panel and the collapsed tab). Off by default while the layout is being
-	// shaken out, so a stray plan_update never narrows the chat or overlays a
-	// tab. The plan state is still tracked (m.plan) so flipping this on later
-	// revives the panel without re-running the plan tools.
+	// panel and the collapsed tab). It was disabled while the layout was
+	// buggy — the chat kept wrapping at the full terminal width and rendered
+	// underneath the panel. That is fixed (markdown/tool renderers now wrap at
+	// chatWidth(), applyPlanPanelResize invalidates the width-keyed caches,
+	// and joinSideBySide hard-clips at the panel's left margin), so the panel
+	// is on by default. The plan state is tracked in m.plan regardless, so
+	// toggling this never loses plan data.
 	planPanelEnabled bool
 	// planWidth is the panel body width in columns. Fixed rather than
 	// percentage-of-width so the step list wraps predictably across resizes.
@@ -308,6 +311,14 @@ func (m Model) chatWidth() int {
 // is sized to the panel body width at the chat height and fed the current
 // plan content. Callers re-render the chat afterwards. A no-op before the
 // first WindowSizeMsg (m.width == 0).
+//
+// This is a width change for everything in the chat column, so it must do the
+// same invalidation WindowSizeMsg does: rebuild the glamour renderer at the
+// new chatWidth(), drop per-message markdown caches (their key includes
+// chatWidth, but clearing releases the stale rendered strings), and mark the
+// cached streaming prefix stale. Skipping these was the original plan-panel
+// bug: the panel claimed columns but committed markdown stayed wrapped at the
+// old width and rendered underneath it.
 func (m *Model) applyPlanPanelResize() {
 	if m.width == 0 {
 		return
@@ -318,6 +329,9 @@ func (m *Model) applyPlanPanelResize() {
 	}
 	m.viewport = viewport.New(m.chatWidth(), chatH)
 	m.planViewport = viewport.New(m.planWidth, chatH)
+	m.updateMarkdownRenderer()
+	m.invalidateMarkdownCaches()
+	m.streamStaticValid = false
 	m.refreshPlanViewport()
 }
 
@@ -384,6 +398,7 @@ func NewModel(client *Client, handlers *Handlers, wfStore bridge.WorkflowStore, 
 		customCommands:   customCommands,
 		listening:        &atomic.Bool{},
 		planWidth:        planPanelWidth,
+		planPanelEnabled: true,
 		streamFlushedIdx: -1,
 	}
 	// Install styles, spinner, textarea styling and the markdown renderer for

@@ -45,19 +45,24 @@ func (m Model) renderToolCall(tc *ToolCallState) string {
 	}
 
 	// Calculate fill: ■(1) + space(1) + name + space(1) + fill + space(1) + summary + space(1) + gradient(4)
+	// The header spans the chat column (chatWidth()), not the full terminal:
+	// when the plan panel is expanded the fill line must stop at the panel's
+	// left margin instead of running underneath it. chatWidth() == m.width
+	// when the panel is hidden.
+	headerWidth := m.chatWidth()
 	usedWidth := 2 + nameWidth // "■ " + name
 	if summaryWidth > 0 {
 		usedWidth += 1 + summaryWidth // " " + summary
 	}
 	usedWidth += 1 + 4 // " " + gradient
 
-	fillCount := m.width - usedWidth
+	fillCount := headerWidth - usedWidth
 	// Narrow terminal: drop summary if fill < 3
 	if fillCount < 3 && summaryWidth > 0 {
 		summaryStr = ""
 		summaryWidth = 0
 		usedWidth = 2 + nameWidth + 1 + 4
-		fillCount = m.width - usedWidth
+		fillCount = headerWidth - usedWidth
 	}
 	// Still too narrow: drop gradient
 	if fillCount < 3 {
@@ -66,7 +71,7 @@ func (m Model) renderToolCall(tc *ToolCallState) string {
 		if summaryWidth > 0 {
 			usedWidth += 1 + summaryWidth
 		}
-		fillCount = m.width - usedWidth
+		fillCount = headerWidth - usedWidth
 	}
 	if fillCount < 0 {
 		fillCount = 0
@@ -486,8 +491,10 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 	name := strings.ToLower(tc.Title)
 	indent := "  "
 
-	// Width for wrapped content (account for indent)
-	wrapWidth := m.width - 4
+	// Width for wrapped content (account for indent). Based on the chat
+	// column, not the full terminal, so expanded tool output stops at the plan
+	// panel's left margin when the panel is visible.
+	wrapWidth := m.chatWidth() - 4
 	if wrapWidth < 20 {
 		wrapWidth = 20
 	}

@@ -258,17 +258,23 @@ func TestOverlayToastMultiLine(t *testing.T) {
 
 // TestOverlayPanelRightPreservesLeft asserts that overlaying a right-hand
 // panel keeps the original chat content to its LEFT intact, that the panel
-// content occupies the right edge for its full width, and that rows above the
-// bottom-aligned panel are untouched. Regression guard for the same class of
-// bug TestOverlayDialogPreservesSides covers, but on the right edge.
+// content occupies the right edge for its full width, and that rows outside
+// the panel are untouched. The panel is bottom-aligned within the CHAT AREA
+// (the first height-chatViewportHeightOff rows), not the whole frame, so it
+// never paints over the status line or the input box. Regression guard for
+// the same class of bug TestOverlayDialogPreservesSides covers, but on the
+// right edge.
 func TestOverlayPanelRightPreservesLeft(t *testing.T) {
 	const termW, termH = 80, 24
 
 	// Every row is its column markers so we can tell which cells survived.
 	output := buildMarkerGrid(termW, termH)
 
-	// A 20-wide panel, 5 tall. Bottom-aligned: rows termH-5 .. termH-1.
+	// A 20-wide panel, 5 tall. Bottom-aligned within the chat area: the chat
+	// area spans rows 0 .. chatRows-1, so the panel occupies rows
+	// chatRows-5 .. chatRows-1, leaving the status/input rows below untouched.
 	const panelW = 20
+	const panelH = 5
 	panel := strings.Repeat("P", panelW) + "\n" +
 		strings.Repeat("P", panelW) + "\n" +
 		strings.Repeat("P", panelW) + "\n" +
@@ -282,7 +288,8 @@ func TestOverlayPanelRightPreservesLeft(t *testing.T) {
 	if len(rows) != termH {
 		t.Fatalf("row count = %d, want %d", len(rows), termH)
 	}
-	startY := termH - 5
+	chatRows := termH - chatViewportHeightOff
+	startY := chatRows - panelH
 	startX := termW - panelW
 
 	// Rows above the panel: untouched.
@@ -292,8 +299,16 @@ func TestOverlayPanelRightPreservesLeft(t *testing.T) {
 		}
 	}
 
+	// Rows below the chat area (status line + input box): untouched — the
+	// panel must never encroach on the input area.
+	for i := chatRows; i < termH; i++ {
+		if rows[i] != strings.Split(output, "\n")[i] {
+			t.Errorf("row %d below chat area was modified (panel overlapped status/input)", i)
+		}
+	}
+
 	// Panel rows: left side preserved, panel content at the right edge.
-	for i := startY; i < termH; i++ {
+	for i := startY; i < chatRows; i++ {
 		row := rows[i]
 		if got := visibleWidth(row); got != termW {
 			t.Errorf("row %d visible width = %d, want %d", i, got, termW)

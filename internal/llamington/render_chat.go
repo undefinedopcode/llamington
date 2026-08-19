@@ -33,9 +33,18 @@ func (m *Model) updateMarkdownRenderer() {
 	// phantom margin that wrapped ~4 columns too narrow, causing lines to
 	// break early and leaving a visible gap on the right — the spurious
 	// wrapping users reported.
-	width := m.width - 2 - 2
-	if width < 40 {
-		width = 40
+	//
+	// The budget is based on chatWidth(), not the full terminal width: when
+	// the plan panel is expanded it claims columns on the right, and markdown
+	// wrapped to the full width would run under the panel (the joinSideBySide
+	// rows would misalign and the text would be clipped). chatWidth() equals
+	// m.width when the panel is hidden, so the panel-off behaviour is
+	// unchanged. The floor matches renderChat's wrapWidth floor (20) rather
+	// than 40, because with the panel visible on a narrow terminal the chat
+	// column can legitimately be narrower than 44.
+	width := m.chatWidth() - 2 - 2
+	if width < 20 {
+		width = 20
 	}
 
 	// Use light or dark glamour style based on theme
@@ -161,10 +170,12 @@ func (m Model) renderMarkdownCached(msg *ChatMessage) string {
 }
 
 // mdCacheKey is the composite of inputs that affect glamour output for a
-// message: the content itself, the terminal width (which sets the wrap width
-// in updateMarkdownRenderer), and the active theme name (which sets colors).
+// message: the content itself, the chat column width (which sets the wrap
+// width in updateMarkdownRenderer — chatWidth(), not the raw terminal width,
+// so toggling the plan panel invalidates cached renders), and the active
+// theme name (which sets colors).
 func (m Model) mdCacheKey(content string) string {
-	return fmt.Sprintf("%s|%d|%s", content, m.width, m.themeName)
+	return fmt.Sprintf("%s|%d|%s", content, m.chatWidth(), m.themeName)
 }
 
 // View renders the UI.
@@ -250,10 +261,22 @@ func (m Model) joinSideBySide(left, right string, leftWidth, rightWidth int) str
 		if i < len(rightLines) {
 			r = rightLines[i]
 		}
+		// Hard-clip each side to its allotted width (ANSI-aware) before
+		// padding. Renderers are supposed to wrap chat content at chatWidth(),
+		// but any line that slips through wider (a long unbreakable token, an
+		// unwrapped preview, a renderer that missed the chatWidth memo) would
+		// otherwise push this row's panel segment out of column and let chat
+		// text run under the panel. Clipping guarantees the panel's left
+		// margin is inviolable no matter what the chat emits.
+		if lipgloss.Width(l) > leftWidth {
+			l = ansi.Truncate(l, leftWidth, "")
+		}
+		if lipgloss.Width(r) > rightWidth {
+			r = ansi.Truncate(r, rightWidth, "")
+		}
 		// Right-pad each side to its allotted width so the gutter and the
-		// opposite block align even when a line is short. ansi.PrintableWidth
-		// would be ideal, but the chat/panel content is already width-capped
-		// by the viewports; lipgloss.Width measures visible width.
+		// opposite block align even when a line is short. lipgloss.Width
+		// measures visible width.
 		lw := lipgloss.Width(l)
 		rw := lipgloss.Width(r)
 		out[i] = l + strings.Repeat(" ", max(0, leftWidth-lw)) + gutter +
@@ -605,8 +628,9 @@ func (m Model) renderBanner() string {
 	content.WriteString(tipStyle)
 	content.WriteString("\n")
 
-	// Calculate box width
-	boxWidth := m.width - 4
+	// Calculate box width from the chat column so the banner doesn't run under
+	// the plan panel if a re-render happens while the panel is expanded.
+	boxWidth := m.chatWidth() - 4
 	if boxWidth < 40 {
 		boxWidth = 40
 	}
@@ -794,10 +818,18 @@ func (m Model) overlayPanelRight(output, panel string) string {
 	n := len(outputLines)
 	pn := len(panelLines)
 
-	// Bottom-align the panel within the frame: the panel's last line sits on
-	// the frame's last drawn row. Centering would push a short tab to the
-	// middle of the screen, which reads as a stray glyph rather than a drawer.
-	startY := n - pn
+	// Bottom-align the panel within the CHAT AREA, not the whole frame: the
+	// frame's last rows are the status line and the input box, and a
+	// frame-bottom anchor would paint the tab over the input area. The chat
+	// viewport occupies the first (height - chatViewportHeightOff) rows, so
+	// the tab's last line sits on the chat area's last row instead.
+	// Centering would push a short tab to the middle of the screen, which
+	// reads as a stray glyph rather than a drawer.
+	chatRows := m.height - chatViewportHeightOff
+	if chatRows > n {
+		chatRows = n
+	}
+	startY := chatRows - pn
 	if startY < 0 {
 		startY = 0
 	}

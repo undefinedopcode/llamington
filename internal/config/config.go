@@ -39,6 +39,19 @@ type RAGConfig struct {
 	// allows using local embeddings while chat uses a remote provider.
 	EmbeddingURL string `json:"embeddingUrl,omitempty" yaml:"embeddingUrl"`
 
+	// EmbeddingBackend selects the embedding provider. Empty (or "ollama") uses
+	// the local Ollama endpoint at EmbeddingURL. "voyage" uses the Voyage AI
+	// OpenAI-compatible API (EmbeddingURL defaults to api.voyageai.com/v1).
+	// "openai-compat" uses an arbitrary OpenAI-compatible API at EmbeddingURL.
+	// Cloud backends authenticate with EmbeddingAPIKey (or VOYAGE_API_KEY /
+	// OPENAI_API_KEY when empty).
+	EmbeddingBackend string `json:"embeddingBackend,omitempty" yaml:"embeddingBackend"`
+
+	// EmbeddingAPIKey authenticates a cloud embedding backend (voyage,
+	// openai-compat). Falls back to VOYAGE_API_KEY (voyage) or OPENAI_API_KEY
+	// (openai-compat) when empty. Ignored for the Ollama backend.
+	EmbeddingAPIKey string `json:"embeddingApiKey,omitempty" yaml:"embeddingApiKey"`
+
 	// MaxFragments is the maximum number of fragments to retrieve per query.
 	MaxFragments int `json:"maxFragments,omitempty" yaml:"maxFragments"`
 
@@ -76,6 +89,14 @@ type MemoryConfig struct {
 	// EmbeddingURL is the Ollama URL for embeddings. Defaults to the RAG
 	// embedding URL when empty.
 	EmbeddingURL string `json:"embeddingUrl,omitempty" yaml:"embeddingUrl"`
+
+	// EmbeddingBackend selects the embedding provider; inherits from RAG when
+	// empty. See RAGConfig.EmbeddingBackend.
+	EmbeddingBackend string `json:"embeddingBackend,omitempty" yaml:"embeddingBackend"`
+
+	// EmbeddingAPIKey authenticates a cloud embedding backend; inherits from
+	// RAG when empty. See RAGConfig.EmbeddingAPIKey.
+	EmbeddingAPIKey string `json:"embeddingApiKey,omitempty" yaml:"embeddingApiKey"`
 
 	// AutoRecall, when true, automatically injects the top relevant memories
 	// before each chat call (in addition to the explicit memory_recall tool).

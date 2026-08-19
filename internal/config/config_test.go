@@ -239,6 +239,44 @@ rag:
 	}
 }
 
+// TestLoadEmbeddingBackendConfig verifies the embedding-backend fields parse
+// from config for both RAG and memory.
+func TestLoadEmbeddingBackendConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	content := `
+model: ollama:test:latest
+rag:
+  enabled: true
+  embeddingModel: voyage-3-large
+  embeddingBackend: voyage
+  embeddingApiKey: rag-voyage-key
+memory:
+  enabled: true
+  embeddingBackend: voyage
+  embeddingApiKey: mem-voyage-key
+`
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.RAG.EmbeddingBackend != "voyage" {
+		t.Errorf("RAG.EmbeddingBackend = %q, want voyage", cfg.RAG.EmbeddingBackend)
+	}
+	if cfg.RAG.EmbeddingAPIKey != "rag-voyage-key" {
+		t.Errorf("RAG.EmbeddingAPIKey = %q, want rag-voyage-key", cfg.RAG.EmbeddingAPIKey)
+	}
+	if cfg.Memory.EmbeddingBackend != "voyage" {
+		t.Errorf("Memory.EmbeddingBackend = %q, want voyage", cfg.Memory.EmbeddingBackend)
+	}
+	if cfg.Memory.EmbeddingAPIKey != "mem-voyage-key" {
+		t.Errorf("Memory.EmbeddingAPIKey = %q, want mem-voyage-key", cfg.Memory.EmbeddingAPIKey)
+	}
+}
+
 func TestLoadExpandsTildePath(t *testing.T) {
 	// This test verifies ~ expansion works, though we can't easily test
 	// the actual home directory expansion without mocking

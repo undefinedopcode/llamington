@@ -67,11 +67,26 @@ type Entry struct {
 	Similarity float32 `json:"-"`
 }
 
+// storeMeta records the embedding backend that produced the on-disk vectors in
+// the chromem collection. It is written to memory.meta.json alongside the
+// memory.json index and used to detect a model or backend change on Open: when
+// the configured model/backend no longer matches the stored one, the vectors
+// are stale and must be re-embedded (see reEmbed). The model and backend are
+// the primary keys; the URL is recorded for diagnostics but a URL-only change
+// does not trigger a re-embed.
+type storeMeta struct {
+	EmbeddingModel   string `json:"embeddingModel,omitempty"`
+	EmbeddingURL     string `json:"embeddingUrl,omitempty"`
+	EmbeddingBackend string `json:"embeddingBackend,omitempty"`
+}
+
 // Config holds memory configuration.
 type Config struct {
 	Enabled          bool    `json:"enabled"`
 	EmbeddingModel   string  `json:"embeddingModel"`
 	EmbeddingURL     string  `json:"embeddingUrl"`
+	EmbeddingBackend string  `json:"embeddingBackend"` // ollama|voyage|openai-compat; inherits RAG when empty
+	EmbeddingAPIKey  string  `json:"embeddingApiKey"`  // cloud backend key; inherits RAG when empty
 	AutoRecall       bool    `json:"autoRecall"`       // inject top memories before each chat call
 	MaxResults       int     `json:"maxResults"`       // default k for recall
 	MinSimilarity    float32 `json:"minSimilarity"`    // below this, results are dropped
@@ -106,6 +121,8 @@ type Manager struct {
 	store     *embedstore.Store
 	index     map[string]*Entry // id -> entry (authoritative metadata)
 	indexPath string            // JSON sidecar path
+	metaPath  string            // model-marker sidecar path (memory.meta.json)
+	stored    storeMeta         // model/URL the on-disk vectors were built with
 	mu        sync.RWMutex
 	enabled   bool
 	loadErr   error
@@ -200,6 +217,8 @@ func (m *Manager) Open(ctx context.Context, projectDir string) error {
 	store, err := embedstore.Open(embedstore.Options{
 		Model:            m.config.EmbeddingModel,
 		URL:              m.config.EmbeddingURL,
+		Backend:          embedstore.Backend(m.config.EmbeddingBackend),
+		APIKey:           m.config.EmbeddingAPIKey,
 		Collection:       "memory",
 		Persistent:       true,
 		Path:             filepath.Join(dir, "chromem"),
@@ -215,6 +234,7 @@ func (m *Manager) Open(ctx context.Context, projectDir string) error {
 
 	// Load the metadata sidecar.
 	m.indexPath = filepath.Join(dir, "memory.json")
+	m.metaPath = filepath.Join(dir, "memory.meta.json")
 	if err := m.loadIndex(); err != nil {
 		// A missing/corrupt index is non-fatal: start empty. Vector docs left
 		// over from a previous run are harmless dead weight (they'll be matched
@@ -222,9 +242,71 @@ func (m *Manager) Open(ctx context.Context, projectDir string) error {
 		slog.Warn("memory: failed to load index, starting empty", "error", err)
 		m.index = make(map[string]*Entry)
 	}
+	m.loadMeta()
+
+	// Auto-migrate: when the on-disk vectors were built with a different
+	// embedding model or backend than the one now configured, the vectors are
+	// stale (a different vector space, possibly different dimensions) and
+	// recall is broken until they are re-embedded. Rebuild them under the
+	// current model/backend. An empty stored marker means it predates this
+	// check (or the store was created before markers existed): if there are
+	// entries, migrate them and stamp the marker; an empty store just needs
+	// its marker stamped.
+	storedModel := m.stored.EmbeddingModel
+	if storedModel == "" && len(m.index) == 0 {
+		m.stored = storeMeta{
+			EmbeddingModel:   m.config.EmbeddingModel,
+			EmbeddingURL:     m.config.EmbeddingURL,
+			EmbeddingBackend: m.config.EmbeddingBackend,
+		}
+		if err := m.saveMeta(); err != nil {
+			slog.Warn("memory: failed to persist model marker", "error", err)
+		}
+	} else if m.storedNeedsReembed() {
+		slog.Info("memory: embedding model/backend changed, re-embedding",
+			"storedModel", storedModel, "configuredModel", m.config.EmbeddingModel,
+			"storedBackend", m.stored.EmbeddingBackend, "configuredBackend", m.config.EmbeddingBackend,
+			"entries", len(m.index))
+		m.mu.Lock()
+		n, err := m.reEmbed(ctx)
+		m.mu.Unlock()
+		if err != nil {
+			// Non-fatal: recall will be poor until a manual /memory reembed,
+			// but the session still works.
+			slog.Warn("memory: re-embed failed; recall may be stale until /memory reembed",
+				"reembedded", n, "error", err)
+		} else {
+			slog.Info("memory: re-embed complete", "entries", n)
+		}
+	}
 
 	slog.Debug("memory opened", "entries", len(m.index), "dir", dir)
 	return nil
+}
+
+// storedNeedsReembed reports whether the on-disk vectors were built with a
+// different model or backend than the one now configured, and so must be
+// re-embedded before recall is trustworthy. The URL is intentionally ignored:
+// a URL-only change (e.g. pointing at a different Ollama host running the same
+// model) does not invalidate the vector space.
+func (m *Manager) storedNeedsReembed() bool {
+	if m.stored.EmbeddingModel != m.config.EmbeddingModel {
+		return true
+	}
+	// Treat empty backend as Ollama on both sides so a marker written before
+	// backends existed matches an explicit "ollama" config.
+	return normalizeBackendString(m.stored.EmbeddingBackend) !=
+		normalizeBackendString(m.config.EmbeddingBackend)
+}
+
+// normalizeBackendString lowercases and trims a backend string, folding "" to
+// "ollama" so an unset backend compares equal to an explicit Ollama one.
+func normalizeBackendString(b string) string {
+	b = strings.ToLower(strings.TrimSpace(b))
+	if b == "" {
+		return "ollama"
+	}
+	return b
 }
 
 // loadIndex reads the JSON sidecar into m.index.
@@ -272,6 +354,45 @@ func (m *Manager) saveIndex() error {
 	m.statsDirty = false
 	m.lastStatsSave = time.Now()
 	return nil
+}
+
+// loadMeta reads the model-marker sidecar. A missing file (e.g. a store from
+// before this field existed) leaves stored empty; the caller may treat that as
+// "unknown" and stamp the current model on the next save.
+func (m *Manager) loadMeta() {
+	if m.metaPath == "" {
+		return
+	}
+	data, err := os.ReadFile(m.metaPath)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			slog.Warn("memory: failed to read model marker, assuming unknown", "error", err)
+		}
+		return
+	}
+	var meta storeMeta
+	if err := json.Unmarshal(data, &meta); err != nil {
+		slog.Warn("memory: corrupt model marker, assuming unknown", "error", err)
+		return
+	}
+	m.stored = meta
+}
+
+// saveMeta writes the model-marker sidecar atomically, recording the backend
+// that produced the on-disk vectors.
+func (m *Manager) saveMeta() error {
+	if m.metaPath == "" {
+		return nil
+	}
+	data, err := json.MarshalIndent(m.stored, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := m.metaPath + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, m.metaPath)
 }
 
 // RememberArgs holds parameters for a write.
@@ -627,6 +748,60 @@ func (m *Manager) Forget(ctx context.Context, id string) error {
 	return m.saveIndex()
 }
 
+// ReEmbed re-embeds every entry under the currently configured embedding model
+// and returns the count. It is the manual entry point for the /memory reembed
+// slash command; the automatic path runs during Open via reEmbed instead.
+func (m *Manager) ReEmbed(ctx context.Context) (int, error) {
+	if !m.enabled || m.store == nil {
+		return 0, fmt.Errorf("memory not enabled")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.reEmbed(ctx)
+}
+
+// reEmbed re-embeds every entry in the index under the store's current
+// embedding model. It is used to migrate vectors after the configured
+// embedding model changes: the store was opened with the new model, so the
+// collection's baked-in embedding func is the new model's document-prefix func.
+// Re-adding each document with content (and no precomputed embedding) makes
+// chromem re-embed via that func, overwriting the stale vector under the same
+// ID. Content and metadata are unchanged.
+//
+// The caller must hold m.mu (or call this under the lock). It stamps m.stored
+// to the current model and persists the marker on success. Returns the number
+// of entries re-embedded. A failure mid-way leaves the successfully re-embedded
+// vectors in place and returns the error; m.stored is not updated.
+func (m *Manager) reEmbed(ctx context.Context) (int, error) {
+	if !m.enabled || m.store == nil {
+		return 0, fmt.Errorf("memory not enabled")
+	}
+	count := 0
+	for id, e := range m.index {
+		doc := chromem.Document{
+			ID:      id,
+			Content: e.Content,
+			Metadata: map[string]string{
+				"kind":   string(e.Kind),
+				"origin": e.Origin,
+			},
+		}
+		if err := m.store.AddDocument(ctx, doc); err != nil {
+			return count, fmt.Errorf("re-embed %s: %w", id, err)
+		}
+		count++
+	}
+	m.stored = storeMeta{
+		EmbeddingModel:   m.config.EmbeddingModel,
+		EmbeddingURL:     m.config.EmbeddingURL,
+		EmbeddingBackend: m.config.EmbeddingBackend,
+	}
+	if err := m.saveMeta(); err != nil {
+		slog.Warn("memory: failed to persist model marker after re-embed", "error", err)
+	}
+	return count, nil
+}
+
 // List returns all entries (a snapshot copy), ordered by created-at descending.
 func (m *Manager) List() []*Entry {
 	return m.ListFiltered(Filter{}, 0)
@@ -731,6 +906,7 @@ func (m *Manager) Status() Status {
 		Functional:     m.enabled && m.store != nil,
 		EmbeddingModel: m.config.EmbeddingModel,
 		EmbeddingURL:   m.config.EmbeddingURL,
+		StoredModel:    m.stored.EmbeddingModel,
 		AutoRecall:     m.config.AutoRecall,
 		EntryCount:     len(m.index),
 		MaxResults:     m.config.MaxResults,
@@ -750,13 +926,18 @@ type Status struct {
 	Functional     bool
 	EmbeddingModel string
 	EmbeddingURL   string
-	AutoRecall     bool
-	EntryCount     int
-	MaxResults     int
-	MinSimilarity  float32
-	HalfLifeDays   float64
-	MaxEntries     int
-	Error          string
+	// StoredModel is the embedding model that produced the on-disk vectors. It
+	// is empty when the marker is absent (pre-existing store) or matches
+	// EmbeddingModel when the store is up to date. A mismatch means the vectors
+	// are stale and a re-embed is pending or was attempted.
+	StoredModel   string
+	AutoRecall    bool
+	EntryCount    int
+	MaxResults    int
+	MinSimilarity float32
+	HalfLifeDays  float64
+	MaxEntries    int
+	Error         string
 }
 
 // FormatStatus returns a human-readable status string.
@@ -775,6 +956,11 @@ func (s Status) FormatStatus() string {
 	}
 	sb.WriteString("Memory: enabled\n")
 	sb.WriteString(fmt.Sprintf("Embedding model: %s\n", s.EmbeddingModel))
+	if s.StoredModel != "" && s.StoredModel != s.EmbeddingModel {
+		sb.WriteString(fmt.Sprintf("Stored model: %s (stale — re-embed pending)\n", s.StoredModel))
+	} else if s.StoredModel != "" {
+		sb.WriteString(fmt.Sprintf("Stored model: %s\n", s.StoredModel))
+	}
 	sb.WriteString(fmt.Sprintf("Entries: %d\n", s.EntryCount))
 	sb.WriteString(fmt.Sprintf("Max per recall: %d\n", s.MaxResults))
 	sb.WriteString(fmt.Sprintf("Min similarity: %.2f\n", s.MinSimilarity))

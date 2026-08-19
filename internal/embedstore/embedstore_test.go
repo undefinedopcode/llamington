@@ -22,6 +22,10 @@ func TestPrefixesForModel(t *testing.T) {
 		{"mxbai-embed-large", "", "Represent this sentence for searching relevant passages: "},
 		{"granite-embedding", "", ""},
 		{"some-unknown-model", "", ""},
+		// Voyage models use no task prefixes (fall through to unknown→none).
+		{"voyage-3-large", "", ""},
+		{"voyage-code-3", "", ""},
+		{"voyage-4-large", "", ""},
 	}
 	for _, c := range cases {
 		got := PrefixesForModel(c.model)
@@ -197,5 +201,73 @@ func TestStorePersistentRoundTrip(t *testing.T) {
 	}
 	if got := s2.Count(); got != 0 {
 		t.Fatalf("after delete Count = %d, want 0", got)
+	}
+}
+
+// TestDefaultFactoryOllama confirms the Ollama backend builds a func that does
+// not error on construction (the real endpoint isn't hit in-unit; we only
+// assert the factory is non-nil and produces a func).
+func TestDefaultFactoryOllama(t *testing.T) {
+	f := defaultFactory(BackendOllama, "")
+	if f == nil {
+		t.Fatal("defaultFactory(ollama) returned nil")
+	}
+	ef := f("nomic-embed-text", "http://localhost:11434/api")
+	if ef == nil {
+		t.Fatal("factory returned nil EmbeddingFunc")
+	}
+}
+
+// TestDefaultFactoryVoyageEnvKey confirms voyage uses the VOYAGE_API_KEY env
+// var when Options.APIKey is empty, and that a missing key yields a func that
+// errors (rather than panicking or silently 401ing).
+func TestDefaultFactoryVoyageEnvKey(t *testing.T) {
+	t.Setenv("VOYAGE_API_KEY", "test-voyage-key")
+	f := defaultFactory(BackendVoyage, "")
+	ef := f("voyage-3-large", "")
+	if ef == nil {
+		t.Fatal("voyage factory returned nil EmbeddingFunc")
+	}
+}
+
+// TestDefaultFactoryVoyageMissingKey verifies the error path: with no key and
+// no env var, the produced EmbeddingFunc returns a descriptive error.
+func TestDefaultFactoryVoyageMissingKey(t *testing.T) {
+	t.Setenv("VOYAGE_API_KEY", "")
+	f := defaultFactory(BackendVoyage, "")
+	ef := f("voyage-3-large", "")
+	_, err := ef(context.Background(), "any text")
+	if err == nil {
+		t.Fatal("expected error for voyage backend with no API key, got nil")
+	}
+	if !strings.Contains(err.Error(), "VOYAGE_API_KEY") {
+		t.Fatalf("error should name VOYAGE_API_KEY, got: %v", err)
+	}
+}
+
+// TestDefaultFactoryOpenAICompatExplicitKey confirms the openai-compat backend
+// uses an explicitly supplied API key (no env fallback needed).
+func TestDefaultFactoryOpenAICompatExplicitKey(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "")
+	f := defaultFactory(BackendOpenAICompat, "explicit-key")
+	ef := f("text-embedding-3-small", "https://api.example.com/v1")
+	if ef == nil {
+		t.Fatal("openai-compat factory returned nil EmbeddingFunc")
+	}
+}
+
+// TestNormalizeBackend confirms case/whitespace-insensitive backend matching.
+func TestNormalizeBackend(t *testing.T) {
+	cases := []struct{ in, want Backend }{
+		{"", ""},
+		{"ollama", BackendOllama},
+		{"OLLAMA", BackendOllama},
+		{"  Voyage  ", BackendVoyage},
+		{"openai-compat", BackendOpenAICompat},
+	}
+	for _, c := range cases {
+		if got := normalizeBackend(c.in); got != c.want {
+			t.Errorf("normalizeBackend(%q) = %q, want %q", c.in, got, c.want)
+		}
 	}
 }

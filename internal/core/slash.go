@@ -368,8 +368,23 @@ func (s *server) slashResult(ctx context.Context, sess *session.Session, text st
 						result = "Usage: /memory autorecall [on|off]"
 					}
 				}
+			case "reembed":
+				// Manually re-embed all entries under the currently configured
+				// embedding model. Normally automatic on Open when the model
+				// changes; this forces a rebuild (e.g. after editing config
+				// mid-session, or to recover from a failed auto-migrate).
+				if memMgr == nil || !memMgr.Enabled() {
+					result = "Memory: not configured for this session"
+				} else {
+					n, err := memMgr.ReEmbed(ctx)
+					if err != nil {
+						result = fmt.Sprintf("Re-embed failed after %d entries: %v", n, err)
+					} else {
+						result = fmt.Sprintf("Re-embed complete: %d memories re-embedded under the current model.", n)
+					}
+				}
 			default:
-				result = "Unknown memory subcommand. Use: /memory, /memory list, /memory search <query>, /memory decay, /memory autorecall [on|off]"
+				result = "Unknown memory subcommand. Use: /memory, /memory list, /memory search <query>, /memory decay, /memory autorecall [on|off], /memory reembed"
 			}
 		}
 

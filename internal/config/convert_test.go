@@ -6,17 +6,21 @@ import "testing"
 // carries every field (EmbeddingURL included).
 func TestRAGToRAGRoundTrip(t *testing.T) {
 	src := &RAGConfig{
-		Enabled:        true,
-		EmbeddingModel: "mxbai-embed-large",
-		EmbeddingURL:   "http://remote:11434/api",
-		MaxFragments:   5,
-		MinSimilarity:  0.6,
-		ChunkSize:      1500,
+		Enabled:          true,
+		EmbeddingModel:   "mxbai-embed-large",
+		EmbeddingURL:     "http://remote:11434/api",
+		EmbeddingBackend: "voyage",
+		EmbeddingAPIKey:  "secret-key",
+		MaxFragments:     5,
+		MinSimilarity:    0.6,
+		ChunkSize:        1500,
 	}
 	got := src.ToRAG()
 	if got.Enabled != src.Enabled ||
 		got.EmbeddingModel != src.EmbeddingModel ||
 		got.EmbeddingURL != src.EmbeddingURL ||
+		got.EmbeddingBackend != src.EmbeddingBackend ||
+		got.EmbeddingAPIKey != src.EmbeddingAPIKey ||
 		got.MaxFragments != src.MaxFragments ||
 		got.MinSimilarity != src.MinSimilarity ||
 		got.ChunkSize != src.ChunkSize {
@@ -57,6 +61,8 @@ func TestMemoryToMemory(t *testing.T) {
 		Enabled:          true,
 		EmbeddingModel:   "nomic",
 		EmbeddingURL:     "http://m/api",
+		EmbeddingBackend: "voyage",
+		EmbeddingAPIKey:  "mem-key",
 		AutoRecall:       true,
 		MaxResults:       7,
 		MinSimilarity:    0.3,
@@ -67,7 +73,10 @@ func TestMemoryToMemory(t *testing.T) {
 	}
 	got := src.ToMemory()
 	if got.Enabled != src.Enabled || got.EmbeddingModel != src.EmbeddingModel ||
-		got.EmbeddingURL != src.EmbeddingURL || got.AutoRecall != src.AutoRecall ||
+		got.EmbeddingURL != src.EmbeddingURL ||
+		got.EmbeddingBackend != src.EmbeddingBackend ||
+		got.EmbeddingAPIKey != src.EmbeddingAPIKey ||
+		got.AutoRecall != src.AutoRecall ||
 		got.MaxResults != src.MaxResults || got.MinSimilarity != src.MinSimilarity ||
 		got.HalfLifeDays != src.HalfLifeDays || got.TaskHalfLifeDays != src.TaskHalfLifeDays ||
 		got.DedupSimilarity != src.DedupSimilarity || got.MaxEntries != src.MaxEntries {

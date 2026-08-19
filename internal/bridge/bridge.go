@@ -850,6 +850,14 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 		if memCfg.EmbeddingModel == "" && effectiveRAG != nil && effectiveRAG.EmbeddingModel != "" {
 			memCfg.EmbeddingModel = effectiveRAG.EmbeddingModel
 		}
+		// Inherit the embedding backend and API key too, so a cloud backend
+		// (e.g. voyage) configured for RAG serves memory unless overridden.
+		if memCfg.EmbeddingBackend == "" && effectiveRAG != nil && effectiveRAG.EmbeddingBackend != "" {
+			memCfg.EmbeddingBackend = effectiveRAG.EmbeddingBackend
+		}
+		if memCfg.EmbeddingAPIKey == "" && effectiveRAG != nil && effectiveRAG.EmbeddingAPIKey != "" {
+			memCfg.EmbeddingAPIKey = effectiveRAG.EmbeddingAPIKey
+		}
 		// Shared per-directory: concurrent sessions in the same project must
 		// use one Manager, or their whole-file index rewrites clobber each
 		// other (last-write-wins).

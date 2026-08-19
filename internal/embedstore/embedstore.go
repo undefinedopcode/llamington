@@ -9,10 +9,29 @@ package embedstore
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"strings"
 
 	"github.com/philippgille/chromem-go"
 )
+
+// Backend identifies which embedding backend (provider) to use. The empty
+// string and "ollama" select the local Ollama embedding endpoint. "voyage"
+// and "openai-compat" select an OpenAI-compatible HTTP embeddings API
+// (Voyage AI ships one at https://api.voyageai.com/v1), authenticated with an
+// API key read from Options.APIKey or a backend-specific env var.
+type Backend string
+
+const (
+	BackendOllama       Backend = "ollama"
+	BackendVoyage       Backend = "voyage"
+	BackendOpenAICompat Backend = "openai-compat"
+)
+
+// DefaultVoyageBaseURL is the Voyage AI OpenAI-compatible embeddings endpoint.
+// It can be overridden via Options.URL (useful for self-hosted gateways).
+const DefaultVoyageBaseURL = "https://api.voyageai.com/v1"
 
 // Factory builds a base (un-prefixed) embedding func for a model and base URL.
 // It defaults to Ollama and is overridable in tests to avoid a live server.
@@ -74,8 +93,16 @@ type Options struct {
 	Persistent bool
 	Path       string
 	Compress   bool // persistent-only gzip flag
+	// Backend selects the embedding provider. Empty (or "ollama") uses the
+	// local Ollama endpoint at URL. "voyage" uses the Voyage AI
+	// OpenAI-compatible API (URL defaults to DefaultVoyageBaseURL).
+	// "openai-compat" uses an arbitrary OpenAI-compatible API at URL. For the
+	// non-Ollama backends, APIKey authenticates; when empty it falls back to
+	// VOYAGE_API_KEY (voyage) or OPENAI_API_KEY (openai-compat).
+	Backend Backend
+	APIKey  string
 	// NewEmbeddingFunc overrides the base embedding-func factory. When nil,
-	// chromem's Ollama backend is used.
+	// a backend-appropriate default is built from Backend/URL/APIKey.
 	NewEmbeddingFunc Factory
 }
 
@@ -90,13 +117,72 @@ type Store struct {
 	queryEmbed chromem.EmbeddingFunc
 }
 
+// defaultFactory returns a Factory (func(model, url) EmbeddingFunc) for the
+// given backend, closing over a resolved API key where applicable. For Ollama
+// it returns chromem.NewEmbeddingFuncOllama directly. For voyage and
+// openai-compat it wraps chromem.NewEmbeddingFuncOpenAICompat, defaulting the
+// URL (voyage only) and resolving the API key from Options.APIKey or the
+// backend's env var. When a cloud backend has no usable key, the returned
+// factory produces an EmbeddingFunc that errors clearly on first call so the
+// misconfiguration surfaces with context rather than a silent 401.
+func defaultFactory(backend Backend, apiKey string) Factory {
+	switch normalizeBackend(backend) {
+	case BackendVoyage:
+		key := resolveAPIKey(apiKey, "VOYAGE_API_KEY")
+		if key == "" {
+			return errFactory("voyage", "VOYAGE_API_KEY")
+		}
+		return func(model, url string) chromem.EmbeddingFunc {
+			if url == "" {
+				url = DefaultVoyageBaseURL
+			}
+			return chromem.NewEmbeddingFuncOpenAICompat(url, key, model, nil)
+		}
+	case BackendOpenAICompat:
+		key := resolveAPIKey(apiKey, "OPENAI_API_KEY")
+		if key == "" {
+			return errFactory("openai-compat", "OPENAI_API_KEY")
+		}
+		return func(model, url string) chromem.EmbeddingFunc {
+			return chromem.NewEmbeddingFuncOpenAICompat(url, key, model, nil)
+		}
+	default: // BackendOllama or empty
+		return chromem.NewEmbeddingFuncOllama
+	}
+}
+
+// resolveAPIKey returns key when non-empty, otherwise the named env var.
+func resolveAPIKey(key, envVar string) string {
+	if key != "" {
+		return key
+	}
+	return os.Getenv(envVar)
+}
+
+// errFactory returns a Factory whose EmbeddingFunc always errors with a
+// message naming the missing API key, so a cloud backend misconfiguration is
+// debuggable instead of producing a nil func or opaque 401.
+func errFactory(backend, envVar string) Factory {
+	return func(model, url string) chromem.EmbeddingFunc {
+		return func(context.Context, string) ([]float32, error) {
+			return nil, fmt.Errorf("embedding backend %q requires an API key: set %s or Options.APIKey", backend, envVar)
+		}
+	}
+}
+
+// normalizeBackend lowercases and trims so "Voyage" / "OLLAMA" config values
+// match the constants.
+func normalizeBackend(b Backend) Backend {
+	return Backend(strings.ToLower(strings.TrimSpace(string(b))))
+}
+
 // Open builds the embedding funcs and creates (or opens) the collection.
 // For persistent stores an existing collection is reused via
 // GetOrCreateCollection; for in-memory stores a fresh collection is created.
 func Open(opts Options) (*Store, error) {
 	factory := opts.NewEmbeddingFunc
 	if factory == nil {
-		factory = chromem.NewEmbeddingFuncOllama
+		factory = defaultFactory(opts.Backend, opts.APIKey)
 	}
 	base := factory(opts.Model, opts.URL)
 	prefixes := PrefixesForModel(opts.Model)

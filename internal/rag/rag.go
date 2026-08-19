@@ -20,12 +20,18 @@ import (
 
 // Config holds RAG configuration.
 type Config struct {
-	Enabled        bool    `json:"enabled"`
-	EmbeddingModel string  `json:"embeddingModel"`
-	EmbeddingURL   string  `json:"embeddingUrl"`
-	MaxFragments   int     `json:"maxFragments"`
-	MinSimilarity  float32 `json:"minSimilarity"`
-	ChunkSize      int     `json:"chunkSize"`
+	Enabled        bool   `json:"enabled"`
+	EmbeddingModel string `json:"embeddingModel"`
+	EmbeddingURL   string `json:"embeddingUrl"`
+	// EmbeddingBackend selects the embedding provider (ollama|voyage|openai-compat).
+	// Empty defaults to Ollama. See internal/embedstore.Backend.
+	EmbeddingBackend string `json:"embeddingBackend"`
+	// EmbeddingAPIKey authenticates a cloud backend (voyage, openai-compat);
+	// falls back to VOYAGE_API_KEY / OPENAI_API_KEY env vars. Ignored for Ollama.
+	EmbeddingAPIKey string  `json:"embeddingApiKey"`
+	MaxFragments    int     `json:"maxFragments"`
+	MinSimilarity   float32 `json:"minSimilarity"`
+	ChunkSize       int     `json:"chunkSize"`
 
 	// CacheDir is the root of the persistent RAG vector cache. When empty (or a
 	// sentinel like "off"/"none"/"memory"), RAG runs fully in-memory and
@@ -149,14 +155,18 @@ type Fragment struct {
 
 // NewManager creates a new RAG manager.
 func NewManager(config Config) *Manager {
-	// Default embedding URL to localhost if not specified
-	// Note: chromem-go expects base URL ending with /api (it appends /embed)
-	if config.EmbeddingURL == "" {
+	// Default embedding URL to localhost only for the Ollama backend (or the
+	// empty/unset default, which is also Ollama). Cloud backends resolve their
+	// own base URL inside embedstore when EmbeddingURL is empty, so leaving it
+	// blank here avoids accidentally pointing a voyage/openai-compat backend at
+	// the local Ollama server.
+	backend := embedstore.Backend(config.EmbeddingBackend)
+	if config.EmbeddingURL == "" && (backend == embedstore.BackendOllama || backend == "") {
 		config.EmbeddingURL = "http://localhost:11434/api"
 	}
 	return &Manager{
 		config:           config,
-		enabled:          config.Enabled,
+		enabled:         config.Enabled,
 		newEmbeddingFunc: chromem.NewEmbeddingFuncOllama,
 	}
 }
@@ -376,45 +386,44 @@ const sidecarName = "index.json"
 // fresh in-memory store and an empty dir. On a persistent-open failure it falls
 // back to in-memory so a bad cache never disables RAG entirely.
 func (m *Manager) openStore(projectDir string) (*embedstore.Store, string, error) {
-	root := cacheRoot(m.config.CacheDir)
-	if root == "" {
-		store, err := embedstore.Open(embedstore.Options{
+	// For cloud backends (voyage, openai-compat) let embedstore build the
+	// backend-appropriate embedding func from Backend/APIKey; only carry over
+	// the (test-overridable) newEmbeddingFunc for the default Ollama backend,
+	// where it is the legacy wiring and the test seam.
+	backend := embedstore.Backend(m.config.EmbeddingBackend)
+	var embedFactory embedstore.Factory
+	if backend == embedstore.BackendOllama || backend == "" {
+		embedFactory = m.newEmbeddingFunc
+	}
+	opts := func(persistent bool, path string) embedstore.Options {
+		return embedstore.Options{
 			Model:            m.config.EmbeddingModel,
 			URL:              m.config.EmbeddingURL,
+			Backend:          backend,
+			APIKey:           m.config.EmbeddingAPIKey,
 			Collection:       "knowledge",
-			NewEmbeddingFunc: m.newEmbeddingFunc,
-		})
+			Persistent:       persistent,
+			Path:             path,
+			NewEmbeddingFunc: embedFactory,
+		}
+	}
+	root := cacheRoot(m.config.CacheDir)
+	if root == "" {
+		store, err := embedstore.Open(opts(false, ""))
 		return store, "", err
 	}
 
-	storeDir := filepath.Join(root, projectCacheKey(projectDir, m.config.EmbeddingModel))
+	storeDir := filepath.Join(root, projectCacheKey(projectDir, m.config.EmbeddingModel, m.config.EmbeddingBackend))
 	if err := os.MkdirAll(storeDir, 0o755); err != nil {
 		slog.Warn("RAG: cannot create cache dir, using in-memory store", "dir", storeDir, "error", err)
-		store, err2 := embedstore.Open(embedstore.Options{
-			Model:            m.config.EmbeddingModel,
-			URL:              m.config.EmbeddingURL,
-			Collection:       "knowledge",
-			NewEmbeddingFunc: m.newEmbeddingFunc,
-		})
+		store, err2 := embedstore.Open(opts(false, ""))
 		return store, "", err2
 	}
 
-	store, err := embedstore.Open(embedstore.Options{
-		Model:            m.config.EmbeddingModel,
-		URL:              m.config.EmbeddingURL,
-		Collection:       "knowledge",
-		Persistent:       true,
-		Path:             filepath.Join(storeDir, "chromem"),
-		NewEmbeddingFunc: m.newEmbeddingFunc,
-	})
+	store, err := embedstore.Open(opts(true, filepath.Join(storeDir, "chromem")))
 	if err != nil {
 		slog.Warn("RAG: persistent store open failed, using in-memory store", "dir", storeDir, "error", err)
-		store, err2 := embedstore.Open(embedstore.Options{
-			Model:            m.config.EmbeddingModel,
-			URL:              m.config.EmbeddingURL,
-			Collection:       "knowledge",
-			NewEmbeddingFunc: m.newEmbeddingFunc,
-		})
+		store, err2 := embedstore.Open(opts(false, ""))
 		return store, "", err2
 	}
 	return store, storeDir, nil
@@ -437,17 +446,18 @@ func cacheRoot(dir string) string {
 }
 
 // projectCacheKey derives a stable, filesystem-safe subdirectory name from the
-// project directory and embedding model. The model is part of the key so that
-// switching embedding models (which changes vector dimensions/prefixes) uses a
-// separate store rather than colliding with stale vectors.
-func projectCacheKey(projectDir, model string) string {
+// project directory, embedding model, and embedding backend. The model and
+// backend are part of the key so that switching embedding models or backends
+// (which changes vector dimensions/prefixes) uses a separate store rather than
+// colliding with stale vectors.
+func projectCacheKey(projectDir, model, backend string) string {
 	abs := projectDir
 	if abs == "" {
 		abs = "__global__"
 	} else if a, err := filepath.Abs(projectDir); err == nil {
 		abs = a
 	}
-	sum := sha256.Sum256([]byte(abs + "\x00" + model))
+	sum := sha256.Sum256([]byte(abs + "\x00" + model + "\x00" + backend))
 	return hex.EncodeToString(sum[:8])
 }
 

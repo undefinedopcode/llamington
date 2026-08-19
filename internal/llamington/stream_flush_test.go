@@ -120,6 +120,12 @@ func TestLateChunkDroppedWhenNoFlushTarget(t *testing.T) {
 	}
 }
 
+// agentMessageUpdate builds an agent_message (finalize) SessionUpdate — the
+// no-content marker the server sends after a turn's chunks are done.
+func agentMessageUpdate() acp.SessionUpdate {
+	return acp.SessionUpdate{SessionUpdate: acp.UpdateTypeAgentMessage}
+}
+
 // TestNextTurnClearsFlushedTarget confirms streamFlushedIdx is reset when a new
 // turn starts, so a straggler from a previous turn can't merge into the
 // previous turn's message.
@@ -136,7 +142,105 @@ func TestNextTurnClearsFlushedTarget(t *testing.T) {
 	m.pendingPrompt = true
 	m.streamStaticValid = false
 	m.streamFlushedIdx = -1
+	m.stragglerWindowOpen = false
 	if m.streamFlushedIdx != -1 {
 		t.Errorf("streamFlushedIdx = %d after new turn, want -1", m.streamFlushedIdx)
+	}
+}
+
+// TestAsyncTurnChunkStartsFreshBuffer is the regression guard for the
+// "notification merged into the previous reply" bug. After a user turn ends
+// (PromptDoneMsg flushes, agent_message closes the straggler window), the
+// first chunk of a subsequent async turn (cron fire / background subagent)
+// must start a fresh streamBuffer — NOT append to the prior turn's flushed
+// message. The agent_message marker then flushes the new buffer into its own
+// message.
+func TestAsyncTurnChunkStartsFreshBuffer(t *testing.T) {
+	m := newStreamingTestModel()
+	// Simulate a user turn that produced assistant text.
+	m.pendingPrompt = true
+	m.handleSessionUpdate(chunkUpdate("user reply"))
+	if got := m.streamBuffer.String(); got != "user reply" {
+		t.Fatalf("buffer = %q, want %q", got, "user reply")
+	}
+	mm, _ := m.Update(PromptDoneMsg{})
+	m = mm.(Model)
+	// The user turn flushed into a message at streamFlushedIdx.
+	if m.streamFlushedIdx < 0 {
+		t.Fatal("expected a flushed message after PromptDoneMsg")
+	}
+	flushedIdx := m.streamFlushedIdx
+	if got := m.messages[flushedIdx].Content; got != "user reply" {
+		t.Fatalf("flushed content = %q, want %q", got, "user reply")
+	}
+	// The straggler window is open; the agent_message marker closes it.
+	if !m.stragglerWindowOpen {
+		t.Fatal("straggler window should be open after PromptDoneMsg")
+	}
+	m.handleSessionUpdate(agentMessageUpdate())
+	if m.stragglerWindowOpen {
+		t.Fatal("agent_message should close the straggler window")
+	}
+	if m.streamFlushedIdx != -1 {
+		t.Fatalf("streamFlushedIdx = %d after agent_message, want -1", m.streamFlushedIdx)
+	}
+
+	// Now an async turn fires (e.g. a background subagent notification). Its
+	// first chunk arrives while pendingPrompt is false. This must NOT append
+	// to the prior "user reply" message.
+	m.handleSessionUpdate(chunkUpdate("notification text"))
+	if got := m.messages[flushedIdx].Content; got != "user reply" {
+		t.Fatalf("prior message polluted by async chunk: %q (want %q)", got, "user reply")
+	}
+	if got := m.streamBuffer.String(); got != "notification text" {
+		t.Fatalf("async chunk should accumulate in streamBuffer, got %q", got)
+	}
+	// The agent_message marker flushes the async turn's buffer into a NEW
+	// message, distinct from the prior turn's.
+	changed := m.handleSessionUpdate(agentMessageUpdate())
+	if !changed {
+		t.Fatal("agent_message should flag a re-render when flushing a buffer")
+	}
+	if m.streamBuffer.Len() != 0 {
+		t.Fatalf("buffer should be empty after flush, got %q", m.streamBuffer.String())
+	}
+	// The new message is the last one and holds the notification text.
+	if len(m.messages) <= flushedIdx+1 {
+		t.Fatal("expected a new message after the async flush")
+	}
+	last := m.messages[len(m.messages)-1]
+	if last.Content != "notification text" {
+		t.Fatalf("new message content = %q, want %q", last.Content, "notification text")
+	}
+	if m.streamFlushedIdx != len(m.messages)-1 {
+		t.Fatalf("streamFlushedIdx = %d, want %d", m.streamFlushedIdx, len(m.messages)-1)
+	}
+}
+
+// TestAsyncTurnNoMarkerDropsChunk confirms that a chunk arriving after the
+// straggler window closed (no flush target, window closed) accumulates in
+// streamBuffer — so it is NOT dropped (it will be flushed by a future
+// agent_message marker). This is the async-turn behavior that differs from
+// the old "drop stragglers" rule.
+func TestAsyncTurnAccumulatesAfterWindowClosed(t *testing.T) {
+	m := newStreamingTestModel()
+	// No prior turn; window closed (default).
+	m.handleSessionUpdate(agentMessageUpdate()) // no-op, window already closed
+	m.handleSessionUpdate(chunkUpdate("async start"))
+	if got := m.streamBuffer.String(); got != "async start" {
+		t.Fatalf("first async chunk should accumulate, got %q", got)
+	}
+	m.handleSessionUpdate(chunkUpdate(" more"))
+	if got := m.streamBuffer.String(); got != "async start more" {
+		t.Fatalf("second chunk should append, got %q", got)
+	}
+	// Flush via the marker.
+	changed := m.handleSessionUpdate(agentMessageUpdate())
+	if !changed || m.streamBuffer.Len() != 0 {
+		t.Fatal("agent_message should flush the accumulated buffer")
+	}
+	last := m.messages[len(m.messages)-1]
+	if last.Content != "async start more" {
+		t.Fatalf("flushed content = %q, want %q", last.Content, "async start more")
 	}
 }

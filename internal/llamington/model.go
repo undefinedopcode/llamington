@@ -234,6 +234,19 @@ type Model struct {
 	// just-finished turn's stragglers. -1 means no message to merge into.
 	streamFlushedIdx int
 
+	// stragglerWindowOpen is true between PromptDoneMsg (user turn flush) and
+	// the agent_message finalize marker. During this window, a chunk arriving
+	// with no flush target (streamFlushedIdx == -1) is a genuine late straggler
+	// and is dropped — it belongs to a turn that already ended. Once the
+	// agent_message marker arrives (or a new sendPrompt starts), the window
+	// closes; a subsequent chunk with no flush target is then the FIRST chunk
+	// of a new async turn (cron fire, workflow notification, background
+	// subagent) and must accumulate in streamBuffer for the marker to flush.
+	// Without this distinction, the first chunk of an async turn would either
+	// be dropped (text lost) or append to the prior turn's message (the
+	// "notification merged into the previous reply" bug).
+	stragglerWindowOpen bool
+
 	// resumePath, when non-empty, holds the transcript path of the most recent
 	// main session to resume on startup (set by the -continue CLI flag). It is
 	// consumed once on the first ConnectedMsg: the conversation is loaded via
@@ -571,6 +584,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.streamFlushedIdx = len(m.messages) - 1
 					m.streamBuffer.Reset()
 				}
+				// Open the straggler window (closed by agent_message).
+				m.stragglerWindowOpen = true
 				m.messages = append(m.messages, ChatMessage{
 					Role:      "system",
 					Content:   "Cancelled.",
@@ -897,6 +912,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.streamFlushedIdx = len(m.messages) - 1
 			m.streamBuffer.Reset()
 		}
+		// Open the late-straggler window: a final chunk may race ahead of
+		// PromptDoneMsg. The agent_message finalize marker (sent by the
+		// server after the turn) closes it. While open, a chunk with no
+		// flush target is dropped (genuine straggler); once closed, a chunk
+		// with no target starts a new async turn's buffer.
+		m.stragglerWindowOpen = true
 		// Surface an abnormal stop reason so the turn doesn't end silently
 		// (e.g. hitting the turn cap, which previously just stopped).
 		if note := stopReasonNote(msg.StopReason); note != "" {
@@ -956,6 +977,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.streamFlushedIdx = len(m.messages) - 1
 			m.streamBuffer.Reset()
 		}
+		// Open the straggler window (closed by agent_message).
+		m.stragglerWindowOpen = true
 		// Format a helpful error message
 		errContent := m.formatConnectionError(msg.Err)
 		m.messages = append(m.messages, ChatMessage{
@@ -995,6 +1018,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.pendingPrompt = true
 		m.streamStaticValid = false
 		m.streamFlushedIdx = -1
+		m.stragglerWindowOpen = false
 		m.messages = append(m.messages, ChatMessage{
 			Role:      "user",
 			Content:   "! " + msg.Command,
@@ -1536,25 +1560,78 @@ func (m *Model) handleSessionUpdate(update acp.SessionUpdate) bool {
 		// Tool state and/or a flushed assistant message changed the transcript.
 		return true
 
+	case acp.UpdateTypeAgentMessage:
+		// Finalize marker: the server sends agent_message (no content) after a
+		// turn's chunks are done so the client flushes its streaming buffer
+		// into a permanent message. The synchronous user-prompt path relies on
+		// PromptDoneMsg for the flush, but an async turn (cron fire, workflow
+		// notification, background-subagent completion) is not initiated by
+		// sendPrompt — there is no PromptDoneMsg — so this marker is the only
+		// finalize signal for async turns.
+		//
+		// When chunks accumulated in streamBuffer (an async turn), flush them
+		// into a new assistant message. When streamBuffer is empty (a user turn
+		// already flushed by PromptDoneMsg), this marker closes the late-
+		// straggler window (stragglerWindowOpen): after this point, a chunk
+		// arriving with no flush target is the FIRST chunk of a new async turn
+		// and must accumulate in streamBuffer — not append to the prior turn's
+		// flushed message (the "notification merged into the previous reply"
+		// bug).
+		m.stragglerWindowOpen = false
+		if m.streamBuffer.Len() > 0 {
+			m.messages = append(m.messages, ChatMessage{
+				Role:      "assistant",
+				Content:   m.streamBuffer.String(),
+				Timestamp: time.Now(),
+			})
+			m.streamFlushedIdx = len(m.messages) - 1
+			m.streamBuffer.Reset()
+			return true
+		}
+		// Close the straggler window for the turn that just ended (user turn
+		// flushed by PromptDoneMsg, or an async turn that already flushed).
+		m.streamFlushedIdx = -1
+		return false
+
 	case acp.UpdateTypeAgentMessageChunk:
 		// Extract text from content
 		if cb, ok := update.Content.(map[string]any); ok {
 			if text, ok := cb["text"].(string); ok {
-				// Handle stray chunks that arrive after the turn ended. The
-				// final streaming chunk can land after PromptDoneMsg because
-				// the listenForMessages Cmd reading teaChan races the Prompt
-				// Cmd's result in bubbletea's batched delivery (notifyWG.Wait
-				// only guarantees the chunk was queued into teaChan before the
-				// RPC response returned, not that the UI processed it). If we
-				// flushed a message on PromptDoneMsg, append the late chunk to
-				// that message so the assistant reply isn't truncated;
-				// otherwise drop it as before.
+				// When a turn is in flight (pendingPrompt), chunks accumulate
+				// into streamBuffer; PromptDoneMsg (user turn) or the
+				// agent_message marker (async turn) flushes them into a
+				// permanent message.
+				//
+				// When no turn is pending, a chunk is one of:
+				//  (a) a late straggler arriving AFTER a user turn's
+				//      PromptDoneMsg flush, while stragglerWindowOpen is true.
+				//      When streamFlushedIdx >= 0 it appends to the flushed
+				//      message; when -1 (no assistant text was flushed) it is
+				//      dropped.
+				//  (b) the FIRST chunk of an async turn (cron fire, workflow
+				//      notification, background-subagent completion) the TUI
+				//      didn't initiate via sendPrompt. The agent_message
+				//      finalize marker closed the prior turn's straggler
+				//      window (stragglerWindowOpen == false), so start
+				//      accumulating in streamBuffer; the marker for THIS turn
+				//      will flush it. Without the window distinction, the
+				//      chunk would append to the PRIOR turn's message (the
+				//      "notification merged into the previous reply" TUI bug).
 				if !m.pendingPrompt {
-					if text != "" && m.streamFlushedIdx >= 0 && m.streamFlushedIdx < len(m.messages) {
-						m.messages[m.streamFlushedIdx].Content += text
-						return true
+					if m.stragglerWindowOpen {
+						// (a) late straggler after a user turn.
+						if text != "" && m.streamFlushedIdx >= 0 && m.streamFlushedIdx < len(m.messages) {
+							m.messages[m.streamFlushedIdx].Content += text
+							return true
+						}
+						return false
 					}
-					return false
+					// (b) first chunk(s) of an async turn.
+					if text == "" {
+						return false
+					}
+					m.streamBuffer.WriteString(text)
+					return true
 				}
 				m.streamBuffer.WriteString(text)
 				if text != "" {

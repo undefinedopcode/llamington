@@ -198,6 +198,16 @@ type PromptCallbacks struct {
 	OnChunk        func(chunk string)
 	OnToolApproval func(toolName, toolArgs string) (approved bool, reason string, err error)
 	OnCompacted    func(summary string, tokensBefore, tokensAfter int)
+
+	// OnDone, when non-nil, is invoked once after the prompt's turn completes
+	// (whether it succeeded, failed, or was cancelled), carrying the stop
+	// reason and any error. It lets async prompt initiators (the cron/fire
+	// path, workflow notifications, background subagents) run post-completion
+	// work — most importantly sending the agent_message finalize marker to
+	// the client so the UI flushes the streaming buffer into a permanent
+	// message. The synchronous user-prompt path leaves this nil and sends
+	// the finalize marker itself (see core/handlers.go).
+	OnDone func(stopReason acp.StopReason, err error)
 }
 
 // Prompt processes a user prompt through the Agent.

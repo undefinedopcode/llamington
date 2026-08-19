@@ -225,6 +225,13 @@ func (q *promptQueue) runOne(e queueEntry) queueResult {
 	q.sess.SetActivePrompt(true)
 	defer q.sess.SetActivePrompt(false)
 	resp, sr, err := q.sess.Prompt(e.ctx, e.text, e.images, e.callbacks)
+	// Notify async initiators (cron/fire, workflow notifications, background
+	// subagents) that the turn is done so they can send the agent_message
+	// finalize marker. The synchronous user-prompt path leaves OnDone nil and
+	// sends the marker itself (core/handlers.go).
+	if e.callbacks.OnDone != nil {
+		e.callbacks.OnDone(sr, err)
+	}
 	return queueResult{response: resp, stopReason: sr, err: err}
 }
 

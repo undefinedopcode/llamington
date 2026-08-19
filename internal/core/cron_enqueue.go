@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+
+	"github.com/undefinedopcode/ollama-acp/internal/acp"
 )
 
 // EnqueueCronPrompt delivers a cron-fired prompt to its owning session. It
@@ -35,6 +37,26 @@ func (e *Engine) EnqueueCronPrompt(ctx context.Context, sessionID, prompt, polic
 	}
 	srv := &server{engine: e, bridge: e.bridge}
 	callbacks := srv.buildPromptCallbacks(ctx, sess)
+	// The fired turn runs asynchronously through the prompt queue, so the
+	// caller can't send the agent_message finalize marker itself (unlike the
+	// synchronous user-prompt path in handlers.go, which calls SendMessage
+	// after RunQueuedPrompt returns). OnDone fires when the queued turn
+	// completes — sending the marker then tells the client to flush its
+	// streaming buffer into a permanent message. Without this, async turns
+	// (cron fires, workflow notifications, background-subagent completion)
+	// never finalize on the client and their chunks either vanish or, worse,
+	// append to the prior turn's flushed message (TUI bug: streamFlushedIdx
+	// still pointed at the previous message).
+	bridge := e.bridge
+	sid := sess.ID
+	callbacks.OnDone = func(stopReason acp.StopReason, err error) {
+		bridge.SendMessage(context.Background(), sid)
+		if a := sess.Agent(); a != nil {
+			info := a.ContextInfo()
+			bridge.SendContextInfo(context.Background(), sid, info.EstimatedTokens, info.MaxTokens, a.Model())
+		}
+		bridge.NotifyTurnEnd(stopReason, err)
+	}
 	decision := sess.EnqueueCronPrompt(ctx, prompt, policy, callbacks)
 	// After enqueuing, signal the end of any streamed message chunk sequence
 	// so the UI finalizes. The fired turn runs async; we don't wait for it.

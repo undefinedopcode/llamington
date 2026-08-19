@@ -413,6 +413,44 @@ func (p *ClaudeCodeProvider) ChatStream(ctx context.Context, req *ChatRequest, c
 	return p.run(ctx, req, cb)
 }
 
+// snapshotDelta computes the new text to stream from a cumulative `--verbose`
+// assistant snapshot, given the previous snapshot (prev) and how many bytes
+// have already been emitted for the current message (emitted).
+//
+// With --verbose, each `assistant` event is the FULL cumulative snapshot of the
+// CURRENT assistant message — text grows monotonically within one message, so
+// the new suffix is text[emitted:]. But a turn with tool calls produces
+// MULTIPLE assistant messages (msg #1 with text+tool_use → tool_result →
+// msg #2 with text → …). The snapshot of msg #2 does NOT include msg #1's text,
+// so continuing to slice from the stale `emitted` offset would drop the first
+// N bytes of the new message — the "assistant reply starts mid-sentence after
+// a tool call" bug.
+//
+// snapshotDelta detects the message boundary: when `text` is not a continuation
+// of `prev` (prev is non-empty and not a prefix of text), it reports isNewMsg
+// so the caller resets emitted to 0 and streams the whole new message. When
+// partial messages are active, the snapshot path must not re-stream text that
+// was already delivered token-by-token via stream_event, so it returns "" for
+// the delta (emitted still tracks the partial stream to keep the boundary
+// detection consistent).
+func snapshotDelta(prev, text string, emitted int, partialMessages bool) (delta string, isNewMsg bool) {
+	if prev != "" && !strings.HasPrefix(text, prev) {
+		// Message boundary: `text` is the snapshot of a NEW assistant message
+		// (e.g. the reply after a tool call), not a continuation of `prev`.
+		// The stale `emitted` offset belongs to the previous message, so the
+		// new message streams from offset 0.
+		isNewMsg = true
+		emitted = 0
+	}
+	if partialMessages {
+		return "", isNewMsg
+	}
+	if len(text) > emitted {
+		return text[emitted:], isNewMsg
+	}
+	return "", isNewMsg
+}
+
 // run is the shared core: lazy-start, send the user turn, drain events until
 // the result, streaming text deltas to cb when non-nil. It also forwards
 // claude's internal tool calls/results to the handler (if set) and routes
@@ -542,14 +580,19 @@ func (p *ClaudeCodeProvider) run(ctx context.Context, req *ChatRequest, cb Strea
 				continue
 			}
 			text := a.TextBlocks()
+			delta, isNewMsg := snapshotDelta(finalText, text, emitted, p.opts.PartialMessages)
+			if isNewMsg {
+				emitted = 0
+			}
 			finalText = text
 			// Stream the delta beyond what we've already emitted. With
-			// cumulative snapshots (no partial messages), text only grows and
-			// the new suffix is text[emitted:]. With partial messages active,
-			// text deltas were already streamed via stream_event, so emitted
-			// tracks them and text[emitted:] is empty (avoid double-stream).
-			if cb != nil && p.opts.PartialMessages == false && len(text) > emitted {
-				cb(StreamChunk{Content: text[emitted:]})
+			// cumulative snapshots (no partial messages), text only grows
+			// within a message and the new suffix is text[emitted:]. With
+			// partial messages active, text deltas were already streamed via
+			// stream_event, so emitted tracks them and the delta is empty
+			// (avoid double-stream).
+			if cb != nil && delta != "" {
+				cb(StreamChunk{Content: delta})
 			}
 			if len(text) > emitted {
 				emitted = len(text)

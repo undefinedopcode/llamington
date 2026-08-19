@@ -740,3 +740,77 @@ func TestClaudeCodeProvider_SystemPrompt(t *testing.T) {
 		t.Errorf("system prompt was not honored: reply does not start with SYSMARKER: %q", resp.Content)
 	}
 }
+
+// TestSnapshotDelta verifies the cumulative-snapshot diffing that the claude
+// code provider uses to stream assistant text. This is the regression test for
+// the bug where the start of an assistant message after a tool call was lost:
+// with --verbose each `assistant` event is the cumulative snapshot of the
+// CURRENT message, and a turn with a tool call produces multiple messages. The
+// second message's snapshot does not include the first's text, so the stale
+// `emitted` offset must be reset at the message boundary.
+//
+// The sequence modeled here mirrors a real tool-calling turn:
+//  1. assistant snapshot grows: "Let me " → "Let me check that." (+ tool_use)
+//  2. user tool_result event (no assistant text; emitted unchanged)
+//  3. assistant snapshot of a NEW message: "The file has 42 lines."
+//
+// Before the fix, step 3 sliced text[emitted:] with emitted still at the length
+// of "Let me check that." (20), dropping "The file has 42 " and streaming only
+// "lines.".
+func TestSnapshotDelta(t *testing.T) {
+	const partial = false
+
+	// Step 1: first snapshot of message 1, nothing emitted yet.
+	d, newMsg := snapshotDelta("", "Let me ", 0, partial)
+	if d != "Let me " || newMsg {
+		t.Fatalf("snap1: got delta=%q newMsg=%v, want %q false", d, newMsg, "Let me ")
+	}
+	emitted := len("Let me ")
+
+	// Step 1b: message 1 grows.
+	d, newMsg = snapshotDelta("Let me ", "Let me check that.", emitted, partial)
+	want := "check that."
+	if d != want || newMsg {
+		t.Fatalf("snap1b: got delta=%q newMsg=%v, want %q false", d, newMsg, want)
+	}
+	emitted = len("Let me check that.") // 18
+
+	// Step 2: tool_result arrives (no assistant event) — no call to
+	// snapshotDelta, emitted unchanged. Model the transition to message 2:
+
+	// Step 3: snapshot of a NEW message (not a continuation of "Let me check
+	// that."). This is the regression: emitted is still 18, but the new
+	// message's text is 23 bytes. The fix detects the boundary and resets.
+	d, newMsg = snapshotDelta("Let me check that.", "The file has 42 lines.", emitted, partial)
+	if !newMsg {
+		t.Fatalf("snap3: expected message-boundary detection (newMsg=true), got false")
+	}
+	if d != "The file has 42 lines." {
+		t.Fatalf("snap3: got delta=%q, want the full new message %q (emitted was %d)", d, "The file has 42 lines.", emitted)
+	}
+
+	// Step 3b: message 2 grows within itself.
+	emitted = len("The file has 42 lines.")
+	d, newMsg = snapshotDelta("The file has 42 lines.", "The file has 42 lines. The first line is a comment.", emitted, partial)
+	want = " The first line is a comment."
+	if d != want || newMsg {
+		t.Fatalf("snap3b: got delta=%q newMsg=%v, want %q false", d, newMsg, want)
+	}
+}
+
+// TestSnapshotDelta_PartialMessages confirms that when partial messages are
+// active, the snapshot path never re-streams text (text deltas are delivered
+// token-by-token via stream_event), while still reporting the message boundary
+// so the caller keeps `emitted` consistent.
+func TestSnapshotDelta_PartialMessages(t *testing.T) {
+	const partial = true
+	d, newMsg := snapshotDelta("", "Hello.", 0, partial)
+	if d != "" || newMsg {
+		t.Fatalf("partial snap1: got delta=%q newMsg=%v, want \"\" false", d, newMsg)
+	}
+	// Cross into a new message: boundary still detected, delta still empty.
+	d, newMsg = snapshotDelta("Hello.", "World.", len("Hello."), partial)
+	if d != "" || !newMsg {
+		t.Fatalf("partial snap2: got delta=%q newMsg=%v, want \"\" true", d, newMsg)
+	}
+}

@@ -569,6 +569,25 @@ func (m *Model) SetResumePath(path string) {
 	m.resumePath = path
 }
 
+// setChatContentFollow replaces the chat viewport's content, auto-scrolling to
+// the bottom only when the viewport was already at the bottom beforehand
+// ("follow mode"). Agent-driven updates (streaming ticks, tool-call updates,
+// turn completion, async errors, shell-command results) must use this instead
+// of an unconditional GotoBottom: when the user has scrolled up to read
+// earlier messages, new content arriving must not yank them back to the
+// bottom. SetContent preserves the viewport's YOffset (clamping only if the
+// content shrank), so the user's reading position holds; once they scroll
+// back to the bottom, following resumes automatically. User-initiated paths
+// (sending a prompt, cancelling, resuming a session) still jump to the bottom
+// unconditionally — the user asked for what's about to appear there.
+func (m *Model) setChatContentFollow(content string) {
+	follow := m.viewport.AtBottom()
+	m.viewport.SetContent(content)
+	if follow {
+		m.viewport.GotoBottom()
+	}
+}
+
 // Update handles messages.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
@@ -877,8 +896,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			content := m.renderChat()
 			m.streamStatic = content
 			m.streamStaticValid = true
-			m.viewport.SetContent(content)
-			m.viewport.GotoBottom()
+			// Follow mode: only auto-scroll if the user was already at the
+			// bottom — never yank them out of scrollback they're reading.
+			m.setChatContentFollow(content)
 		} else if m.pendingPrompt && m.streamBuffer.Len() > 0 && !m.streamRenderPending {
 			// New streaming text arrived — schedule one throttled render.
 			// The interval is adaptive (set in handleSessionUpdate based on
@@ -904,8 +924,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.streamStatic = m.renderChat()
 				m.streamStaticValid = true
 			}
-			m.viewport.SetContent(m.streamStatic + m.renderStreamingBlock())
-			m.viewport.GotoBottom()
+			// Follow mode: keep the user's scrollback position while tokens
+			// stream in; only track the growing tail when already at bottom.
+			m.setChatContentFollow(m.streamStatic + m.renderStreamingBlock())
 		}
 
 	case PromptDoneMsg:
@@ -942,8 +963,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				Timestamp: time.Now(),
 			})
 		}
-		m.viewport.SetContent(m.renderChat())
-		m.viewport.GotoBottom()
+		// Follow mode: a turn ending while the user reads scrollback must not
+		// snap them to the bottom.
+		m.setChatContentFollow(m.renderChat())
 
 	case PermissionRequestMsg:
 		// The server auto-approves allowlisted bash commands before a request
@@ -1001,8 +1023,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Content:   errContent,
 			Timestamp: time.Now(),
 		})
-		m.viewport.SetContent(m.renderChat())
-		m.viewport.GotoBottom()
+		// Follow mode: the error is also surfaced by the status-line toast
+		// (lastError), so there's no need to yank a scrolled-up user down.
+		m.setChatContentFollow(m.renderChat())
 
 	case ShellCommandDoneMsg:
 		// Render the captured output locally so the user sees what ran.
@@ -1019,8 +1042,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Content:   display,
 			Timestamp: time.Now(),
 		})
-		m.viewport.SetContent(m.renderChat())
-		m.viewport.GotoBottom()
+		// Follow mode: a long-running "!command" can complete while the user
+		// reads scrollback; don't snap them to the bottom when it does.
+		m.setChatContentFollow(m.renderChat())
 
 		// Send the model a framed record: the command already ran; here is
 		// its output. This lets the agent react to real state without us
@@ -1039,8 +1063,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Content:   "! " + msg.Command,
 			Timestamp: time.Now(),
 		})
-		m.viewport.SetContent(m.renderChat())
-		m.viewport.GotoBottom()
+		m.setChatContentFollow(m.renderChat())
 		return m, func() tea.Msg {
 			stopReason, err := m.client.Prompt(context.Background(), m.sessionID, framed, nil)
 			if err != nil {

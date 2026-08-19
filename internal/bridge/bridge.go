@@ -43,6 +43,14 @@ type BridgeConfig struct {
 	ShowAllTools      bool           // disable default demotion of rarely-needed tools
 	Notifier          *notify.Notifier
 
+	// Models is the full set of selectable models from the unified config
+	// (config.Config.Models). The bridge exposes it via ListConfigModels so
+	// the /models and /model slash commands can list and switch across every
+	// configured provider, not just the one currently active. Empty means the
+	// config only carried the legacy single Model field; callers fall back to
+	// the provider query (ListModels).
+	Models []config.ModelConfig
+
 	// MaxSubagentDepth caps subagent nesting (0 disables the subagent tool
 	// entirely; see config.Config.MaxSubagentDepth). The bridge reads it once at
 	// construction and stamps it onto every subagent tool it builds.
@@ -112,6 +120,9 @@ type Bridge struct {
 	contextSize       int
 	modelContextSizes map[string]int
 	showAllTools      bool
+	// models is the full selectable model list from the unified config, used
+	// by ListConfigModels / SwitchModel to list and switch across providers.
+	models            []config.ModelConfig
 	ragConfig         *rag.Config
 	memoryConfig      *memory.Config
 	claudeCodeConfig  *agent.ClaudeCodeOptions
@@ -447,6 +458,7 @@ func NewBridge(handler *transport.Handler, cfg BridgeConfig) *Bridge {
 		contextSize:       cfg.ContextSize,
 		modelContextSizes: cfg.ModelContextSizes,
 		showAllTools:      cfg.ShowAllTools,
+		models:            cfg.Models,
 		notifier:          cfg.Notifier,
 		riskAssessors:     make(map[string]authz.Assessor),
 		visionCaptioners:  make(map[string]agent.VisionCaptioner),
@@ -2917,4 +2929,155 @@ func (b *Bridge) listAnthropicModels(baseURL string) ([]string, error) {
 		names = append(names, m.ID)
 	}
 	return names, nil
+}
+
+// unloadOllamaModel unloads an Ollama model from memory to free VRAM. The
+// model spec may carry an "ollama:" prefix, which is stripped. The endpoint
+// is Ollama-specific; callers should only invoke this for ollama: models.
+func unloadOllamaModel(model string) error {
+	model = strings.TrimPrefix(model, "ollama:")
+
+	reqBody := map[string]any{
+		"model":      model,
+		"keep_alive": 0, // Unload immediately
+	}
+	body, _ := json.Marshal(reqBody)
+
+	resp, err := http.Post("http://localhost:11434/api/generate", "application/json", strings.NewReader(string(body)))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	// Drain response body (Ollama streams even empty responses).
+	io.Copy(io.Discard, resp.Body)
+	return nil
+}
+
+// ListConfigModels returns the full set of selectable models from the unified
+// config (config.Config.Models). The slice is the bridge's own copy of the
+// config list; callers may read it freely. Returns nil when the config only
+// carried the legacy single Model field — callers should fall back to
+// ListModels (a live provider query) in that case.
+func (b *Bridge) ListConfigModels() []config.ModelConfig {
+	return b.models
+}
+
+// SwitchModel re-points the session's agent at a different model from the
+// config list. It resolves the matching config.ModelConfig (by Name or full
+// Model spec), rebuilds the provider (agent.NewProvider, or the Claude Code
+// CLI provider for "claude:"/"claude-code:" specs), and swaps it onto the
+// existing agent via agent.SetProvider — preserving conversation history and
+// tools. The bridge's active model/provider/key fields are updated so
+// subsequent ListModels / context-size resolution target the new provider. It
+// returns the resolved model spec (m.Model) on success.
+//
+// sess may be nil (no active session); in that case only the bridge's default
+// fields are updated, which affects future SetupSession calls.
+func (b *Bridge) SwitchModel(sess *session.Session, modelSpec string) (string, error) {
+	m, ok := b.resolveConfigModel(modelSpec)
+	if !ok {
+		return "", fmt.Errorf("model %q not found in config; use /models to list configured models", modelSpec)
+	}
+
+	// Build the new provider. For Claude Code specs, mirror SetupSession's
+	// construction so the CLI provider gets its configured options.
+	var provider agent.Provider
+	if isClaudeCodeModel(m.Model) {
+		opts := agent.ClaudeCodeOptions{Bare: true}
+		if b.claudeCodeConfig != nil {
+			opts = *b.claudeCodeConfig
+		}
+		if opts.WorkingDir == "" && sess != nil {
+			opts.WorkingDir = sess.CWD
+		}
+		provider = agent.NewClaudeCodeProvider(opts)
+	} else {
+		url := m.ProviderURL
+		if url == "" {
+			url = b.providerURL
+		}
+		key := m.ResolveAPIKey()
+		if key == "" {
+			key = b.apiKey
+		}
+		var err error
+		provider, err = agent.NewProvider(m.Model, url, key)
+		if err != nil {
+			return "", fmt.Errorf("create provider for %s: %w", m.Model, err)
+		}
+	}
+
+	// Update the bridge's default fields so future sessions and ListModels
+	// target the new model/provider.
+	oldModel := b.model
+	b.model = m.Model
+	if m.ProviderURL != "" {
+		b.providerURL = strings.TrimSuffix(m.ProviderURL, "/v1")
+	}
+	if key := m.ResolveAPIKey(); key != "" {
+		b.apiKey = key
+	}
+	if m.ContextSize > 0 {
+		b.contextSize = m.ContextSize
+	}
+
+	// Swap the provider onto the existing agent, preserving history/tools.
+	if sess != nil {
+		if a := sess.Agent(); a != nil {
+			ctxSize := m.ContextSize
+			if ctxSize <= 0 {
+				if n, ok := b.modelContextSizes[m.Model]; ok && n > 0 {
+					ctxSize = n
+				}
+			}
+			if ctxSize <= 0 {
+				if sizer, ok := provider.(agent.ContextSizer); ok {
+					if detected := sizer.GetModelContextSize(m.Model); detected > 0 {
+						ctxSize = detected
+					}
+				}
+			}
+			if ctxSize <= 0 {
+				ctxSize = 32768
+			}
+			a.SetModel(m.Model)
+			a.SetProvider(provider)
+			// Reset the context window to the new model's size.
+			a.SetNumCtx(ctxSize)
+		}
+	}
+
+	// Unload the old Ollama model to free VRAM, but only if it was an Ollama
+	// model (the unload endpoint is Ollama-specific and would error for other
+	// providers). The new model loads lazily on first chat call.
+	if strings.HasPrefix(oldModel, "ollama:") {
+		if err := unloadOllamaModel(oldModel); err != nil {
+			slog.Warn("failed to unload old ollama model", "model", oldModel, "error", err)
+		}
+	}
+
+	return m.Model, nil
+}
+
+// resolveConfigModel finds a config model by Name (case-insensitive) or full
+// Model spec. Returns ok=false when there is no match.
+func (b *Bridge) resolveConfigModel(spec string) (config.ModelConfig, bool) {
+	if spec == "" {
+		return config.ModelConfig{}, false
+	}
+	lower := strings.ToLower(spec)
+	for _, m := range b.models {
+		if m.Model == spec || strings.EqualFold(m.Name, spec) || strings.EqualFold(m.Name, lower) {
+			return m, true
+		}
+	}
+	// Also accept a match on the model spec itself (case-insensitive), so a
+	// user can type a partial spec without the provider prefix.
+	for _, m := range b.models {
+		if strings.EqualFold(m.Model, spec) {
+			return m, true
+		}
+	}
+	return config.ModelConfig{}, false
 }

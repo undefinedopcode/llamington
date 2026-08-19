@@ -2,11 +2,7 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
-	"log/slog"
-	"net/http"
 	"strings"
 	"time"
 
@@ -61,8 +57,8 @@ func (s *server) slashResult(ctx context.Context, sess *session.Session, text st
 		result += "  /compact        - Compress context by summarizing old messages\n"
 		result += "  /context        - Show token usage and context info\n"
 		result += "  /cache          - Show prompt caching statistics (Anthropic only)\n"
-		result += "  /model [name]   - Show or switch model (preserves context)\n"
-		result += "  /models         - List available models from provider\n"
+		result += "  /model [name]   - Show or switch model across all configured providers\n"
+		result += "  /models         - List all models from config (across providers)\n"
 		result += "  /rag            - Show RAG status\n"
 		result += "  /rag reload     - Reload knowledge from LLAMINGTON.md\n"
 		result += "  /rag search <q> - Debug: search for matching fragments"
@@ -155,45 +151,93 @@ func (s *server) slashResult(ctx context.Context, sess *session.Session, text st
 		}
 
 	case "model":
-		// Show or switch model
+		// Show or switch model. With no args, report the current model and
+		// list the configured alternatives. With an arg, switch to the named
+		// model (resolved against config.Models by Name or full Model spec),
+		// preserving conversation history. Switching across providers rebuilds
+		// the agent's provider in place (see bridge.SwitchModel).
 		if a := sess.Agent(); a != nil {
 			if len(args) == 0 {
-				// Show current model
-				result = fmt.Sprintf("Current model: %s", a.Model())
-			} else {
-				// Switch model
-				newModel := args[0]
-				oldModel := a.Model()
-
-				// Unload old model to free VRAM
-				if err := unloadOllamaModel(oldModel); err != nil {
-					slog.Warn("failed to unload old model", "model", oldModel, "error", err)
+				// Show current model plus the configured alternatives.
+				current := a.Model()
+				result = fmt.Sprintf("Current model: %s", current)
+				if s.bridge != nil {
+					if cfgModels := s.bridge.ListConfigModels(); len(cfgModels) > 0 {
+						result += "\n\nConfigured models:"
+						for _, m := range cfgModels {
+							marker := "  "
+							if m.Model == current {
+								marker = "* "
+							}
+							result += fmt.Sprintf("\n%s%s  (%s)", marker, m.Name, m.Model)
+						}
+						result += "\n\nUse /model <name> to switch."
+					}
 				}
-
-				a.SetModel(newModel)
-				result = fmt.Sprintf("Switched from %s to %s (context preserved, old model unloaded)", oldModel, newModel)
-
-				// Refresh the client's context/model indicator immediately.
-				info := a.ContextInfo()
-				s.bridge.SendContextInfo(ctx, sess.ID, info.EstimatedTokens, info.MaxTokens, a.Model())
+			} else {
+				// Switch model. The arg may be a Name (e.g. "granite") or a
+				// full model spec (e.g. "ollama:granite4:latest").
+				newSpec := args[0]
+				oldModel := a.Model()
+				if s.bridge == nil {
+					result = "Switch failed: no bridge configured"
+					break
+				}
+				resolved, err := s.bridge.SwitchModel(sess, newSpec)
+				if err != nil {
+					result = fmt.Sprintf("Switch failed: %v", err)
+				} else {
+					result = fmt.Sprintf("Switched from %s to %s (context preserved)", oldModel, resolved)
+					// Refresh the client's context/model indicator immediately.
+					info := a.ContextInfo()
+					s.bridge.SendContextInfo(ctx, sess.ID, info.EstimatedTokens, info.MaxTokens, a.Model())
+				}
 			}
 		} else {
 			result = "No active session."
 		}
 
 	case "models":
-		// List available models from current provider
-		models, err := s.bridge.ListModels()
-		if err != nil {
-			result = fmt.Sprintf("Error listing models: %v", err)
-		} else if len(models) == 0 {
-			result = "No models found."
-		} else {
-			result = "Available models:\n"
-			for _, m := range models {
-				result += fmt.Sprintf("  %s\n", m)
+		// List available models. Prefer the full set from the unified config
+		// (config.Models), which spans every configured provider; fall back to
+		// a live query against the current provider when the config only
+		// carried the legacy single Model field.
+		if s.bridge == nil {
+			result = "No bridge configured."
+			break
+		}
+		cfgModels := s.bridge.ListConfigModels()
+		if len(cfgModels) > 0 {
+			var current string
+			if a := sess.Agent(); a != nil {
+				current = a.Model()
+			}
+			result = "Configured models:\n"
+			for _, m := range cfgModels {
+				marker := "  "
+				if m.Model == current {
+					marker = "* "
+				}
+				// Annotate the provider so it's obvious which backend each
+				// entry targets (ollama:, openai:, anthropic:, …).
+				provider := providerLabel(m.Model)
+				result += fmt.Sprintf("%s%-12s %s  [%s]\n", marker, m.Name, m.Model, provider)
 			}
 			result = strings.TrimSuffix(result, "\n")
+			result += "\n\n* = active. Use /model <name> to switch."
+		} else {
+			models, err := s.bridge.ListModels()
+			if err != nil {
+				result = fmt.Sprintf("Error listing models: %v", err)
+			} else if len(models) == 0 {
+				result = "No models found."
+			} else {
+				result = "Available models:\n"
+				for _, m := range models {
+					result += fmt.Sprintf("  %s\n", m)
+				}
+				result = strings.TrimSuffix(result, "\n")
+			}
 		}
 
 	case "time":
@@ -479,24 +523,12 @@ func visionProxyModel(cfg *acp.SessionVisionProxyConfig) string {
 	return cfg.CaptionModel
 }
 
-// unloadOllamaModel unloads a model from memory to free VRAM.
-func unloadOllamaModel(model string) error {
-	// Strip "ollama:" prefix if present
-	model = strings.TrimPrefix(model, "ollama:")
-
-	reqBody := map[string]any{
-		"model":      model,
-		"keep_alive": 0, // Unload immediately
+// providerLabel extracts a short provider tag from a model spec for display in
+// /models. A spec like "ollama:granite4:latest" yields "ollama"; a spec with no
+// provider prefix yields "default".
+func providerLabel(modelSpec string) string {
+	if idx := strings.IndexByte(modelSpec, ':'); idx > 0 {
+		return modelSpec[:idx]
 	}
-	body, _ := json.Marshal(reqBody)
-
-	resp, err := http.Post("http://localhost:11434/api/generate", "application/json", strings.NewReader(string(body)))
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	// Drain response body (Ollama streams even empty responses)
-	io.Copy(io.Discard, resp.Body)
-	return nil
+	return "default"
 }

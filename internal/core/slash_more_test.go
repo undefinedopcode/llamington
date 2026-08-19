@@ -8,6 +8,7 @@ import (
 
 	"github.com/undefinedopcode/ollama-acp/internal/agent"
 	"github.com/undefinedopcode/ollama-acp/internal/bridge"
+	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/internal/transport"
 )
 
@@ -168,5 +169,98 @@ func TestSlashAuto_NoConfig(t *testing.T) {
 	out, _ := s.slashResult(context.Background(), newTestSession(), "/auto")
 	if !strings.Contains(out, "Auto mode: OFF") {
 		t.Errorf("/auto = %q, want 'Auto mode: OFF'", out)
+	}
+}
+
+// TestSlashModels_ConfigList verifies /models lists every model in
+// config.Models (across providers) and marks the active one, instead of
+// querying only the current provider.
+func TestSlashModels_ConfigList(t *testing.T) {
+	h := transport.NewHandler(transport.NewStdioTransport(strings.NewReader(""), io.Discard), nil)
+	b := bridge.NewBridge(h, bridge.BridgeConfig{
+		Model: "ollama:granite4:latest",
+		Models: []config.ModelConfig{
+			{Name: "granite", Model: "ollama:granite4:latest"},
+			{Name: "claude", Model: "anthropic:claude-sonnet-4"},
+			{Name: "gpt", Model: "openai:gpt-4o"},
+		},
+	})
+	s := &server{bridge: b}
+
+	a := agent.New(fakeProvider{}, agent.WithModel("ollama:granite4:latest"))
+	sess := newTestSession()
+	sess.SetAgent(a, nil)
+
+	out, send := s.slashResult(context.Background(), sess, "/models")
+	if !send {
+		t.Fatal("/models should produce output")
+	}
+	if !strings.HasPrefix(out, "Configured models:") {
+		t.Fatalf("/models = %q, want 'Configured models:' header", out)
+	}
+	for _, want := range []string{"granite", "claude", "gpt", "ollama", "anthropic", "openai"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("/models output missing %q: %q", want, out)
+		}
+	}
+	// The active model should be marked with "*".
+	if !strings.Contains(out, "* granite") {
+		t.Errorf("/models output should mark active model: %q", out)
+	}
+}
+
+// TestSlashModel_ShowWithList verifies /model with no args reports the current
+// model and lists the configured alternatives.
+func TestSlashModel_ShowWithList(t *testing.T) {
+	h := transport.NewHandler(transport.NewStdioTransport(strings.NewReader(""), io.Discard), nil)
+	b := bridge.NewBridge(h, bridge.BridgeConfig{
+		Model: "ollama:granite4:latest",
+		Models: []config.ModelConfig{
+			{Name: "granite", Model: "ollama:granite4:latest"},
+			{Name: "claude", Model: "anthropic:claude-sonnet-4"},
+		},
+	})
+	s := &server{bridge: b}
+
+	a := agent.New(fakeProvider{}, agent.WithModel("ollama:granite4:latest"))
+	sess := newTestSession()
+	sess.SetAgent(a, nil)
+
+	out, _ := s.slashResult(context.Background(), sess, "/model")
+	if !strings.Contains(out, "Current model: ollama:granite4:latest") {
+		t.Errorf("/model = %q, want current model line", out)
+	}
+	if !strings.Contains(out, "Configured models:") {
+		t.Errorf("/model = %q, want configured-models list", out)
+	}
+	if !strings.Contains(out, "claude") {
+		t.Errorf("/model = %q, want the claude alternative listed", out)
+	}
+}
+
+// TestSlashModel_SwitchByUnknown verifies /model <name> reports a clear error
+// when the name doesn't match any configured model (rather than silently
+// switching to a non-existent model).
+func TestSlashModel_SwitchByUnknown(t *testing.T) {
+	h := transport.NewHandler(transport.NewStdioTransport(strings.NewReader(""), io.Discard), nil)
+	b := bridge.NewBridge(h, bridge.BridgeConfig{
+		Model: "ollama:granite4:latest",
+		Models: []config.ModelConfig{
+			{Name: "granite", Model: "ollama:granite4:latest"},
+		},
+	})
+	s := &server{bridge: b}
+
+	a := agent.New(fakeProvider{}, agent.WithModel("ollama:granite4:latest"))
+	sess := newTestSession()
+	sess.SetAgent(a, nil)
+
+	out, _ := s.slashResult(context.Background(), sess, "/model nonexistent")
+	if !strings.Contains(out, "Switch failed") {
+		t.Errorf("/model nonexistent = %q, want 'Switch failed'", out)
+	}
+	// The agent's model should be unchanged.
+	if a.Model() != "ollama:granite4:latest" {
+		t.Errorf("model changed to %q after failed switch", a.Model())
 	}
 }

@@ -504,6 +504,25 @@ func (a *Agent) SetModel(model string) {
 	a.model = model
 }
 
+// SetProvider swaps the underlying provider, re-checking whether the new
+// provider supports prompt caching (currently only Anthropic) and resetting
+// the cache statistics. Conversation history and tools are preserved. Used by
+// the bridge's SwitchModel to move an existing session to a different provider
+// (e.g. Ollama → OpenAI) without rebuilding the agent from scratch.
+func (a *Agent) SetProvider(provider Provider) {
+	a.provider = provider
+	_, isAnthropicProvider := provider.(*AnthropicProvider)
+	a.cacheStats = CacheStats{ProviderSupported: isAnthropicProvider}
+}
+
+// SetNumCtx updates the context window size (in tokens) and rebuilds the
+// context manager. Used by the bridge's SwitchModel to apply a different
+// model's context size to an existing agent.
+func (a *Agent) SetNumCtx(n int) {
+	a.numCtx = n
+	a.contextManager = NewContextManager(n)
+}
+
 // SystemPrompt returns the current system prompt.
 func (a *Agent) SystemPrompt() string {
 	return a.systemPrompt

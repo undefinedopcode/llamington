@@ -175,6 +175,7 @@ func (e *Engine) Bind(handler *transport.Handler) {
 		ContextSize:       e.cfg.ContextSize,
 		ModelContextSizes: e.cfg.ModelContextSizes,
 		ShowAllTools:      e.cfg.ShowAllTools,
+		Models:            e.cfg.Models,
 		Notifier:          e.notifier,
 		MaxSubagentDepth:  e.cfg.MaxSubagentDepth,
 		SubagentRunner:    e.subagentRunner,

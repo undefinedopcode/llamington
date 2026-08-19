@@ -38,6 +38,7 @@ func (m Model) sendPrompt() (tea.Model, tea.Cmd) {
 	// late-chunk merge target from the prior turn no longer applies.
 	m.streamStaticValid = false
 	m.streamFlushedIdx = -1
+	m.stragglerWindowOpen = false
 
 	// Build user message content with image badges if present.
 	userContent := text

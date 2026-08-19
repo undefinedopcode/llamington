@@ -246,6 +246,7 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 				// and any late-chunk merge target no longer applies.
 				m.streamStaticValid = false
 				m.streamFlushedIdx = -1
+				m.stragglerWindowOpen = false
 				m.messages = append(m.messages, ChatMessage{
 					Role:      "user",
 					Content:   "/" + cc.Name,

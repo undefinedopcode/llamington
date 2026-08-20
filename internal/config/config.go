@@ -250,6 +250,16 @@ type ClaudeCodeConfig struct {
 	// bash, grep, …) under the mcp__acp-tools__ prefix.
 	ExposeACPTools bool `json:"exposeAcpTools,omitempty" yaml:"exposeAcpTools"`
 
+	// ExposeToolSurface exposes the FULL llamington session tool surface —
+	// the plan/tools, memory, artifacts, cron, workflow, ask_user_question,
+	// subagent, plus the file tools — to claude via the session-tool bridge
+	// (ollama-acp-tools spawned in bridge mode, proxying to a per-session
+	// socket hosted by the bridge). Takes precedence over ExposeACPTools.
+	// Tool logic stays in the bridge process, so permissions (via ccperm),
+	// plan reminders, and plan-panel updates behave as on the native
+	// providers. Default false (standalone 20-tool behavior).
+	ExposeToolSurface bool `json:"exposeToolSurface,omitempty" yaml:"exposeToolSurface"`
+
 	// CcpermBinary overrides the path to the ccperm stdio MCP server binary
 	// (used for --permission-prompt-tool routing). Empty = auto-resolve.
 	CcpermBinary string `json:"ccpermBinary,omitempty" yaml:"ccpermBinary"`

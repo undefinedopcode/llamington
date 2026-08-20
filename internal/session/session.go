@@ -4,6 +4,7 @@ package session
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"sync"
 	"time"
@@ -53,6 +54,11 @@ type Session struct {
 	// Cancellation
 	ctx    context.Context
 	cancel context.CancelFunc
+
+	// state closers are session-scoped resources (e.g. the session-tool bridge
+	// listener) registered via TrackCloser and closed on Close(), after the
+	// session context is cancelled.
+	closers []io.Closer
 
 	// State
 	mu           sync.RWMutex
@@ -170,11 +176,26 @@ func (s *Session) SetActivePrompt(active bool) {
 	s.activePrompt = active
 }
 
+// TrackCloser registers a session-scoped resource to be closed by Close.
+// Used by the bridge for listeners it starts after the agent is built (the
+// session-tool bridge socket), whose lifetime must not exceed the session.
+func (s *Session) TrackCloser(c io.Closer) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closers = append(s.closers, c)
+}
+
 // Close cleans up session resources.
 func (s *Session) Close() error {
 	s.cancel()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Close tracked session-scoped resources first (they may still be serving
+	// subprocesses that would keep the session's socket files alive).
+	for _, c := range s.closers {
+		c.Close()
+	}
+	s.closers = nil
 	// Close the persistent memory store (rag.Manager holds no OS resources and
 	// has no Close). Previously this was the bridge's responsibility via a
 	// CleanupSession path that was never wired to the close path, so memory

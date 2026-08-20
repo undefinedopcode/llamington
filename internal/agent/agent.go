@@ -515,6 +515,14 @@ func (a *Agent) SetProvider(provider Provider) {
 	a.cacheStats = CacheStats{ProviderSupported: isAnthropicProvider}
 }
 
+// Tools returns the agent's tool set — the slice handed to WithTools, with any
+// handler wrappers applied. Callers treat it as read-only. Used by the bridge
+// to re-derive the tool surface after a SwitchModel onto a provider that
+// exposes the tools out-of-process (Claude Code's session-tool bridge).
+func (a *Agent) Tools() []Tool {
+	return a.tools
+}
+
 // SetNumCtx updates the context window size (in tokens) and rebuilds the
 // context manager. Used by the bridge's SwitchModel to apply a different
 // model's context size to an existing agent.

@@ -29,6 +29,7 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/planner"
 	"github.com/undefinedopcode/ollama-acp/internal/rag"
 	"github.com/undefinedopcode/ollama-acp/internal/session"
+	"github.com/undefinedopcode/ollama-acp/internal/sessiontools"
 	"github.com/undefinedopcode/ollama-acp/internal/transport"
 	"github.com/undefinedopcode/ollama-acp/internal/workflows"
 )
@@ -1064,6 +1065,58 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 	a := agent.New(provider, opts...)
 
 	sess.SetAgent(a, mcpMgr)
+
+	// Claude Code full-surface mode: host the session-tool listener and point
+	// the provider at it. Must happen after the tool list above is final
+	// (wrapped, filtered), and before the first Chat — ensureStarted is lazy,
+	// so setting the socket path here lands in the initial spawn's MCP config.
+	if ccp, ok := provider.(*agent.ClaudeCodeProvider); ok && b.claudeCodeConfig != nil && b.claudeCodeConfig.ExposeToolSurface {
+		if err := exposeSessionTools(sess, ccp, tools); err != nil {
+			return fmt.Errorf("expose session tools: %w", err)
+		}
+	}
+	return nil
+}
+
+// exposeSessionTools hosts the session-tool bridge listener for a Claude Code
+// session and hands the socket path to the provider. The listener's onCall
+// dispatches into the session's final (wrapped) tool slice, so handler
+// semantics — including plan reminders and planner notifications — match the
+// native agent loop. Approval prompts come from ccperm at the claude level.
+func exposeSessionTools(sess *session.Session, ccp *agent.ClaudeCodeProvider, tools []agent.Tool) error {
+	surf, err := agent.ToolsToSpecs(tools)
+	if err != nil {
+		return err
+	}
+	byName := make(map[string]*agent.Tool, len(tools))
+	for i := range tools {
+		byName[tools[i].Name] = &tools[i]
+	}
+	ln, sock, err := sessiontools.Listen(
+		func(sessionID string) ([]sessiontools.ToolSpec, error) {
+			if sessionID != sess.ID {
+				return nil, fmt.Errorf("unknown session %q", sessionID)
+			}
+			return surf, nil
+		},
+		func(sessionID, name string, args map[string]any) (string, error) {
+			if sessionID != sess.ID {
+				return "", fmt.Errorf("unknown session %q", sessionID)
+			}
+			t := byName[name]
+			if t == nil {
+				return "", fmt.Errorf("unknown tool %q", name)
+			}
+			return t.Handler(sess.Context(), args)
+		},
+	)
+	if err != nil {
+		return err
+	}
+	sess.TrackCloser(ln)
+	go ln.Serve(sess.Context())
+	ccp.SetSessionToolBridge(sock, sess.ID)
+	slog.Info("session tools exposed to claude code", "session", sess.ID, "socket", sock, "tools", len(surf))
 	return nil
 }
 
@@ -3045,6 +3098,16 @@ func (b *Bridge) SwitchModel(sess *session.Session, modelSpec string) (string, e
 			a.SetProvider(provider)
 			// Reset the context window to the new model's size.
 			a.SetNumCtx(ctxSize)
+
+			// Switching onto Claude Code with full-surface mode: the agent
+			// already holds the wrapped tool list from SetupSession, so just
+			// point the new provider at a fresh listener.
+			if ccp, ok := provider.(*agent.ClaudeCodeProvider); ok &&
+				b.claudeCodeConfig != nil && b.claudeCodeConfig.ExposeToolSurface {
+				if err := exposeSessionTools(sess, ccp, a.Tools()); err != nil {
+					return "", fmt.Errorf("expose session tools: %w", err)
+				}
+			}
 		}
 	}
 

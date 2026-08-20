@@ -21,11 +21,25 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	"github.com/undefinedopcode/ollama-acp/internal/sessiontools"
 	"github.com/undefinedopcode/ollama-acp/internal/symbolextractor"
 	"github.com/undefinedopcode/ollama-acp/pkg/web"
 )
 
 func main() {
+	// Bridge mode: when ACP_TOOLS_SOCKET is set, this process becomes a pure
+	// proxy — it asks the llamington bridge (over the socket) which tools the
+	// session has and forwards every call back. See internal/sessiontools.
+	if sock := os.Getenv(sessiontools.SocketEnvVar); sock != "" {
+		serveBridgeMode(sock)
+		return
+	}
+	serveStandalone()
+}
+
+// serveStandalone runs the hardcoded tool set (the historical behavior when
+// the binary is used outside a llamington session, or with ExposeACPTools).
+func serveStandalone() {
 	s := server.NewMCPServer(
 		"ollama-acp-tools",
 		"1.0.0",
@@ -64,6 +78,55 @@ func main() {
 	s.AddTool(webSearchTool(), handleWebSearch)
 
 	// Run stdio server
+	if err := server.ServeStdio(s); err != nil {
+		fmt.Fprintf(os.Stderr, "server error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+// serveBridgeMode proxies the llamington session's tool surface: list from the
+// bridge, register each as an MCP tool, forward calls back. Tool logic stays
+// in the bridge process; this binary only converts wire formats.
+func serveBridgeMode(sock string) {
+	client := &sessiontools.Client{
+		SocketPath: sock,
+		SessionID:  os.Getenv(sessiontools.SessionEnvVar),
+	}
+
+	ctx := context.Background()
+	specs, err := client.ListTools(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "session tools: cannot list from bridge (%v)\n", err)
+		os.Exit(1)
+	}
+
+	s := server.NewMCPServer(
+		"ollama-acp-tools",
+		"1.0.0",
+		server.WithToolCapabilities(true),
+	)
+
+	registered := 0
+	for _, spec := range specs {
+		mcpTool, err := spec.ToMCP()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "session tools: skipping %s: %v\n", spec.Name, err)
+			continue
+		}
+		name := spec.Name // capture per-iteration
+		s.AddTool(mcpTool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			result, err := client.CallTool(ctx, name, req.GetArguments())
+			if err != nil {
+				// Surface handler/dispatch errors as tool errors so the model
+				// sees them rather than a dead MCP channel.
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			return mcp.NewToolResultText(result), nil
+		})
+		registered++
+	}
+	fmt.Fprintf(os.Stderr, "session tools: bridge mode, %d tools from session %s\n", registered, client.SessionID)
+
 	if err := server.ServeStdio(s); err != nil {
 		fmt.Fprintf(os.Stderr, "server error: %v\n", err)
 		os.Exit(1)

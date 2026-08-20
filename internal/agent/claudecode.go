@@ -14,6 +14,7 @@ import (
 
 	"github.com/undefinedopcode/ollama-acp/internal/ccperm"
 	"github.com/undefinedopcode/ollama-acp/internal/claudetest"
+	"github.com/undefinedopcode/ollama-acp/internal/sessiontools"
 )
 
 // ClaudeCodeProvider implements Provider by wrapping the Claude Code CLI in
@@ -58,6 +59,10 @@ type ClaudeCodeProvider struct {
 	// (via --append-system-prompt), so a change between turns triggers a
 	// restart (the flag is fixed at spawn time).
 	systemPrompt string
+	// toolSocketResolved is the SessionToolSocket the running session was
+	// started with, so a change between turns (new bridge listener) triggers
+	// a restart — the MCP entry bakes the socket path into claude's spawn env.
+	toolSocketResolved string
 }
 
 // SetToolEventHandler implements ToolEventProvider. The agent calls this
@@ -108,6 +113,22 @@ type ClaudeCodeOptions struct {
 	ExposeACPTools bool
 	// ACPToolsBinary overrides the ollama-acp-tools binary path. Empty = auto.
 	ACPToolsBinary string
+	// ExposeToolSurface, when true, exposes the FULL llamington session tool
+	// surface (planner, memory, artifacts, cron, workflow, ask_user_question,
+	// subagent, plus the file tools) to claude via the session-tool bridge:
+	// the ollama-acp-tools binary is spawned in bridge mode, proxying to the
+	// socket named by SessionToolSocket. Requires SessionToolSocket and
+	// SessionID to be set by the host (the bridge does this); without them the
+	// option is ignored. Mutually exclusive with ExposeACPTools — both would
+	// register an "acp-tools" server; ExposeToolSurface wins.
+	ExposeToolSurface bool
+	// SessionToolSocket is the path to the Unix domain socket the bridge hosts
+	// for this session (internal/sessiontools). Set by the bridge after it
+	// starts its listener; consumed at ensureStarted time, so it participates
+	// in the session-restart trigger alongside the system prompt.
+	SessionToolSocket string
+	// SessionID identifies the llamington session to the bridge listener.
+	SessionID string
 	// MCPConfig is a map of server-name -> config merged into claude's
 	// --mcp-config alongside the ccperm permission server (when permission
 	// routing is active). Each value follows the mcpServers shape: {"command",
@@ -131,6 +152,19 @@ func NewClaudeCodeProvider(opts ClaudeCodeOptions) (provs *ClaudeCodeProvider) {
 		opts.InitTimeout = 20 * time.Second
 	}
 	return &ClaudeCodeProvider{opts: opts}
+}
+
+// SetSessionToolBridge points the provider at the bridge's session-tool
+// listener. Must be called before the first Chat/ChatStream (ensureStarted is
+// lazy, so a SetupSession-then-set sequence is the norm). A change after the
+// session started triggers a restart on the next turn via ensureStarted's
+// toolSocketResolved comparison. Implies ExposeToolSurface.
+func (p *ClaudeCodeProvider) SetSessionToolBridge(socketPath, sessionID string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.opts.ExposeToolSurface = true
+	p.opts.SessionToolSocket = socketPath
+	p.opts.SessionID = sessionID
 }
 
 // resolvePermissionMode picks the --permission-mode value for this turn based
@@ -164,11 +198,12 @@ func (p *ClaudeCodeProvider) ensureStarted(ctx context.Context, systemPrompt str
 	wantMode := p.resolvePermissionMode()
 	wantPerm := p.handler.OnApproval != nil
 	// Restart if the mode, the permission-routing setup, or the system prompt changed.
-	if p.started && (p.permissionModeResolved != wantMode || p.wantsPerm() != wantPerm || p.systemPrompt != systemPrompt) {
+	if p.started && (p.permissionModeResolved != wantMode || p.wantsPerm() != wantPerm || p.systemPrompt != systemPrompt || p.toolSocketResolved != p.opts.SessionToolSocket) {
 		slog.Info("claude code: session config changed, restarting session",
 			"mode_from", p.permissionModeResolved, "mode_to", wantMode,
 			"perm_from", p.wantsPerm(), "perm_to", wantPerm,
-			"system_prompt_changed", p.systemPrompt != systemPrompt)
+			"system_prompt_changed", p.systemPrompt != systemPrompt,
+			"tool_socket_changed", p.toolSocketResolved != p.opts.SessionToolSocket)
 		p.teardown()
 	}
 	if p.started {
@@ -213,14 +248,25 @@ func (p *ClaudeCodeProvider) ensureStarted(ctx context.Context, systemPrompt str
 			Env:     map[string]any{ccperm.SocketEnvVar: permSocket},
 		}
 	}
-	if p.opts.ExposeACPTools {
+	// The acp-tools server comes in two flavors, both registered under the
+	// "acp-tools" name so claude sees them as mcp__acp-tools__* either way:
+	//   - bridge mode (ExposeToolSurface + a socket): the binary proxies the
+	//     llamington session's full tool surface from the bridge.
+	//   - standalone mode (ExposeACPTools): the binary's hardcoded 20 tools.
+	// Bridge mode wins when both are requested.
+	bridgeMode := p.opts.ExposeToolSurface && p.opts.SessionToolSocket != "" && p.opts.SessionID != ""
+	if bridgeMode || p.opts.ExposeACPTools {
+		toolsBin := p.opts.ACPToolsBinary
+		if toolsBin == "" {
+			toolsBin = p.resolveACPToolsBinary()
+		}
 		toolsEnv := map[string]any{}
 		if p.opts.WorkingDir != "" {
 			toolsEnv["ACP_SESSION_CWD"] = p.opts.WorkingDir
 		}
-		toolsBin := p.opts.ACPToolsBinary
-		if toolsBin == "" {
-			toolsBin = p.resolveACPToolsBinary()
+		if bridgeMode {
+			toolsEnv[sessiontools.SocketEnvVar] = p.opts.SessionToolSocket
+			toolsEnv[sessiontools.SessionEnvVar] = p.opts.SessionID
 		}
 		servers["acp-tools"] = MCPEntry{
 			Command: toolsBin,
@@ -233,7 +279,7 @@ func (p *ClaudeCodeProvider) ensureStarted(ctx context.Context, systemPrompt str
 		}
 		servers[name] = e
 	}
-	if wantPerm || p.opts.ExposeACPTools || len(p.opts.MCPConfig) > 0 {
+	if wantPerm || bridgeMode || p.opts.ExposeACPTools || len(p.opts.MCPConfig) > 0 {
 		mcpCfg := map[string]any{"mcpServers": servers}
 		cfgBytes, _ := json.Marshal(mcpCfg)
 		extra = append(extra, "--strict-mcp-config", "--mcp-config", string(cfgBytes))
@@ -269,6 +315,7 @@ func (p *ClaudeCodeProvider) ensureStarted(ctx context.Context, systemPrompt str
 	p.started = true
 	p.permissionModeResolved = wantMode
 	p.systemPrompt = systemPrompt
+	p.toolSocketResolved = p.opts.SessionToolSocket
 	return nil
 }
 

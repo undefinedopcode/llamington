@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"image"
 	"image/color"
 	"image/png"
@@ -14,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/undefinedopcode/ollama-acp/internal/sessiontools"
 )
 
 // findCcpermBinary locates the ccperm binary built by `make` into the repo
@@ -812,5 +815,100 @@ func TestSnapshotDelta_PartialMessages(t *testing.T) {
 	d, newMsg = snapshotDelta("Hello.", "World.", len("Hello."), partial)
 	if d != "" || !newMsg {
 		t.Fatalf("partial snap2: got delta=%q newMsg=%v, want \"\" true", d, newMsg)
+	}
+}
+
+// TestClaudeCodeProvider_ExposeToolSurface drives the full-surface bridge: a
+// sessiontools.Listener standing in for the bridge, exposing a planner-shaped
+// tool set, with claude told to call the plan tool via MCP. Verifies the
+// request crosses the socket into the listener — the regression test for
+// "claude cannot see the llamington tools".
+func TestClaudeCodeProvider_ExposeToolSurface(t *testing.T) {
+	if os.Getenv("CLAUDETEST_SKIP") != "" {
+		t.Skip("CLAUDETEST_SKIP set")
+	}
+	if os.Getenv("ANTHROPIC_API_KEY") == "" {
+		t.Skip("ANTHROPIC_API_KEY not set (bare mode requires API-key auth)")
+	}
+	if _, err := exec.LookPath("claude"); err != nil {
+		t.Skipf("claude binary not found on PATH: %v", err)
+	}
+	ccpermBin := findCcpermBinary(t)
+	acpToolsBin := findACPToolsBinary(t)
+
+	// Stand-in bridge: exposes a single "plan" tool with the planner's schema
+	// and records args when invoked.
+	var (
+		mu        sync.Mutex
+		planTitle string
+	)
+	ln, sock, err := sessiontools.Listen(
+		func(sessionID string) ([]sessiontools.ToolSpec, error) {
+			return []sessiontools.ToolSpec{{
+				Name:        "plan",
+				Description: "Create a step-by-step plan for a multi-step task.",
+				Parameters: json.RawMessage(`{
+					"type": "object",
+					"required": ["title", "steps"],
+					"properties": {
+						"title": {"type": "string"},
+						"steps": {"type": "array", "items": {"type": "object", "required": ["title"], "properties": {"title": {"type": "string"}}}}
+					}
+				}`),
+			}}, nil
+		},
+		func(sessionID, name string, args map[string]any) (string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if name != "plan" {
+				return "", os.ErrNotExist
+			}
+			planTitle, _ = args["title"].(string)
+			return "Plan created: " + planTitle, nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	defer ln.Close()
+	lctx, lcancel := context.WithCancel(context.Background())
+	defer lcancel()
+	go ln.Serve(lctx)
+
+	prov := NewClaudeCodeProvider(ClaudeCodeOptions{
+		Bare:              true,
+		WorkingDir:        t.TempDir(),
+		InitTimeout:       20 * time.Second,
+		TurnTimeout:       120 * time.Second,
+		ExposeToolSurface: true,
+		SessionToolSocket: sock,
+		SessionID:         "test-session",
+		ACPToolsBinary:    acpToolsBin,
+		CcpermBinary:      ccpermBin,
+	})
+	defer prov.Close()
+
+	prov.SetToolEventHandler(ToolEventHandler{
+		OnApproval: func(call ToolCall) (bool, string, error) { return true, "", nil },
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+	defer cancel()
+	resp, err := prov.Chat(ctx, &ChatRequest{
+		Model: "claude:",
+		Messages: []Message{{
+			Role:    RoleUser,
+			Content: `Use the mcp__acp-tools__plan tool to create a plan titled "bridge surface probe" with two steps: "first" and "second". Then tell me the result string the tool returned.`,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+	t.Logf("content: %q", resp.Content)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if planTitle != "bridge surface probe" {
+		t.Errorf("plan tool not invoked via bridge (title=%q); reply: %q", planTitle, resp.Content)
 	}
 }

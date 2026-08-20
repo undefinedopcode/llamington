@@ -445,8 +445,17 @@ func BuildStyles(t Theme) Styles {
 		// only what shows through where they don't.
 		Surface: Surface{Fg: t.Fg, Bg: t.Bg},
 
-		UserLabel:      fg(t.Accent).Bold(true),
-		UserMessage:    fg(t.Fg),
+		UserLabel: fg(t.Accent).Bold(true),
+		// User messages get a solid left border (like the input box's thick
+		// "┃" strip) in the accent color, plus a subtle accent-tinted
+		// background so they read as a distinct block. The tint is the same
+		// 0.25 blend toward the theme background that the diff tints use.
+		UserMessage: lipgloss.NewStyle().
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color(t.Accent)).
+			Background(lipgloss.Color(blend(t.Accent, t.Bg, 0.25))).
+			PaddingLeft(1).
+			Foreground(lipgloss.Color(t.Fg)),
 		AssistantLabel: fg(t.Warm).Bold(true),
 		SystemMessage:  fg(t.Muted).Italic(true),
 		CommandOutput: lipgloss.NewStyle().

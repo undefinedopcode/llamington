@@ -377,7 +377,11 @@ func (m Model) renderChat() string {
 		case "banner":
 			msgStr = m.renderBanner()
 		case "user":
-			msgStr = m.styles.UserLabel.Render("❱ ") + m.styles.UserMessage.Render(wordwrap.String(msg.Content, wrapWidth-5))
+			// The solid left border and padding consume columns, so wrap the
+			// content tighter. The block is stretched to the full chat width
+			// (cw) so the border and tint run edge to edge even for short
+			// messages, and it sits flush against the left edge (no label).
+			msgStr = m.styles.UserMessage.Width(cw).Render(wordwrap.String(msg.Content, cw-2))
 		case "assistant":
 			msgStr = m.styles.AssistantLabel.UnsetBold().Render("⬢") + " " + indentContinuations(m.renderMarkdownCached(msg), 2)
 		case "system":

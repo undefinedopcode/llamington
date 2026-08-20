@@ -32,7 +32,10 @@ func (m Model) renderToolCall(tc *ToolCallState) string {
 	shortName := shortenToolName(tc.Title)
 	summary := getToolSummary(tc)
 
-	// Build header: ■ Name ┄┄┄fill┄┄┄ summary ░▒▓█
+	// Build header: • Name ┄┄┄fill┄┄┄ summary ░▒▓█
+	// The whole block is indented two columns so tool cards sit nested under
+	// the assistant turn that produced them, rather than flush at the left edge.
+	blockIndent := "  "
 	nameStr := m.styles.ToolName.Render(shortName)
 	nameWidth := lipgloss.Width(nameStr)
 	gradient := "░▒▓█"
@@ -48,9 +51,10 @@ func (m Model) renderToolCall(tc *ToolCallState) string {
 	// The header spans the chat column (chatWidth()), not the full terminal:
 	// when the plan panel is expanded the fill line must stop at the panel's
 	// left margin instead of running underneath it. chatWidth() == m.width
-	// when the panel is hidden.
+	// when the panel is hidden. The block's 2-col indent is part of the header
+	// width, so the fill line still runs to the right edge of the chat column.
 	headerWidth := m.chatWidth()
-	usedWidth := 2 + nameWidth // "■ " + name
+	usedWidth := len(blockIndent) + 2 + nameWidth // indent + "■ " + name
 	if summaryWidth > 0 {
 		usedWidth += 1 + summaryWidth // " " + summary
 	}
@@ -61,13 +65,13 @@ func (m Model) renderToolCall(tc *ToolCallState) string {
 	if fillCount < 3 && summaryWidth > 0 {
 		summaryStr = ""
 		summaryWidth = 0
-		usedWidth = 2 + nameWidth + 1 + 4
+		usedWidth = len(blockIndent) + 2 + nameWidth + 1 + 4
 		fillCount = headerWidth - usedWidth
 	}
 	// Still too narrow: drop gradient
 	if fillCount < 3 {
 		gradient = ""
-		usedWidth = 2 + nameWidth
+		usedWidth = len(blockIndent) + 2 + nameWidth
 		if summaryWidth > 0 {
 			usedWidth += 1 + summaryWidth
 		}
@@ -78,7 +82,8 @@ func (m Model) renderToolCall(tc *ToolCallState) string {
 	}
 
 	var header strings.Builder
-	header.WriteString(accentStyle.Render("⬢"))
+	header.WriteString(blockIndent)
+	header.WriteString(accentStyle.Render("•"))
 	header.WriteString(" ")
 	header.WriteString(nameStr)
 	if fillCount > 0 {

@@ -548,18 +548,9 @@ func (m *Model) initBannerState() {
 	}
 	m.bannerTip = tips[rand.Intn(len(tips))]
 
-	// Generate random sprinkle positions for coconut flakes.
-	sprinkleChars := []string{"░", "·", "•", "°"}
+	// Uniform coconut texture (no random spots).
 	sprinkleRow := func() string {
-		row := "│"
-		for i := 0; i < 9; i++ {
-			if rand.Intn(4) == 0 {
-				row += sprinkleChars[rand.Intn(len(sprinkleChars))]
-			} else {
-				row += "░"
-			}
-		}
-		return row + "│"
+		return "│░░░░░░░░░│"
 	}
 	m.bannerLine2 = sprinkleRow()
 	m.bannerLine4 = sprinkleRow()

@@ -740,6 +740,13 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 		if opts.WorkingDir == "" {
 			opts.WorkingDir = sess.CWD
 		}
+		// Forward the session's external MCP servers (e.g. kandoo) into the
+		// claude subprocess's --mcp-config so claude can call them as
+		// mcp__<server>__<tool>. Merge onto any caller-supplied MCPConfig so a
+		// configured entry with the same name wins. This is the channel that
+		// actually makes external MCP tools reachable from a claude: model —
+		// without it the claude subprocess only ever sees ccperm + acp-tools.
+		opts.MCPConfig = mergeMCPConfigs(opts.MCPConfig, claudeMCPConfig(sess.MCPServers))
 		provider = agent.NewClaudeCodeProvider(opts)
 	} else {
 		var err error
@@ -1076,6 +1083,66 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 		}
 	}
 	return nil
+}
+
+// claudeMCPConfig converts the session's external MCP servers into the
+// map[string]agent.MCPEntry form the Claude Code provider merges into claude's
+// --mcp-config. Only stdio servers (command + args, no URL) are mappable — an
+// SSE/HTTP server can't be expressed in claude's mcpServers config. Servers
+// named "ccperm" or "acp-tools" are reserved by the provider and skipped.
+func claudeMCPConfig(servers []acp.MCPServer) map[string]agent.MCPEntry {
+	if len(servers) == 0 {
+		return nil
+	}
+	out := make(map[string]agent.MCPEntry, len(servers))
+	for _, srv := range servers {
+		name := srv.Name
+		if name == "" {
+			name = "server"
+		}
+		if name == "ccperm" || name == "acp-tools" {
+			continue // reserved by the claude provider
+		}
+		full := srv.FullCommand()
+		if len(full) == 0 {
+			// No stdio command; claude can't launch it. Skip rather than emit a
+			// broken entry that would abort the whole --mcp-config parse.
+			continue
+		}
+		entry := agent.MCPEntry{Command: full[0], Args: full[1:]}
+		if len(srv.Env) > 0 {
+			e := make(map[string]any, len(srv.Env))
+			for k, v := range srv.Env {
+				e[k] = v
+			}
+			entry.Env = e
+		}
+		out[name] = entry
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// mergeMCPConfigs overlays b onto a and returns the result. A non-nil result
+// is always returned so the caller can assign it back; nil+non-nil yields the
+// non-nil map. When both are nil it returns nil.
+func mergeMCPConfigs(a, b map[string]agent.MCPEntry) map[string]agent.MCPEntry {
+	if len(a) == 0 && len(b) == 0 {
+		return nil
+	}
+	out := make(map[string]agent.MCPEntry, len(a)+len(b))
+	for k, v := range a {
+		out[k] = v
+	}
+	for k, v := range b {
+		if _, exists := out[k]; exists {
+			continue // caller-supplied wins
+		}
+		out[k] = v
+	}
+	return out
 }
 
 // exposeSessionTools hosts the session-tool bridge listener for a Claude Code

@@ -457,6 +457,14 @@ type Config struct {
 	// the top-level Model/ProviderURL/APIKey/ContextSize via ForModel.
 	Models []ModelConfig `json:"models,omitempty" yaml:"models"`
 
+	// DefaultModel optionally pins the default active model by its ModelConfig
+	// Name or full Model id, overriding the usual "first entry in Models" rule.
+	// It is primarily set by a project-level config overlay so each project can
+	// choose its own default model without reordering the global Models list.
+	// When empty, or when no Models entry matches, ActiveModel falls back to
+	// Models[0].
+	DefaultModel string `json:"defaultModel,omitempty" yaml:"defaultModel"`
+
 	// TUI holds TUI-only display options (inline image previews, preview row
 	// cap). Nil falls back to the enabled-by-defaults via finalizeDefaults.
 	TUI *TUIConfig `json:"tui,omitempty" yaml:"tui"`
@@ -781,10 +789,76 @@ func legacyServerConfigPath() string {
 	return DefaultConfigPath()
 }
 
+// projectOverlayPath returns the project-local config overlay path for the
+// given project directory (the session CWD). Mirrors the established
+// .llamington/{commands,workflows,RAG,memory,artifacts} project-scoping
+// convention: a per-project config file lives under .llamington/ in the
+// project root.
+func projectOverlayPath(projectDir string) string {
+	return filepath.Join(projectDir, ".llamington", "config.json")
+}
+
+// ApplyProjectOverrides overlays a project-local .llamington/config.json onto c
+// for the fields a project may reasonably set (the default model and theme),
+// leaving every other section of the already-loaded global config untouched.
+// projectDir is the session working directory; when empty, or when no overlay
+// file exists, c is returned unchanged. The overlay is a sparse subset of the
+// full Config schema, so it is unmarshalled into a minimal struct rather than
+// the whole Config (which would zero out the global's RAG/memory/transcript/etc.
+// sections that a sparse project file omits).
+func (c *Config) ApplyProjectOverrides(projectDir string) error {
+	if projectDir == "" {
+		return nil
+	}
+	p := projectOverlayPath(projectDir)
+	data, err := os.ReadFile(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	var ov projectOverrides
+	switch strings.ToLower(filepath.Ext(p)) {
+	case ".yaml", ".yml":
+		err = yaml.Unmarshal(data, &ov)
+	default:
+		err = json.Unmarshal(data, &ov)
+	}
+	if err != nil {
+		return err
+	}
+	if ov.DefaultModel != "" {
+		c.DefaultModel = ov.DefaultModel
+	}
+	if ov.Theme != "" {
+		c.Theme = ov.Theme
+	}
+	return nil
+}
+
+// projectOverrides is the subset of Config a project overlay may set. It keeps
+// the project file minimal (only the default model and theme) so a project can
+// pin a model and a look without reproducing (and accidentally clobbering) the
+// user's global configuration.
+type projectOverrides struct {
+	// DefaultModel pins the active model by Name or full Model id.
+	DefaultModel string `json:"defaultModel,omitempty" yaml:"defaultModel"`
+
+	// Theme is the UI color theme name.
+	Theme string `json:"theme,omitempty" yaml:"theme"`
+}
+
 // ActiveModel returns the currently selected model config. Falls back to the
 // legacy top-level Model/ProviderURL fields when Models is empty.
 func (c *Config) ActiveModel() ModelConfig {
 	if len(c.Models) > 0 {
+		// A project-level default (by Name or full Model id) wins over the
+		// usual "first entry" rule, so a project can pin a default without
+		// reordering the global Models list.
+		if idx := c.defaultModelIndex(); idx >= 0 {
+			return c.Models[idx]
+		}
 		if c.selectedIndex >= 0 && c.selectedIndex < len(c.Models) {
 			return c.Models[c.selectedIndex]
 		}
@@ -799,6 +873,20 @@ func (c *Config) ActiveModel() ModelConfig {
 		Model:       c.Model,
 		ProviderURL: c.ProviderURL,
 	}
+}
+
+// defaultModelIndex returns the index in Models matching DefaultModel, matched
+// by Name or full Model id. Returns -1 when DefaultModel is empty or unmatched.
+func (c *Config) defaultModelIndex() int {
+	if c.DefaultModel == "" {
+		return -1
+	}
+	for i, m := range c.Models {
+		if m.Name == c.DefaultModel || m.Model == c.DefaultModel {
+			return i
+		}
+	}
+	return -1
 }
 
 // SetActiveModel sets the active model by index.

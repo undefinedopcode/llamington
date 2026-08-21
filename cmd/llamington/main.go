@@ -83,6 +83,13 @@ func main() {
 		workDir, _ = os.Getwd()
 	}
 
+	// Apply project-level overrides (default model, theme) from
+	// .llamington/config.json in the working directory, if present.
+	if err := cfg.ApplyProjectOverrides(workDir); err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to apply project config: %v\n", err)
+		os.Exit(1)
+	}
+
 	activeModel := cfg.ActiveModel()
 	externalMode := *external || *acpPath != ""
 

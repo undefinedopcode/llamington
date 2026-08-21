@@ -66,6 +66,14 @@ func main() {
 		cfg.ContextSize = *contextSize
 	}
 
+	// Apply project-level overrides (default model, theme) from
+	// .llamington/config.json in the current working directory, if present.
+	if cwd, err := os.Getwd(); err == nil {
+		if err := cfg.ApplyProjectOverrides(cwd); err != nil {
+			slog.Error("failed to apply project config", "error", err)
+		}
+	}
+
 	// Create the engine (config, session manager, transcript logger, bridge,
 	// and ACP method handlers). The engine is transport-agnostic; here we bind
 	// it to the process stdio.

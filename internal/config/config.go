@@ -22,6 +22,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/embedstore"
 	"github.com/undefinedopcode/ollama-acp/internal/notify"
 )
 
@@ -487,7 +488,6 @@ func DefaultConfig() *Config {
 		RAG: &RAGConfig{
 			Enabled:          true,
 			EmbeddingModel:   "nomic-embed-text",
-			EmbeddingURL:     "http://localhost:11434/api", // chromem-go appends /embed
 			MaxFragments:     3,
 			MinSimilarity:    0.4,
 			ChunkSize:        2000,
@@ -553,8 +553,14 @@ func finalizeDefaults(cfg *Config) {
 		if cfg.RAG.EmbeddingModel == "" {
 			cfg.RAG.EmbeddingModel = d.EmbeddingModel
 		}
-		if cfg.RAG.EmbeddingURL == "" {
-			cfg.RAG.EmbeddingURL = d.EmbeddingURL
+		// Default the local Ollama endpoint only for the Ollama backend (or the
+		// empty/unset default, which is also Ollama). Cloud backends (voyage,
+		// openai-compat) resolve their own base URL inside embedstore when
+		// EmbeddingURL is empty, so leaving it blank here avoids pointing a cloud
+		// backend at the local Ollama server.
+		if cfg.RAG.EmbeddingURL == "" &&
+			(embedstore.Backend(cfg.RAG.EmbeddingBackend) == embedstore.BackendOllama || cfg.RAG.EmbeddingBackend == "") {
+			cfg.RAG.EmbeddingURL = "http://localhost:11434/api" // chromem-go appends /embed
 		}
 		if cfg.RAG.MaxFragments == 0 {
 			cfg.RAG.MaxFragments = d.MaxFragments

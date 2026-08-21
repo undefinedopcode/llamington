@@ -29,8 +29,8 @@ func TestDefaultConfig(t *testing.T) {
 		t.Errorf("expected EmbeddingModel 'nomic-embed-text', got %q", cfg.RAG.EmbeddingModel)
 	}
 
-	if cfg.RAG.EmbeddingURL != "http://localhost:11434/api" {
-		t.Errorf("expected EmbeddingURL 'http://localhost:11434/api', got %q", cfg.RAG.EmbeddingURL)
+	if cfg.RAG.EmbeddingURL != "" {
+		t.Errorf("expected RAG.EmbeddingURL to be empty in DefaultConfig (resolved per-backend at runtime), got %q", cfg.RAG.EmbeddingURL)
 	}
 
 	if cfg.RAG.MaxFragments != 3 {
@@ -275,6 +275,46 @@ memory:
 	if cfg.Memory.EmbeddingAPIKey != "mem-voyage-key" {
 		t.Errorf("Memory.EmbeddingAPIKey = %q, want mem-voyage-key", cfg.Memory.EmbeddingAPIKey)
 	}
+}
+
+// TestLoadCloudBackendDoesNotDefaultOllamaURL is a regression test: a cloud
+// embedding backend (voyage, openai-compat) that omits embeddingUrl must NOT
+// have the default localhost Ollama endpoint populated in its place, or
+// embedding requests route to Ollama instead of the cloud provider.
+func TestLoadCloudBackendDoesNotDefaultOllamaURL(t *testing.T) {
+	for _, backend := range []string{"voyage", "openai-compat"} {
+		t.Run(backend, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "config.yaml")
+			content := "model: ollama:test:latest\nrag:\n  enabled: true\n  embeddingModel: embed-model\n  embeddingBackend: " + backend + "\n  embeddingApiKey: cloud-key\n"
+			if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.RAG.EmbeddingURL != "" {
+				t.Errorf("RAG.EmbeddingURL = %q, want empty for %s backend (must not default to Ollama)", cfg.RAG.EmbeddingURL, backend)
+			}
+		})
+	}
+
+	// The Ollama backend (or unset) still defaults to the local endpoint.
+	t.Run("ollama-defaults-url", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "config.yaml")
+		if err := os.WriteFile(path, []byte("model: ollama:test:latest\nrag:\n  enabled: true\n  embeddingModel: nomic-embed-text\n"), 0644); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.RAG.EmbeddingURL == "" {
+			t.Error("RAG.EmbeddingURL should default to the local Ollama endpoint for the Ollama backend")
+		}
+	})
 }
 
 func TestLoadExpandsTildePath(t *testing.T) {

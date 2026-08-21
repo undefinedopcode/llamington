@@ -205,16 +205,16 @@ func DefaultConfig() Config {
 type Engine struct {
 	config   Config
 	runner   StepRunner
-	notifier Notifier // optional; when set, Engine.Start stamps it onto each instance
+	notifier Notifier         // optional; when set, Engine.Start stamps it onto each instance
 	now      func() time.Time // injectable clock for tests
 
-	mu         sync.Mutex
-	defs       map[string]*Workflow
-	instances  map[string]*Instance
-	localDir   string // project-scoped definitions dir; empty until Open
-	globalDir  string
-	enabled    bool
-	loadErr    error
+	mu        sync.Mutex
+	defs      map[string]*Workflow
+	instances map[string]*Instance
+	localDir  string // project-scoped definitions dir; empty until Open
+	globalDir string
+	enabled   bool
+	loadErr   error
 }
 
 // NewEngine constructs a workflow engine. runner may be nil — Start will fail
@@ -508,12 +508,16 @@ func (e *Engine) runAction(ctx context.Context, def *Workflow, inst *Instance, s
 		if len(extraTools) > 0 {
 			rendered = appendSubmitPrompt(rendered, state.OnEnter.Capture.Schema)
 		}
+		effModel, merr := e.effectiveModel(inst, state.OnEnter, nil)
+		if merr != nil {
+			return "", "", merr
+		}
 		res, err := e.runner.Run(ctx, StepRequest{
 			Prompt:        rendered,
 			CWD:           cwd,
 			AllowedTools:  state.OnEnter.ToolsAllowed,
 			SubagentDepth: 1, // workflow steps run as depth-1 subagents
-			Model:         state.OnEnter.Model,
+			Model:         effModel,
 			MCPServers:    effectiveMCPServers(def, state.OnEnter.MCPServers),
 			MaxTurns:      state.OnEnter.MaxTurns,
 			SystemPrompt:  state.OnEnter.SystemPrompt,
@@ -593,12 +597,18 @@ func (e *Engine) nudgeSubmitResult(ctx context.Context, def *Workflow, inst *Ins
 		fmt.Sprintf("Required fields: %v.\n\n", state.OnEnter.Capture.Schema) +
 		"Call the submit_result tool — do NOT return the JSON as text.\n\n" +
 		"--- Previous output ---\n" + prevOutput + "\n--- End previous output ---"
+	// The nudge is a fresh session — the agent has no prior context, so the prompt
+	// is a direct imperative to call the tool with its result.
+	effModel, merr := e.effectiveModel(inst, state.OnEnter, nil)
+	if merr != nil {
+		return nil, false
+	}
 	res, err := e.runner.Run(ctx, StepRequest{
 		Prompt:        nudge,
 		CWD:           cwd,
 		AllowedTools:  state.OnEnter.ToolsAllowed,
 		SubagentDepth: 1,
-		Model:         state.OnEnter.Model,
+		Model:         effModel,
 		MCPServers:    effectiveMCPServers(def, state.OnEnter.MCPServers),
 		MaxTurns:      10, // short — just needs to extract and call the tool
 		SystemPrompt:  state.OnEnter.SystemPrompt,
@@ -621,6 +631,36 @@ func effectiveMCPServers(def *Workflow, stepServers []acp.MCPServer) []acp.MCPSe
 		return stepServers
 	}
 	return def.MCPServers
+}
+
+// effectiveModel resolves the session model for a step's agent call, applying
+// the ModelWhen/ModelElse conditional selector when present. The condition is
+// evaluated against the instance context, inputs, and the optional foreach
+// item bind (map of binding name → current item).
+//
+// Semantics (documented on Action.ModelWhen):
+//   - ModelWhen empty → static Model (the pre-existing behaviour).
+//   - ModelWhen set and evaluates true → ModelElse (falls back to Model when
+//     ModelElse is empty, i.e. the default model).
+//   - ModelWhen set and evaluates false → Model.
+//
+// A condition-evaluation error is returned to the caller so it can fail the
+// step loudly rather than silently route to the wrong model.
+func (e *Engine) effectiveModel(inst *Instance, a Action, itemBind map[string]any) (string, error) {
+	if a.ModelWhen == "" {
+		return a.Model, nil
+	}
+	matched, err := evalConditionWithItems(a.ModelWhen, inst.Context, inst.Inputs, itemBind)
+	if err != nil {
+		return "", fmt.Errorf("model_when %q: %w", a.ModelWhen, err)
+	}
+	if matched {
+		if a.ModelElse != "" {
+			return a.ModelElse, nil
+		}
+		return a.Model, nil
+	}
+	return a.Model, nil
 }
 
 // prependPreamble renders the workflow-level preamble (if any) against the
@@ -672,9 +712,9 @@ func (e *Engine) runForeach(ctx context.Context, def *Workflow, inst *Instance, 
 
 	// Run iterations.
 	type iterResult struct {
-		text  string
+		text   string
 		parsed any
-		err   error
+		err    error
 	}
 	results := make([]iterResult, len(items))
 
@@ -699,12 +739,18 @@ func (e *Engine) runForeach(ctx context.Context, def *Workflow, inst *Instance, 
 			extraTools = []agent.Tool{buildSubmitResultTool(slot, fe.Collect.Schema)}
 			rendered = appendSubmitPrompt(rendered, fe.Collect.Schema)
 		}
+		// Resolve the per-item model (ModelWhen/ModelElse route by item).
+		effModel, merr := e.effectiveModel(inst, state.OnEnter, bind)
+		if merr != nil {
+			results[idx].err = merr
+			return
+		}
 		res, runErr := e.runner.Run(ctx, StepRequest{
 			Prompt:        rendered,
 			CWD:           cwd,
 			AllowedTools:  state.OnEnter.ToolsAllowed,
 			SubagentDepth: 1,
-			Model:         state.OnEnter.Model,
+			Model:         effModel,
 			MCPServers:    effectiveMCPServers(def, state.OnEnter.MCPServers),
 			MaxTurns:      state.OnEnter.MaxTurns,
 			SystemPrompt:  state.OnEnter.SystemPrompt,

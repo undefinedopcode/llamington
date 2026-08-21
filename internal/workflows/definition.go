@@ -61,7 +61,7 @@ type InputDef struct {
 
 // CaptureSpec describes how an action's result is written into the context bag.
 type CaptureSpec struct {
-	As   string      `yaml:"as"`   // dotted context path, e.g. context.outdated
+	As    string      `yaml:"as"`    // dotted context path, e.g. context.outdated
 	Parse CaptureMode `yaml:"parse"` // "text" (default) or "json"
 
 	// Schema, when non-empty, validates the parsed JSON value. It is a list of
@@ -101,15 +101,34 @@ type ForeachSpec struct {
 
 // Action is the on_enter body of a state.
 type Action struct {
-	Kind         ActionKind  `yaml:"-"`
-	Prompt       string      `yaml:"prompt"`
+	Kind         ActionKind   `yaml:"-"`
+	Prompt       string       `yaml:"prompt"`
 	Capture      *CaptureSpec `yaml:"capture"`
-	ToolsAllowed []string    `yaml:"tools_allowed"`
+	ToolsAllowed []string     `yaml:"tools_allowed"`
 
 	// Model overrides the session model for this step's child session. When
 	// empty, the child uses the server's default model. The value must match a
 	// name in config.Models (resolved by the SessionRegistry).
 	Model string `yaml:"model"`
+
+	// ModelWhen and ModelElse enable conditional model selection. When ModelWhen
+	// is non-empty, it is evaluated as a condition expression (the same language
+	// as transition when-clauses) against the instance context, inputs, and the
+	// current foreach item (bound as the foreach `as` name). If it evaluates
+	// true, ModelElse is used; otherwise Model is used. This lets a single
+	// fanout step route each item to a different model based on the item's
+	// fields — e.g. triage technical cards to fable and everything else to opus.
+	//
+	// Model (not ModelElse) is the fallback so the common case — a static model
+	// with no condition — keeps working unchanged. When ModelWhen is set and
+	// Model is empty, Model is treated as empty (the default model) and
+	// ModelElse as the conditional model. When ModelWhen is set but ModelElse is
+	// empty, a false condition falls back to Model (possibly the default).
+	// ModelWhen is only meaningful on foreach actions (it is evaluated per item);
+	// on a plain prompt action it is evaluated against the instance with no item
+	// binding, which rarely differs from a static model.
+	ModelWhen string `yaml:"model_when"`
+	ModelElse string `yaml:"model_else"`
 
 	// MCPServers wires additional MCP tool servers into the child session for
 	// this step. nil means "not specified" — the config default applies. An

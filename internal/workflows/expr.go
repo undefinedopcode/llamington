@@ -242,17 +242,45 @@ func (p *parser) parseIdentOrFunc() (any, error) {
 
 	p.skipSpaces()
 	if p.consume("(") {
-		arg, err := p.parsePrimary()
-		if err != nil {
-			return nil, err
-		}
-		p.skipSpaces()
-		if !p.consume(")") {
-			return nil, fmt.Errorf("expected ')' after %s( at pos %d", name, p.pos)
+		// Parse comma-separated or whitespace-separated arguments (each a
+		// primary expression). Comma is conventional but whitespace is tolerated
+		// so `contains(context.labels "bug")` reads naturally.
+		var args []any
+		for {
+			p.skipSpaces()
+			if p.peek() == ')' {
+				p.pos++
+				break
+			}
+			arg, err := p.parsePrimary()
+			if err != nil {
+				return nil, err
+			}
+			args = append(args, arg)
+			p.skipSpaces()
+			if p.consume(")") {
+				break
+			}
+			if p.consume(",") {
+				continue
+			}
+			if p.pos >= len(p.src) {
+				return nil, fmt.Errorf("expected ')' after %s( at pos %d", name, p.pos)
+			}
+			// Not a comma and not ')': whitespace-separated next argument.
+			continue
 		}
 		switch name {
 		case "len":
-			return lengthOf(arg), nil
+			if len(args) != 1 {
+				return nil, fmt.Errorf("len takes 1 argument, got %d", len(args))
+			}
+			return lengthOf(args[0]), nil
+		case "contains":
+			if len(args) != 2 {
+				return nil, fmt.Errorf("contains takes 2 arguments, got %d", len(args))
+			}
+			return p.contains(args[0], args[1]), nil
 		default:
 			return nil, fmt.Errorf("unknown function %q", name)
 		}
@@ -323,7 +351,6 @@ func (p *parser) parseNumber() (any, error) {
 	return n, err
 }
 
-
 // consume checks if the next chars match s and advances past them.
 func (p *parser) consume(s string) bool {
 	if strings.HasPrefix(p.src[p.pos:], s) {
@@ -331,6 +358,64 @@ func (p *parser) consume(s string) bool {
 		return true
 	}
 	return false
+}
+
+// contains reports whether the value on the right is contained in the value on
+// the left. For strings it is a case-insensitive substring match; for a slice
+// it is membership (element equality); for a map it is key presence. String
+// refs (context.*, inputs.*, foreach item refs) are resolved against the
+// parser's bags before matching, so `contains(.card.labels "bug")` inspects the
+// actual labels list rather than a literal path.
+func (p *parser) contains(container, needle any) bool {
+	cont := p.resolveRefValue(container)
+	ndl := p.resolveRefValue(needle)
+	switch c := cont.(type) {
+	case string:
+		return strings.Contains(strings.ToLower(c), strings.ToLower(toStr(ndl)))
+	case []any:
+		for _, el := range c {
+			if equalVal(el, ndl) {
+				return true
+			}
+		}
+		return false
+	case map[string]any:
+		_, ok := c[toStr(ndl)]
+		return ok
+	}
+	return false
+}
+
+// resolveRefValue resolves a value if it is a bare path string (context.*,
+// inputs.*) or a refValue; otherwise returns it unchanged.
+func (p *parser) resolveRefValue(v any) any {
+	if s, ok := v.(refValue); ok {
+		return p.resolveRef(string(s))
+	}
+	if s, ok := v.(string); ok {
+		if strings.HasPrefix(s, "context.") || strings.HasPrefix(s, "inputs.") {
+			return p.resolveRef(s)
+		}
+		// A string that names a foreach item binding resolves to the item.
+		if p.items != nil {
+			if _, isItem := p.items[s]; isItem {
+				return p.items[s]
+			}
+		}
+	}
+	return v
+}
+
+// toStr coerces a value to a string for membership/substring comparison.
+func toStr(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case nil:
+		return ""
+	default:
+		return fmt.Sprintf("%v", x)
+	}
 }
 
 // compare evaluates a binary comparison, resolving string refs against the
@@ -454,6 +539,25 @@ var templateFuncs = template.FuncMap{
 	"upper":   strings.ToUpper,
 	"join":    strings.Join,
 	"default": defaultValue,
+	// contains reports substring membership (strings) or element membership
+	// (slices/maps). Mirrors the expression-language `contains` so templates can
+	// branch on a foreach item's fields, e.g. {{ if contains .card.labels "help" }}.
+	"contains": func(container, needle any) bool {
+		switch c := container.(type) {
+		case string:
+			return strings.Contains(strings.ToLower(c), strings.ToLower(toStr(needle)))
+		case []any:
+			for _, el := range c {
+				if equalVal(el, needle) {
+					return true
+				}
+			}
+		case map[string]any:
+			_, ok := c[toStr(needle)]
+			return ok
+		}
+		return false
+	},
 }
 
 // defaultValue returns dflt if v is nil or empty, otherwise v.

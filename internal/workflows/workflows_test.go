@@ -498,6 +498,142 @@ func TestExprEvaluator(t *testing.T) {
 	}
 }
 
+func TestExprContains(t *testing.T) {
+	ctx := map[string]any{
+		"labels": []any{"fable", "help"},
+		"title":  "fix the shader crash",
+	}
+	inputs := map[string]any{}
+	items := map[string]any{"card": map[string]any{"labels": []any{"bug"}, "title": "physics collision"}}
+
+	tests := []struct {
+		name string
+		expr string
+		ctx  map[string]any
+		in   map[string]any
+		it   map[string]any
+		want bool
+	}{
+		{"substring in title", `contains(context.title "shader")`, ctx, inputs, nil, true},
+		{"no substring", `contains(context.title "sound")`, ctx, inputs, nil, false},
+		{"slice membership", `contains(context.labels "help")`, ctx, inputs, nil, true},
+		{"slice non-member", `contains(context.labels "bug")`, ctx, inputs, nil, false},
+		{"case-insensitive", `contains(context.title "SHADER")`, ctx, inputs, nil, true},
+		{"foreach item slice", `contains(card.labels "bug")`, ctx, inputs, items, true},
+		{"foreach item title", `contains(card.title "physics")`, ctx, inputs, items, true},
+		{"foreach item negative", `contains(card.title "audio")`, ctx, inputs, items, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := evalConditionWithItems(tc.expr, tc.ctx, tc.in, tc.it)
+			if err != nil {
+				t.Fatalf("evalConditionWithItems(%q): %v", tc.expr, err)
+			}
+			if got != tc.want {
+				t.Errorf("evalConditionWithItems(%q) = %v, want %v", tc.expr, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestModelWhenRoutesPerItem(t *testing.T) {
+	def := `
+name: model-when
+context:
+  cards:
+    - {title: "fix shader glow", labels: ["shader"]}
+    - {title: "add help entry", labels: ["help"]}
+states:
+  start:
+    on_enter: { tool: noop }
+    transitions:
+      - to: triage
+  triage:
+    on_enter:
+      prompt: "Triage {{ .card.title }}"
+      model: "opus"
+      model_when: "contains(card.labels \"shader\")"
+      model_else: "fable"
+      foreach:
+        over: "context.cards"
+        as: card
+        parallel: false
+        collect: { as: context.out, parse: text }
+    transitions:
+      - to: done
+  done:
+    terminal: true
+`
+	w, err := Parse([]byte(def))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	r := &captureRunner{}
+	e := NewEngine(DefaultConfig(), r)
+	e.Register(w)
+
+	inst, err := e.Start(context.Background(), StartArgs{Name: "model-when"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitForStatus(t, e, inst.ID, 5*time.Second)
+
+	if len(r.reqs) != 2 {
+		t.Fatalf("expected 2 StepRequests, got %d", len(r.reqs))
+	}
+	// First card carries the "shader" label → model_when true → fable.
+	if r.reqs[0].Model != "fable" {
+		t.Errorf("card 0 Model = %q, want fable", r.reqs[0].Model)
+	}
+	// Second card does not carry "shader" → model_when false → opus.
+	if r.reqs[1].Model != "opus" {
+		t.Errorf("card 1 Model = %q, want opus", r.reqs[1].Model)
+	}
+}
+
+func TestModelWhenParseError(t *testing.T) {
+	def := `
+name: model-when-bad
+context:
+  cards: [{title: "x"}]
+states:
+  start:
+    on_enter: { tool: noop }
+    transitions:
+      - to: triage
+  triage:
+    on_enter:
+      prompt: "Triage {{ .card.title }}"
+      model_when: "contains(.card.labels"
+      model_else: "fable"
+      foreach:
+        over: "context.cards"
+        as: card
+        parallel: false
+        collect: { as: context.out, parse: text }
+    transitions:
+      - to: done
+  done:
+    terminal: true
+`
+	w, err := Parse([]byte(def))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	r := &captureRunner{}
+	e := NewEngine(DefaultConfig(), r)
+	e.Register(w)
+
+	inst, err := e.Start(context.Background(), StartArgs{Name: "model-when-bad"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	final := waitForStatus(t, e, inst.ID, 5*time.Second)
+	if final.Status != StatusFailed {
+		t.Fatalf("status = %s, want failed (malformed model_when should fail the step)", final.Status)
+	}
+}
+
 func TestListAndStatus(t *testing.T) {
 	e := NewEngine(DefaultConfig(), &mockRunner{fallback: "ok"})
 	// No instances initially.
@@ -1327,6 +1463,66 @@ states:
 	}
 }
 
+func TestTemplateContainsFunc(t *testing.T) {
+	def := `
+name: contains-func-test
+context:
+  cards:
+    - {title: "add help for newturtle", labels: ["help"]}
+    - {title: "fix shader glow", labels: ["shader"]}
+states:
+  start:
+    on_enter: { tool: noop }
+    transitions:
+      - to: triage
+  triage:
+    on_enter:
+      prompt: |
+        Card: {{ .card.title }}
+        {{ if contains .card.labels "help" }}HAS_HELP_RULE{{ end }}
+        {{ if contains .card.title "shader" }}HAS_SHADER{{ end }}
+      foreach:
+        over: "context.cards"
+        as: card
+        parallel: false
+        collect: { as: context.out, parse: text }
+    transitions:
+      - to: done
+  done:
+    terminal: true
+`
+	w, err := Parse([]byte(def))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	r := &echoRunner{}
+	e := NewEngine(DefaultConfig(), r)
+	e.Register(w)
+
+	inst, err := e.Start(context.Background(), StartArgs{Name: "contains-func-test"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitForStatus(t, e, inst.ID, 5*time.Second)
+
+	if len(r.calls) != 2 {
+		t.Fatalf("expected 2 calls, got %d", len(r.calls))
+	}
+	// First card: help label → HAS_HELP_RULE, no shader in title.
+	if !strings.Contains(r.calls[0], "HAS_HELP_RULE") {
+		t.Errorf("card 0 prompt should contain HAS_HELP_RULE, got: %s", r.calls[0])
+	}
+	if strings.Contains(r.calls[0], "HAS_SHADER") {
+		t.Errorf("card 0 prompt should NOT contain HAS_SHADER, got: %s", r.calls[0])
+	}
+	// Second card: shader in title → HAS_SHADER, no help label.
+	if !strings.Contains(r.calls[1], "HAS_SHADER") {
+		t.Errorf("card 1 prompt should contain HAS_SHADER, got: %s", r.calls[1])
+	}
+	if strings.Contains(r.calls[1], "HAS_HELP_RULE") {
+		t.Errorf("card 1 prompt should NOT contain HAS_HELP_RULE, got: %s", r.calls[1])
+	}
+}
 // recordingNotifier is a test Notifier that records each Enqueue call.
 type recordingNotifier struct {
 	mu       sync.Mutex

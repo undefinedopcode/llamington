@@ -205,6 +205,13 @@ type Model struct {
 	contextTokens    int // Estimated tokens used
 	contextMaxTokens int // Max context size
 
+	// liveModel is the friendly label of the currently active model as reported
+	// by the server via context_info updates. It is set so the status line and
+	// banner stay correct after a server-side /model switch, which updates the
+	// agent in place and never touches m.config. Empty until the server first
+	// reports it; callers fall back to m.config.ActiveModel().
+	liveModel string
+
 	// Listener guard: ensures only one goroutine reads teaChan at a time.
 	// Without this, every Update() call spawns a new blocking goroutine,
 	// leaking thousands of goroutines over a session and causing GC freezes.
@@ -1229,6 +1236,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.client = msg.Client
 		}
 		m.config.SetActiveModel(msg.ModelIndex)
+		// A fresh client/session starts with the newly selected model; reset the
+		// live label so it reflects m.config until the new server reports in.
+		m.liveModel = ""
 		m.sessionID = msg.SessionID
 		m.connected = true
 		m.commands = m.client.Commands() // Refresh commands for new connection
@@ -1460,6 +1470,28 @@ func (m Model) scheduleCopyFlashClear() tea.Cmd {
 		return CopyFlashClearMsg{}
 	})
 }
+
+// displayModelName returns the friendly label to show for the active model. It
+// prefers the live model spec reported by the server via context_info (which
+// stays current across server-side /model switches), resolving it to the
+// configured Name when possible. Falls back to config.ActiveModel().Name when
+// the server hasn't reported yet (e.g. before the first turn).
+func (m Model) displayModelName() string {
+	if m.liveModel != "" {
+		// Prefer the friendly Name from config; fall back to the raw spec.
+		for _, mc := range m.config.Models {
+			if mc.Model == m.liveModel || mc.Name == m.liveModel {
+				if mc.Name != "" {
+					return mc.Name
+				}
+				return mc.Model
+			}
+		}
+		return m.liveModel
+	}
+	return m.config.ActiveModel().Name
+}
+
 
 // copyFlashDuration is how long the "✓ Copied" confirmation stays on screen.
 const copyFlashDuration = 1500 * time.Millisecond
@@ -1747,9 +1779,14 @@ func (m *Model) handleSessionUpdate(update acp.SessionUpdate) bool {
 
 	case acp.UpdateTypeContextInfo:
 		// Token counts only affect the status line, which View redraws every
-		// frame anyway — no transcript re-render needed.
+		// frame anyway — no transcript re-render needed. The Model field lets the
+		// status line / banner reflect a server-side /model switch, which swaps
+		// the agent's provider in place and never touches m.config.
 		m.contextTokens = update.EstimatedTokens
 		m.contextMaxTokens = update.MaxTokens
+		if update.Model != "" {
+			m.liveModel = update.Model
+		}
 		return false
 
 	case acp.UpdateTypePlanUpdate:

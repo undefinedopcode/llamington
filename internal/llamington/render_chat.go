@@ -594,8 +594,8 @@ func (m Model) renderBanner() string {
 	version := m.styles.BannerVersion.Render("v" + Version)
 	labelStyle := m.styles.BannerVersion
 
-	activeModel := m.config.ActiveModel()
-	model := m.styles.BannerModel.Render(activeModel.Name)
+	activeModel := m.displayModelName()
+	model := m.styles.BannerModel.Render(activeModel)
 	cwd := m.styles.BannerDir.Render(m.cwd)
 	tipStyle := m.styles.BannerTip.Render("💡 " + tip)
 
@@ -673,9 +673,9 @@ func (m Model) renderStatus() string {
 		rightParts = append(rightParts, fmt.Sprintf("↑ %d%%", pct))
 	}
 	if m.connected {
-		activeModel := m.config.ActiveModel()
-		if activeModel.Name != "" {
-			rightParts = append(rightParts, activeModel.Name)
+		activeModel := m.displayModelName()
+		if activeModel != "" {
+			rightParts = append(rightParts, activeModel)
 		}
 		if m.gitBranch != "" {
 			rightParts = append(rightParts, m.gitBranch)

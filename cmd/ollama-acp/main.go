@@ -11,6 +11,7 @@ import (
 
 	"github.com/undefinedopcode/ollama-acp/internal/artifacts"
 	"github.com/undefinedopcode/ollama-acp/internal/bridge"
+	"github.com/undefinedopcode/ollama-acp/internal/browser"
 	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/internal/core"
 	"github.com/undefinedopcode/ollama-acp/internal/cron"
@@ -170,6 +171,26 @@ func main() {
 			}
 			engine.SetWorkflowStore(wfEngine)
 		}
+	}
+
+	// Enable the built-in browser.* tools by injecting a shared browser-control
+	// manager, unless the config disables it. The manager launches a dedicated,
+	// headless Chrome instance on the first Open (idempotent thereafter). The
+	// stdio path has no HTTP server, so screenshots are written to temp files
+	// whose absolute paths are returned to the host. Close kills Chrome and
+	// removes the ephemeral profile dir.
+	var browserMgr *browser.Manager
+	if cfg.Browser != nil && cfg.Browser.Enabled {
+		browserMgr = browser.NewManager(cfg.Browser.ToBrowser())
+		if err := browserMgr.Open(context.Background(), ""); err != nil {
+			slog.Warn("browser manager open failed", "error", err)
+			browserMgr = nil
+		} else {
+			engine.SetBrowserStore(browserMgr)
+		}
+	}
+	if browserMgr != nil {
+		defer browserMgr.Close()
 	}
 
 	// Setup context with cancellation

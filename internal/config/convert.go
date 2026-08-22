@@ -1,8 +1,11 @@
 package config
 
 import (
+	"os"
+
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
 	"github.com/undefinedopcode/ollama-acp/internal/artifacts"
+	"github.com/undefinedopcode/ollama-acp/internal/browser"
 	"github.com/undefinedopcode/ollama-acp/internal/cron"
 	"github.com/undefinedopcode/ollama-acp/internal/memory"
 	"github.com/undefinedopcode/ollama-acp/internal/rag"
@@ -132,6 +135,26 @@ func (c *WorkflowsConfig) ToWorkflows() workflows.Config {
 		Enabled:       c.Enabled,
 		Dir:           c.Dir,
 		MaxConcurrent: c.MaxConcurrent,
+	}
+}
+
+// ToBrowser converts the unified browser settings into the internal
+// browser.Config. Returns the zero config for a nil receiver.
+func (c *BrowserConfig) ToBrowser() browser.Config {
+	if c == nil {
+		return browser.Config{}
+	}
+	return browser.Config{
+		Enabled:           c.Enabled,
+		ChromePath:        c.ChromePath,
+		Headless:          c.Headless,
+		UserDataDir:       c.UserDataDir,
+		ViewportWidth:     c.ViewportWidth,
+		ViewportHeight:    c.ViewportHeight,
+		NavTimeoutMs:      c.NavTimeoutMs,
+		EvaluateTimeoutMs: c.EvaluateTimeoutMs,
+		ScreenshotDir:     c.ScreenshotDir,
+		Headed:            os.Getenv("BROWSER_HEADED") != "",
 	}
 }
 

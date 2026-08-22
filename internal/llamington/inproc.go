@@ -54,6 +54,16 @@ func WithWorkflowStore(s bridge.WorkflowStore) InProcessOption {
 	return func(e *core.Engine) { e.SetWorkflowStore(s) }
 }
 
+// WithBrowserStore injects a shared browser-control manager into the
+// in-process engine so the bridge's built-in browser.* tools are enabled
+// (driving a dedicated Chrome instance over CDP). Pass nil (or omit the
+// option) to leave the browser tools disabled. The engine does not own the
+// store; the caller is responsible for its lifecycle (call Close to kill
+// Chrome and remove the ephemeral profile dir).
+func WithBrowserStore(s bridge.BrowserStore) InProcessOption {
+	return func(e *core.Engine) { e.SetBrowserStore(s) }
+}
+
 // WithExtraToolProvider injects a lookup function for in-process extra tools
 // (e.g. the workflow engine's submit_result validator) that the subagent runner
 // registers under a tag. The bridge's SetupSession calls it to append extra

@@ -77,6 +77,15 @@ type Engine struct {
 	// SetWorkflowStore before Bind/Serve.
 	workflowStore bridge.WorkflowStore
 
+	// browserStore, when set before Bind, is injected into the bridge so the
+	// built-in browser.* tools can drive a dedicated, plugin-owned Chrome
+	// instance over CDP. It is a bridge.BrowserStore (interface) so core never
+	// imports the concrete *browser.Manager — mirroring the other seams. The
+	// composition root constructs the shared manager and calls SetBrowserStore
+	// before Bind/Serve. The engine does not own the store; the caller is
+	// responsible for its lifecycle (calling Close to kill the Chrome process).
+	browserStore bridge.BrowserStore
+
 	// extraToolProvider, when set before Bind, is injected into the bridge so
 	// SetupSession can look up in-process tool closures registered by the
 	// subagent runner (e.g. the workflow engine's submit_result validator) and
@@ -156,6 +165,14 @@ func (e *Engine) SetCronScheduler(s bridge.CronScheduler) { e.cronScheduler = s 
 // are desired.
 func (e *Engine) SetWorkflowStore(s bridge.WorkflowStore) { e.workflowStore = s }
 
+// SetBrowserStore injects the shared browser-control manager so the bridge's
+// built-in browser.* tools can drive a dedicated Chrome instance over CDP. It
+// must be called before Bind/Serve. Pass nil to disable the browser tools (no
+// Chrome process is launched). The engine does not own the store; the caller
+// is responsible for its lifecycle (call Close to kill Chrome and remove the
+// ephemeral profile dir).
+func (e *Engine) SetBrowserStore(s bridge.BrowserStore) { e.browserStore = s }
+
 // SetExtraToolProvider injects a lookup function for in-process extra tools
 // registered by the subagent runner. The bridge calls it during SetupSession
 // to append workflow-injected tools (e.g. submit_result) after the allowlist
@@ -182,6 +199,7 @@ func (e *Engine) Bind(handler *transport.Handler) {
 		ArtifactStore:     e.artifactStore,
 		CronScheduler:    e.cronScheduler,
 		WorkflowStore:      e.workflowStore,
+		BrowserStore:       e.browserStore,
 		ExtraToolProvider:  e.extraToolProvider,
 		// EnqueueFunc lets the bridge build a per-session workflows.Notifier
 		// that delivers workflow completion/failure/cancel messages back to

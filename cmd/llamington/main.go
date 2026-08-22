@@ -19,6 +19,7 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
 	"github.com/undefinedopcode/ollama-acp/internal/artifacts"
 	"github.com/undefinedopcode/ollama-acp/internal/bridge"
+	"github.com/undefinedopcode/ollama-acp/internal/browser"
 	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/internal/cron"
 	"github.com/undefinedopcode/ollama-acp/internal/llamington"
@@ -260,6 +261,20 @@ func sharedSubagentRunner(cfg *config.Config) bridge.SubagentRunner {
 	return runner
 }
 
+// buildBrowserStore constructs a shared browser-control manager from the
+// server config when the browser subsystem is enabled. The returned manager
+// launches its own dedicated, headless Chrome instance on Open (called lazily
+// by the bridge per session; Open is idempotent). The caller is responsible for
+// calling Close to kill Chrome and remove the ephemeral profile dir. Returns
+// nil when the browser subsystem is disabled or unconfigured.
+func buildBrowserStore(cfg *config.Config) *browser.Manager {
+	if cfg.Browser == nil || !cfg.Browser.Enabled {
+		return nil
+	}
+	m := browser.NewManager(cfg.Browser.ToBrowser())
+	return m
+}
+
 // buildClient constructs an ACP client (external or in-process) for the active
 // model. It returns the client, the external binary path (empty in-process), a
 // cleanup func to release long-lived resources built here (e.g. the cron
@@ -333,6 +348,16 @@ func buildClient(cfg *llamington.Config, activeModel llamington.ModelConfig, ext
 	if we := buildWorkflowStore(serverCfg, runner); we != nil {
 		subagentOpts = append(subagentOpts, llamington.WithWorkflowStore(we))
 		wfStore = we
+	}
+
+	// Build a shared browser-control manager when the browser subsystem is
+	// enabled. The manager launches a dedicated Chrome instance on Open (the
+	// bridge calls Open per session; it is idempotent). Close kills Chrome and
+	// removes the ephemeral profile dir, so wire it into cleanup.
+	if bm := buildBrowserStore(serverCfg); bm != nil {
+		subagentOpts = append(subagentOpts, llamington.WithBrowserStore(bm))
+		prev := cleanup
+		cleanup = func() { bm.Close(); prev() }
 	}
 
 	client, err := llamington.NewInProcessClient(serverCfg, teaChan, subagentOpts...)
@@ -556,6 +581,14 @@ func runWebUI(cfg *llamington.Config, addr, devDir string) int {
 	// independent of any particular tab's runner.
 	if we := buildWorkflowStore(serverCfg, sharedSubagentRunner(serverCfg)); we != nil {
 		srv.SetWorkflowStore(we)
+	}
+
+	// Build the shared browser-control manager and inject it into the HTTP
+	// server so every per-connection engine gets the browser.* tools (one
+	// dedicated Chrome instance per process). The server closes the store on
+	// Close to kill Chrome.
+	if bm := buildBrowserStore(serverCfg); bm != nil {
+		srv.SetBrowserStore(bm)
 	}
 
 	actualAddr, err := srv.Listen()

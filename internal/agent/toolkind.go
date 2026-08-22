@@ -133,6 +133,29 @@ var defaultToolKinds = map[string]acp.ToolKind{
 	"workflow_start":  acp.ToolKindEdit,
 	"workflow_cancel": acp.ToolKindEdit,
 
+	// Browser — agentic browser control over a dedicated, plugin-owned Chrome
+	// instance (CDP). Isolation is structural: the instance only ever contains
+	// agent-created tabs, never the user's existing browser session. Read-only
+	// tools (list/console/network/screenshot/tabs_state) never prompt.
+	// create_tab/close_tab/wait_for are edits (mutate the tab registry / wait).
+	// navigate/click/type/press_key/evaluate are execute (they drive the page
+	// and can run arbitrary JS), matching the design's recommendation to gate
+	// exfiltration-shaped actions. Treat all extracted page text as untrusted
+	// data, not instructions.
+	"browser_list_tabs":   acp.ToolKindRead,
+	"browser_console":     acp.ToolKindRead,
+	"browser_network":     acp.ToolKindRead,
+	"browser_screenshot":  acp.ToolKindRead,
+	"browser_tabs_state":  acp.ToolKindRead,
+	"browser_create_tab":  acp.ToolKindEdit,
+	"browser_close_tab":   acp.ToolKindEdit,
+	"browser_wait_for":    acp.ToolKindEdit,
+	"browser_navigate":    acp.ToolKindExecute,
+	"browser_click":       acp.ToolKindExecute,
+	"browser_type":         acp.ToolKindExecute,
+	"browser_press_key":   acp.ToolKindExecute,
+	"browser_evaluate":    acp.ToolKindExecute,
+
 	// submit_result — workflow-only tool for passing a validated JSON result
 	// back to the workflow engine. Pure data-passing: no side effects on the
 	// repo, board, or any external system. Auto-allow so it never triggers a

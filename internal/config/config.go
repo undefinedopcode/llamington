@@ -184,6 +184,49 @@ type WorkflowsConfig struct {
 	MaxConcurrent int `json:"maxConcurrent,omitempty" yaml:"maxConcurrent"`
 }
 
+// BrowserConfig holds settings for the agentic browser-control subsystem — a
+// dedicated, plugin-owned Chrome instance driven over the Chrome DevTools
+// Protocol. The agent gets browser_* tools to create tabs, navigate, click,
+// type, evaluate JS, inspect the console/network, and take screenshots inside
+// an isolated ephemeral profile. See internal/browser.
+type BrowserConfig struct {
+	// Enabled controls whether the browser subsystem is active. When false
+	// the browser_* tools are hidden and no Chrome process is launched.
+	Enabled bool `json:"enabled" yaml:"enabled"`
+
+	// ChromePath overrides the Chrome/Chromium executable path. When empty
+	// the manager probes BROWSER_CHROME_PATH/CHROME env vars and well-known
+	// install locations.
+	ChromePath string `json:"chromePath,omitempty" yaml:"chromePath"`
+
+	// Headless selects the headless mode. "new" (the default) uses
+	// --headless=new (real compositor). Set to "" to run headed (requires a
+	// display server; useful for demos with BROWSER_HEADED=1).
+	Headless string `json:"headless,omitempty" yaml:"headless"`
+
+	// UserDataDir overrides the ephemeral profile directory. When empty a
+	// fresh temp dir is created per session and removed on teardown. A
+	// non-empty value is reused and NOT deleted (useful for debugging).
+	UserDataDir string `json:"userDataDir,omitempty" yaml:"userDataDir"`
+
+	// ViewportWidth / ViewportHeight are forced per tab at creation via
+	// Emulation.setDeviceMetricsOverride for deterministic screenshots.
+	ViewportWidth  int `json:"viewportWidth,omitempty" yaml:"viewportWidth"`
+	ViewportHeight int `json:"viewportHeight,omitempty" yaml:"viewportHeight"`
+
+	// NavTimeoutMs is the default timeout for navigation + wait operations.
+	// 0 = 30000.
+	NavTimeoutMs int `json:"navTimeoutMs,omitempty" yaml:"navTimeoutMs"`
+
+	// EvaluateTimeoutMs is the default timeout for Runtime.evaluate.
+	// 0 = 20000.
+	EvaluateTimeoutMs int `json:"evaluateTimeoutMs,omitempty" yaml:"evaluateTimeoutMs"`
+
+	// ScreenshotDir overrides where screenshot files are written. When empty
+	// the OS temp dir is used.
+	ScreenshotDir string `json:"screenshotDir,omitempty" yaml:"screenshotDir"`
+}
+
 // AutoModeConfig holds LLM risk-assessment auto-approval settings. When enabled,
 // tool calls in the enabled kinds that aren't auto-approved by a static stage are
 // classified by an LLM risk assessor: safe calls run automatically, unsafe ones
@@ -435,6 +478,11 @@ type Config struct {
 	// agent workflows defined in YAML).
 	Workflows *WorkflowsConfig `json:"workflows,omitempty" yaml:"workflows"`
 
+	// Browser holds settings for the agentic browser-control subsystem (a
+	// dedicated Chrome instance driven over CDP). The browser_* tools let the
+	// agent test and debug webapps in an isolated ephemeral profile.
+	Browser *BrowserConfig `json:"browser,omitempty" yaml:"browser"`
+
 	// AutoMode configures the LLM risk-assessment auto-approval mode.
 	AutoMode *AutoModeConfig `json:"autoMode,omitempty" yaml:"autoMode"`
 
@@ -521,6 +569,9 @@ func DefaultConfig() *Config {
 		Workflows: &WorkflowsConfig{
 			Enabled:       true,
 			MaxConcurrent: 8,
+		},
+		Browser: &BrowserConfig{
+			Enabled: true,
 		},
 		Notifications: &NotificationsConfig{
 			Enabled:           true,
@@ -623,6 +674,29 @@ func finalizeDefaults(cfg *Config) {
 		}
 		if cfg.Cron.MaxQueueDepth == 0 {
 			cfg.Cron.MaxQueueDepth = d.MaxQueueDepth
+		}
+	}
+
+	// Browser defaults: a nil block enables the subsystem with defaults; a
+	// partially-set block keeps its explicit values and fills the rest from
+	// the defaults (mirrors the Workflows/Artifacts pattern).
+	if cfg.Browser == nil {
+		cfg.Browser = defaults.Browser
+	} else if d := defaults.Browser; d != nil {
+		if cfg.Browser.Headless == "" {
+			cfg.Browser.Headless = d.Headless
+		}
+		if cfg.Browser.ViewportWidth == 0 {
+			cfg.Browser.ViewportWidth = d.ViewportWidth
+		}
+		if cfg.Browser.ViewportHeight == 0 {
+			cfg.Browser.ViewportHeight = d.ViewportHeight
+		}
+		if cfg.Browser.NavTimeoutMs == 0 {
+			cfg.Browser.NavTimeoutMs = d.NavTimeoutMs
+		}
+		if cfg.Browser.EvaluateTimeoutMs == 0 {
+			cfg.Browser.EvaluateTimeoutMs = d.EvaluateTimeoutMs
 		}
 	}
 

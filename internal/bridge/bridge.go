@@ -22,6 +22,7 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/agent"
 	"github.com/undefinedopcode/ollama-acp/internal/artifacts"
 	"github.com/undefinedopcode/ollama-acp/internal/authz"
+	"github.com/undefinedopcode/ollama-acp/internal/browser"
 	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/internal/cron"
 	"github.com/undefinedopcode/ollama-acp/internal/memory"
@@ -86,6 +87,12 @@ type BridgeConfig struct {
 	// workflow tools are still registered but prompt-action states fail at run
 	// time (noop/router workflows still work). Nil hides the workflow tools.
 	WorkflowStore WorkflowStore
+
+	// BrowserStore, when non-nil, enables the built-in browser.* tools that
+	// drive a dedicated, plugin-owned Chrome instance over CDP. The composition
+	// root constructs the shared *browser.Manager and injects it here. Nil
+	// hides the browser tools (no Chrome process is launched).
+	BrowserStore BrowserStore
 
 	// ExtraToolProvider, when non-nil, lets SetupSession look up in-process
 	// tool closures (registered by the subagent runner under a UUID tag) and
@@ -198,6 +205,13 @@ type Bridge struct {
 	// BridgeConfig.WorkflowStore. Step execution reuses the subagent runner.
 	// Nil hides the workflow tools.
 	workflowStore WorkflowStore
+
+	// browserStore, when non-nil, backs the built-in browser.* tools that
+	// drive a dedicated, plugin-owned Chrome instance over CDP. It is a shared
+	// instance (one per process) injected by the composition root via
+	// BridgeConfig.BrowserStore. Nil hides the browser tools (and no Chrome
+	// process is launched).
+	browserStore BrowserStore
 
 	// extraToolProvider, when non-nil, lets SetupSession look up in-process
 	// tool closures by tag (registered by the subagent runner) and append them
@@ -433,6 +447,42 @@ type WorkflowStore interface {
 	Cancel(ctx context.Context, id string) error
 }
 
+// BrowserStore is the bridge-side interface for the agentic browser-control
+// subsystem. It is satisfied by *browser.Manager; the interface lives here (in
+// the bridge package) so the core engine can hold and inject it without
+// importing internal/browser — mirroring the ArtifactStore/CronScheduler/
+// WorkflowStore seams. The bridge uses it to build the browser_* tools.
+//
+// The methods mirror *browser.Manager one-for-one; see internal/browser for the
+// behavioural contract (notably that the tab registry is the trust boundary:
+// only plugin-created tabs are addressable).
+type BrowserStore interface {
+	// Open launches the dedicated Chrome instance and connects the CDP
+	// client. Idempotent; a successful Open is a no-op on repeat calls.
+	Open(ctx context.Context, projectDir string) error
+	// Enabled reports whether the store is usable.
+	Enabled() bool
+	// Status returns a short diagnostic string.
+	Status() string
+	// Close stops the CDP client, kills the Chrome process, and removes the
+	// ephemeral profile dir.
+	Close() error
+
+	CreateTab(ctx context.Context, url string) (*browser.Tab, error)
+	ListTabs() []*browser.Tab
+	CloseTab(ctx context.Context, tabID string) error
+	Navigate(ctx context.Context, tabID, url, waitUntil string) (*browser.NavResult, error)
+	Click(ctx context.Context, tabID, selector string, x, y float64) error
+	Type(ctx context.Context, tabID, selector, text string, clear bool) error
+	PressKey(ctx context.Context, tabID, key string) error
+	Evaluate(ctx context.Context, tabID, expression string, awaitPromise bool) (string, error)
+	WaitFor(ctx context.Context, tabID string, cond browser.WaitForCondition, timeoutMs int) error
+	Console(tabID, level string, clear bool, limit int) ([]browser.ConsoleEntry, int, error)
+	Network(tabID, filter string, failedOnly bool, limit int) ([]browser.NetworkEntry, int, error)
+	Screenshot(ctx context.Context, tabID string, fullPage bool, selector, format string, quality int) (string, error)
+	TabsState() []browser.TabState
+}
+
 // planReminderInterval is the cadence for re-appending the plan reminder: the
 // reminder is appended at most once per this many tool results while the plan
 // is unchanged. A plan change (or a result that doesn't yet echo the plan)
@@ -477,6 +527,7 @@ func NewBridge(handler *transport.Handler, cfg BridgeConfig) *Bridge {
 		artifactStore:      cfg.ArtifactStore,
 		cronScheduler:      cfg.CronScheduler,
 		workflowStore:      cfg.WorkflowStore,
+		browserStore:       cfg.BrowserStore,
 		extraToolProvider:  cfg.ExtraToolProvider,
 		enqueueFunc:        cfg.EnqueueFunc,
 	}
@@ -982,6 +1033,36 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 				b.createWorkflowStatusTool(b.workflowStore),
 				b.createWorkflowListTool(b.workflowStore),
 				b.createWorkflowCancelTool(b.workflowStore),
+			)
+		}
+	}
+
+	// Initialize the agentic browser-control subsystem if a shared store was
+	// injected. The store is shared process-wide (one Chrome instance per
+	// process); Open is idempotent so per-session calls are safe. The tab
+	// registry is per-manager (process) — concurrent sessions share the same
+	// Chrome instance and tab id space, which is acceptable for a dev tool
+	// (the agent in each session only addresses its own tab ids).
+	if b.browserStore != nil && b.browserStore.Enabled() {
+		if err := b.browserStore.Open(ctx, sess.CWD); err != nil {
+			slog.Warn("browser initialization failed", "error", err)
+		}
+		if b.browserStore.Enabled() {
+			slog.Debug("browser enabled for session", "session", sess.ID, "status", b.browserStore.Status())
+			tools = append(tools,
+				b.createBrowserCreateTabTool(b.browserStore),
+				b.createBrowserListTabsTool(b.browserStore),
+				b.createBrowserCloseTabTool(b.browserStore),
+				b.createBrowserNavigateTool(b.browserStore),
+				b.createBrowserClickTool(b.browserStore),
+				b.createBrowserTypeTool(b.browserStore),
+				b.createBrowserPressKeyTool(b.browserStore),
+				b.createBrowserEvaluateTool(b.browserStore),
+				b.createBrowserWaitForTool(b.browserStore),
+				b.createBrowserConsoleTool(b.browserStore),
+				b.createBrowserNetworkTool(b.browserStore),
+				b.createBrowserScreenshotTool(b.browserStore),
+				b.createBrowserTabsStateTool(b.browserStore),
 			)
 		}
 	}

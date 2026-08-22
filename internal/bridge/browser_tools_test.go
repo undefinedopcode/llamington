@@ -1,0 +1,185 @@
+package bridge
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/undefinedopcode/ollama-acp/internal/agent"
+	"github.com/undefinedopcode/ollama-acp/internal/browser"
+)
+
+// fakeBrowserStore is an in-memory BrowserStore for testing the tool builders
+// without launching Chrome. It records the last call per method.
+type fakeBrowserStore struct {
+	enabled    bool
+	openErr    error
+	tabs       []*browser.Tab
+	created    []string
+	closed     []string
+	navigated  []string
+	evaluated  []string
+	clicked    []string
+	typed      []string
+	pressed    []string
+	screenshots []string
+	consoleOut []browser.ConsoleEntry
+	networkOut []browser.NetworkEntry
+}
+
+func (f *fakeBrowserStore) Open(context.Context, string) error { return f.openErr }
+func (f *fakeBrowserStore) Enabled() bool                       { return f.enabled }
+func (f *fakeBrowserStore) Status() string                      { return "fake" }
+func (f *fakeBrowserStore) Close() error                        { return nil }
+
+func (f *fakeBrowserStore) CreateTab(_ context.Context, url string) (*browser.Tab, error) {
+	id := "t" + itoa(len(f.created)+1)
+	tab := &browser.Tab{ID: id, URL: url, Title: "fake"}
+	f.created = append(f.created, id)
+	f.tabs = append(f.tabs, tab)
+	return tab, nil
+}
+func (f *fakeBrowserStore) ListTabs() []*browser.Tab { return f.tabs }
+func (f *fakeBrowserStore) CloseTab(_ context.Context, id string) error {
+	f.closed = append(f.closed, id)
+	for i, t := range f.tabs {
+		if t.ID == id {
+			f.tabs = append(f.tabs[:i], f.tabs[i+1:]...)
+		}
+	}
+	return nil
+}
+func (f *fakeBrowserStore) Navigate(_ context.Context, id, url, w string) (*browser.NavResult, error) {
+	f.navigated = append(f.navigated, id+":"+url)
+	return &browser.NavResult{URL: url, Status: 200, Title: "fake"}, nil
+}
+func (f *fakeBrowserStore) Click(_ context.Context, id, sel string, x, y float64) error {
+	f.clicked = append(f.clicked, id)
+	return nil
+}
+func (f *fakeBrowserStore) Type(_ context.Context, id, sel, text string, clear bool) error {
+	f.typed = append(f.typed, id)
+	return nil
+}
+func (f *fakeBrowserStore) PressKey(_ context.Context, id, key string) error {
+	f.pressed = append(f.pressed, id)
+	return nil
+}
+func (f *fakeBrowserStore) Evaluate(_ context.Context, id, expr string, await bool) (string, error) {
+	f.evaluated = append(f.evaluated, id)
+	return "42", nil
+}
+func (f *fakeBrowserStore) WaitFor(_ context.Context, id string, _ browser.WaitForCondition, _ int) error {
+	return nil
+}
+func (f *fakeBrowserStore) Console(id, _ string, _ bool, _ int) ([]browser.ConsoleEntry, int, error) {
+	return f.consoleOut, len(f.consoleOut), nil
+}
+func (f *fakeBrowserStore) Network(id, _ string, _ bool, _ int) ([]browser.NetworkEntry, int, error) {
+	return f.networkOut, len(f.networkOut), nil
+}
+func (f *fakeBrowserStore) Screenshot(_ context.Context, id string, _ bool, _ string, _ string, _ int) (string, error) {
+	f.screenshots = append(f.screenshots, id)
+	return "/tmp/fake.jpg", nil
+}
+func (f *fakeBrowserStore) TabsState() []browser.TabState {
+	out := make([]browser.TabState, len(f.tabs))
+	for i, t := range f.tabs {
+		out[i] = browser.TabState{ID: t.ID, URL: t.URL, Title: t.Title}
+	}
+	return out
+}
+
+func itoa(n int) string {
+	// tiny itoa to avoid importing strconv just for the fake.
+	if n == 0 {
+		return "0"
+	}
+	var b []byte
+	for n > 0 {
+		b = append([]byte{byte('0' + n%10)}, b...)
+		n /= 10
+	}
+	return string(b)
+}
+
+// TestBrowserToolsRegistered verifies the thirteen browser_* tools are built
+// with the expected names and that a couple of handlers exercise the store.
+func TestBrowserToolsRegistered(t *testing.T) {
+	store := &fakeBrowserStore{enabled: true, tabs: []*browser.Tab{}}
+	b := NewBridge(nil, BridgeConfig{Model: "ollama:test", BrowserStore: store})
+
+	tools := []agent.Tool{
+		b.createBrowserCreateTabTool(store),
+		b.createBrowserListTabsTool(store),
+		b.createBrowserCloseTabTool(store),
+		b.createBrowserNavigateTool(store),
+		b.createBrowserClickTool(store),
+		b.createBrowserTypeTool(store),
+		b.createBrowserPressKeyTool(store),
+		b.createBrowserEvaluateTool(store),
+		b.createBrowserWaitForTool(store),
+		b.createBrowserConsoleTool(store),
+		b.createBrowserNetworkTool(store),
+		b.createBrowserScreenshotTool(store),
+		b.createBrowserTabsStateTool(store),
+	}
+	want := []string{
+		"browser_create_tab", "browser_list_tabs", "browser_close_tab",
+		"browser_navigate", "browser_click", "browser_type", "browser_press_key",
+		"browser_evaluate", "browser_wait_for", "browser_console",
+		"browser_network", "browser_screenshot", "browser_tabs_state",
+	}
+	for i, w := range want {
+		if tools[i].Name != w {
+			t.Errorf("tool %d name = %q, want %q", i, tools[i].Name, w)
+		}
+		if tools[i].Description == "" {
+			t.Errorf("tool %q has empty description", w)
+		}
+		if len(tools[i].Parameters) == 0 {
+			t.Errorf("tool %q has empty parameters", w)
+		}
+	}
+
+	ctx := context.Background()
+
+	// create_tab
+	out, err := tools[0].Handler(ctx, map[string]any{"url": "http://example.test"})
+	if err != nil {
+		t.Fatalf("create_tab handler: %v", err)
+	}
+	if !strings.Contains(out, "t1") {
+		t.Fatalf("create_tab output %q missing tab id", out)
+	}
+	// list_tabs
+	out, _ = tools[1].Handler(ctx, map[string]any{})
+	if !strings.Contains(out, "1 tab(s)") {
+		t.Fatalf("list_tabs output %q missing count", out)
+	}
+	// navigate
+	out, _ = tools[3].Handler(ctx, map[string]any{"tabId": "t1", "url": "http://example.test"})
+	if !strings.Contains(out, "status: 200") {
+		t.Fatalf("navigate output %q missing status", out)
+	}
+	// evaluate
+	out, _ = tools[7].Handler(ctx, map[string]any{"tabId": "t1", "expression": "6*7"})
+	if out != "42" {
+		t.Fatalf("evaluate output = %q, want 42", out)
+	}
+	// screenshot
+	out, _ = tools[11].Handler(ctx, map[string]any{"tabId": "t1"})
+	if !strings.Contains(out, "/tmp/fake.jpg") {
+		t.Fatalf("screenshot output %q missing path", out)
+	}
+	// close_tab
+	_, _ = tools[2].Handler(ctx, map[string]any{"tabId": "t1"})
+	if len(store.tabs) != 0 {
+		t.Fatalf("close_tab did not remove the tab; remaining=%d", len(store.tabs))
+	}
+
+	// The trust boundary (rejecting unknown tab ids) is enforced by the real
+	// *browser.Manager via resolveTab; the fake store doesn't model it, so we
+	// verify it separately in internal/browser/manager_test.go against a real
+	// Chrome instance.
+}

@@ -45,6 +45,7 @@ type Server struct {
 	upgrader      websocket.Upgrader
 	artifactStore *artifacts.Manager   // shared; serves /artifact/<uuid>
 	workflowStore bridge.WorkflowStore // shared; backs workflow.* tools
+	browserStore  bridge.BrowserStore  // shared; backs browser.* tools (dedicated Chrome)
 	mu            sync.Mutex
 	closed        bool
 }
@@ -147,6 +148,15 @@ func (s *Server) SetWorkflowStore(store bridge.WorkflowStore) {
 	s.workflowStore = store
 }
 
+// SetBrowserStore injects the shared browser-control manager. When set, each
+// per-connection engine gets the browser.* tools driving a dedicated Chrome
+// instance over CDP. Must be called before Listen. The same instance is
+// injected into each engine via engine.SetBrowserStore so all tabs share one
+// Chrome process. The server closes the store on Close to kill Chrome.
+func (s *Server) SetBrowserStore(store bridge.BrowserStore) {
+	s.browserStore = store
+}
+
 // it binds to a random available port on localhost. Returns the actual address
 // the server is listening on.
 func (s *Server) Listen() (string, error) {
@@ -190,6 +200,10 @@ func (s *Server) Close() error {
 		return nil
 	}
 	s.closed = true
+	// Kill the dedicated Chrome instance and remove its ephemeral profile dir.
+	if s.browserStore != nil {
+		_ = s.browserStore.Close()
+	}
 	if s.httpSrv != nil {
 		return s.httpSrv.Close()
 	}
@@ -370,6 +384,17 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	// workflow.* tools. The store is shared across all connections.
 	if s.workflowStore != nil {
 		engine.SetWorkflowStore(s.workflowStore)
+	}
+
+	// Inject the shared browser-control manager so this connection's agent gets
+	// the browser.* tools. The store is shared across all connections (one
+	// dedicated Chrome instance per process); Open is idempotent.
+	if s.browserStore != nil {
+		if err := s.browserStore.Open(context.Background(), ""); err != nil {
+			slog.Warn("browser initialization failed for connection", "error", err)
+		} else {
+			engine.SetBrowserStore(s.browserStore)
+		}
 	}
 
 	// Set up the transport: two io.Pipe pairs connecting the engine to our

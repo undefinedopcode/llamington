@@ -1043,7 +1043,13 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 	// registry is per-manager (process) — concurrent sessions share the same
 	// Chrome instance and tab id space, which is acceptable for a dev tool
 	// (the agent in each session only addresses its own tab ids).
-	if b.browserStore != nil && b.browserStore.Enabled() {
+	//
+	// NOTE: the outer gate must NOT require Enabled() before Open(). Enabled()
+	// reports whether Open has succeeded, so gating on it here would be a
+	// chicken-and-egg that skips Open on the first session and never registers
+	// the browser tools. Call Open unconditionally (it is idempotent) and gate
+	// tool registration on the post-Open Enabled() check.
+	if b.browserStore != nil {
 		if err := b.browserStore.Open(ctx, sess.CWD); err != nil {
 			slog.Warn("browser initialization failed", "error", err)
 		}

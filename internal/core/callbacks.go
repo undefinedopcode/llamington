@@ -66,53 +66,71 @@ func (s *server) buildPromptCallbacks(ctx context.Context, sess *session.Session
 
 	return session.PromptCallbacks{
 		OnToolApproval: func(toolName, toolArgs string) (bool, string, error) {
-			// Bash authorization runs through the internal/authz pipeline, which
-			// encodes the full SEC-4 waterfall in one place: built-in denylist →
-			// prefix allowlist → optional LLM risk assessor → interactive ask.
-			// The denylist runs BEFORE the allowlist so an irreversible command
-			// (rm -rf, dd, mkfs, git push --force, ...) can never be
-			// auto-approved just because a prefix matches. Anything the pipeline
-			// does not resolve to Allow/Deny falls through to the interactive
-			// permission dialog below.
-			if toolName == "bash" {
-				var args struct {
-					Command string `json:"command"`
-					Cwd     string `json:"cwd"`
+			// Authorization runs through the internal/authz pipeline, which
+			// encodes the SEC-4 waterfall in one place: a built-in deny stage →
+			// static allowlist → optional LLM risk assessor → interactive ask.
+			// The deny stage runs BEFORE the allowlist so an irreversible action
+			// (rm -rf, dd, mkfs, git push --force, delete, secret writes, ...)
+			// can never be auto-approved just because a rule matches. Anything
+			// the pipeline does not resolve to Allow/Deny falls through to the
+			// interactive permission dialog below.
+			//
+			// Bash is always eligible for auto mode. Non-bash tools are eligible
+			// only when auto mode is active for the session AND the tool is in
+			// the session's enabled-kinds set (AutoModeEnabledFor).
+			kind := agent.GetToolKindFromName(toolName)
+			eligible := toolName == "bash" || s.bridge.AutoModeEnabledFor(sess.ID, toolName)
+			if eligible {
+				var args map[string]any
+				_ = json.Unmarshal([]byte(toolArgs), &args)
+				req := authz.ToolRequest{
+					Name: toolName,
+					Kind: string(kind),
+					Args: args,
+					CWD:  sess.CWD,
 				}
-				if err := json.Unmarshal([]byte(toolArgs), &args); err == nil {
-					cwd := args.Cwd
-					if cwd == "" {
-						cwd = sess.CWD
+				// For bash, parse the structured command/cwd arguments the same
+				// way as before so the shell pipeline sees the exact command.
+				if toolName == "bash" {
+					var b struct {
+						Command string `json:"command"`
+						Cwd     string `json:"cwd"`
 					}
-					pipeline := authz.NewPipeline(
-						authz.WithAllowedPrefixes(sess.AllowedBashPrefixes),
-						authz.WithAssessor(s.bridge.RiskAssessor(sess.ID)),
-					)
-					decision := pipeline.Check(ctx, args.Command, cwd)
-					switch decision.Action {
-					case authz.Allow:
-						slog.Info("bash auto-approved", "command", args.Command, "stage", decision.Stage, "reason", decision.Reason)
-						return true, "", nil
-					case authz.Deny:
-						reason := "Auto-mode denied this command."
-						if decision.Reason != "" {
-							reason = "Auto-mode denied: " + decision.Reason
+					if err := json.Unmarshal([]byte(toolArgs), &b); err == nil {
+						req.Command = b.Command
+						if b.Cwd != "" {
+							req.CWD = b.Cwd
 						}
-						slog.Info("bash auto-denied", "command", args.Command, "stage", decision.Stage, "reason", decision.Reason)
-						// Generate the tool call ID so the denial is tracked
-						// like any other tool result.
-						id := getToolCallID(toolName, toolArgs)
-						s.bridge.SendToolCallUpdate(ctx, sess.ID, acp.ToolCallUpdate{
-							ToolCallID: id,
-							Title:      toolName,
-							Kind:       agent.GetToolKindFromName(toolName),
-							Status:     acp.ToolStatusFailed,
-							RawInput:   json.RawMessage(toolArgs),
-						})
-						return false, reason, nil
-					default: // authz.Ask: fall through to interactive dialog.
-						slog.Info("bash asks user", "command", args.Command, "stage", decision.Stage, "reason", decision.Reason)
 					}
+				}
+				pipeline := authz.NewPipeline(
+					authz.WithAllowedPrefixes(sess.AllowedBashPrefixes),
+					authz.WithAssessor(s.bridge.RiskAssessor(sess.ID)),
+				)
+				decision := pipeline.Check(ctx, req)
+				switch decision.Action {
+				case authz.Allow:
+					slog.Info("tool auto-approved", "tool", toolName, "stage", decision.Stage, "reason", decision.Reason)
+					return true, "", nil
+				case authz.Deny:
+					reason := "Auto-mode denied this call."
+					if decision.Reason != "" {
+						reason = "Auto-mode denied: " + decision.Reason
+					}
+					slog.Info("tool auto-denied", "tool", toolName, "stage", decision.Stage, "reason", decision.Reason)
+					// Generate the tool call ID so the denial is tracked
+					// like any other tool result.
+					id := getToolCallID(toolName, toolArgs)
+					s.bridge.SendToolCallUpdate(ctx, sess.ID, acp.ToolCallUpdate{
+						ToolCallID: id,
+						Title:      toolName,
+						Kind:       kind,
+						Status:     acp.ToolStatusFailed,
+						RawInput:   json.RawMessage(toolArgs),
+					})
+					return false, reason, nil
+				default: // authz.Ask: fall through to interactive dialog.
+					slog.Info("tool asks user", "tool", toolName, "stage", decision.Stage, "reason", decision.Reason)
 				}
 			}
 

@@ -92,12 +92,15 @@ func TestAutoModeToSession(t *testing.T) {
 		t.Error("nil receiver should yield nil SessionAutoModeConfig")
 	}
 
-	src := &AutoModeConfig{Enabled: false, AssessorModel: "ollama:guard"}
+	src := &AutoModeConfig{Enabled: false, AssessorModel: "ollama:guard", EnabledKinds: []string{"write", "edit"}}
 	got := src.ToSessionConfig()
 	if got == nil {
 		t.Fatal("disabled but configured auto-mode should still forward")
 	}
 	if got.Enabled != false || got.AssessorModel != "ollama:guard" {
 		t.Errorf("ToSessionConfig mismatch: %+v", got)
+	}
+	if len(got.EnabledKinds) != 2 || got.EnabledKinds[0] != "write" || got.EnabledKinds[1] != "edit" {
+		t.Errorf("EnabledKinds not forwarded: %v", got.EnabledKinds)
 	}
 }

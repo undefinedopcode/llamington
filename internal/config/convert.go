@@ -83,6 +83,7 @@ func (c *AutoModeConfig) ToSessionConfig() *acp.SessionAutoModeConfig {
 		TimeoutMs:                c.TimeoutMs,
 		AllowConfidenceThreshold: c.AllowConfidenceThreshold,
 		DenyPatterns:             c.DenyPatterns,
+		EnabledKinds:             c.EnabledKinds,
 	}
 }
 

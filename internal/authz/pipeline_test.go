@@ -14,7 +14,7 @@ type stubAssessor struct {
 	called bool
 }
 
-func (s *stubAssessor) Assess(ctx context.Context, command, cwd string) (Assessment, error) {
+func (s *stubAssessor) Assess(ctx context.Context, req ToolRequest) (Assessment, error) {
 	s.called = true
 	if s.err != nil {
 		return Assessment{}, s.err
@@ -43,7 +43,7 @@ func TestDenylistBeatsPrefixAllowlist(t *testing.T) {
 		if denied, _ := CheckDenylist(cmd); !denied {
 			t.Fatalf("precondition failed: %q should hit the denylist", cmd)
 		}
-		d := p.Check(context.Background(), cmd, "")
+		d := p.Check(context.Background(), bashRequest(cmd, ""))
 		if d.Action == Allow {
 			t.Errorf("%q was auto-approved despite hitting the denylist", cmd)
 		}
@@ -54,7 +54,7 @@ func TestDenylistBeatsPrefixAllowlist(t *testing.T) {
 
 	// A prefix-matching command that is NOT on the denylist is still
 	// auto-approved via the allowlist stage.
-	d := p.Check(context.Background(), "git status", "")
+	d := p.Check(context.Background(), bashRequest("git status", ""))
 	if d.Action != Allow || d.Stage != StageAllowlist {
 		t.Errorf("git status: got action=%s stage=%s, want allow/allowlist", d.Action, d.Stage)
 	}
@@ -168,7 +168,7 @@ func TestPipelineDecisions(t *testing.T) {
 			}
 			p := NewPipeline(opts...)
 
-			d := p.Check(context.Background(), tt.command, "/work")
+			d := p.Check(context.Background(), bashRequest(tt.command, "/work"))
 			if d.Action != tt.wantAction {
 				t.Errorf("action = %s, want %s", d.Action, tt.wantAction)
 			}
@@ -189,10 +189,16 @@ func TestPipelineDecisions(t *testing.T) {
 func TestPipelineNilAssessor(t *testing.T) {
 	var a Assessor // nil interface
 	p := NewPipeline(WithAssessor(a))
-	d := p.Check(context.Background(), "curl https://x", nil2cwd())
+	d := p.Check(context.Background(), bashRequest("curl https://x", ""))
 	if d.Action != Ask || d.Stage != StageDefault {
 		t.Errorf("got action=%s stage=%s, want ask/default", d.Action, d.Stage)
 	}
 }
 
 func nil2cwd() string { return "" }
+
+// bashRequest builds a ToolRequest for a bash command, the common case in the
+// pipeline tests.
+func bashRequest(command, cwd string) ToolRequest {
+	return ToolRequest{Name: "bash", Kind: "execute", Command: command, CWD: cwd}
+}

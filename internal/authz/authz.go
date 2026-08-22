@@ -97,7 +97,7 @@ type Decision struct {
 
 // Pipeline holds the configuration for one authorization waterfall: the prefix
 // allowlist, the optional LLM assessor, and an optional pipeline-level
-// confidence threshold. The denylist is built in and always enforced first.
+// confidence threshold. The deny stages are built in and always enforced first.
 //
 // A Pipeline is cheap to construct; callers typically build one per approval
 // with the session's current prefixes and assessor.
@@ -149,33 +149,50 @@ func NewPipeline(opts ...Option) *Pipeline {
 	return p
 }
 
-// Check runs command through the authorization waterfall and returns the
-// decision, its rationale, and the deciding stage. cwd is passed to the LLM
-// assessor for context and may be empty.
-func (p *Pipeline) Check(ctx context.Context, command, cwd string) Decision {
-	command = strings.TrimSpace(command)
+// Check runs a tool request through the authorization waterfall and returns the
+// decision, its rationale, and the deciding stage.
+//
+// For bash requests the waterfall is the shell denylist → prefix allowlist →
+// LLM assessor → interactive ask. For non-bash tool requests it is the
+// kind-denylist (destructive/sensitive operations) → prefix allowlist (only for
+// bash) → LLM assessor → interactive ask. A deny stage can never be
+// auto-allowed, and every uncertain path fails closed to Ask.
+func (p *Pipeline) Check(ctx context.Context, req ToolRequest) Decision {
+	command := strings.TrimSpace(req.Command)
+	// A request is a bash command iff its name is "bash". This matches the
+	// assessor's branch exactly, so an enabled non-bash tool of kind "execute"
+	// (e.g. task_start) is assessed with the tool-call rules, not the shell
+	// denylist.
+	isBash := req.Name == "bash"
 
-	// Stage 1: built-in denylist. A hit can never be auto-allowed (SEC-4). With
+	// Stage 1: built-in deny stage. A hit can never be auto-allowed (SEC-4). With
 	// an assessor to speak for the block we surface Deny; without one we fall
 	// through to the interactive dialog (Ask), preserving prior behavior.
-	if d := AssessDenylist(command); d.Verdict == VerdictDeny {
+	var denyD Assessment
+	if isBash {
+		denyD = AssessDenylist(command)
+	} else {
+		denyD = AssessKindDeny(req)
+	}
+	if denyD.Verdict == VerdictDeny {
 		if p.assessor != nil {
-			return Decision{Action: Deny, Reason: d.Rationale, Stage: StageDenylist}
+			return Decision{Action: Deny, Reason: denyD.Rationale, Stage: StageDenylist}
 		}
-		return Decision{Action: Ask, Reason: d.Rationale, Stage: StageDenylist}
+		return Decision{Action: Ask, Reason: denyD.Rationale, Stage: StageDenylist}
 	}
 
-	// Stage 2: prefix allowlist. Only reached when the command is not
-	// denylisted, so an allowed prefix can safely auto-approve.
-	if IsCommandAllowed(command, p.prefixes) {
+	// Stage 2: prefix allowlist (bash only). Only reached when the command is not
+	// denied, so an allowed prefix can safely auto-approve. Non-bash tools have no
+	// prefix allowlist stage.
+	if isBash && IsCommandAllowed(command, p.prefixes) {
 		return Decision{Action: Allow, Reason: "matches allowed bash prefix", Stage: StageAllowlist}
 	}
 
-	// Stage 3: LLM assessor (optional). The assessor re-runs the denylist
+	// Stage 3: LLM assessor (optional). The assessor re-runs the deny stages
 	// (including user-supplied extra patterns) and applies its own confidence
 	// threshold internally; it fails closed to Ask on any error.
 	if p.assessor != nil {
-		a, err := p.assessor.Assess(ctx, command, cwd)
+		a, err := p.assessor.Assess(ctx, req)
 		if err != nil {
 			// The assessor contract is to never return an error, but stay
 			// fail-closed if that ever changes.
@@ -197,5 +214,5 @@ func (p *Pipeline) Check(ctx context.Context, command, cwd string) Decision {
 	}
 
 	// Stage 4: nothing approved.
-	return Decision{Action: Ask, Reason: "no authorization stage approved the command", Stage: StageDefault}
+	return Decision{Action: Ask, Reason: "no authorization stage approved the tool call", Stage: StageDefault}
 }

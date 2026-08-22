@@ -180,9 +180,11 @@ type SessionRAGConfig struct {
 }
 
 // SessionAutoModeConfig holds auto-mode settings forwarded from the client.
-// When Enabled is true, bash tool calls that are not auto-approved by the static
-// allowlist (permcheck) are classified by an LLM risk assessor before falling
-// through to the interactive permission dialog.
+// When Enabled is true, tool calls in the enabled kinds that are not
+// auto-approved by a static stage (e.g. the bash prefix allowlist) are
+// classified by an LLM risk assessor before falling through to the interactive
+// permission dialog. The bash tool kind ("bash") is always included by default
+// when EnabledKinds is empty.
 type SessionAutoModeConfig struct {
 	Enabled                  bool     `json:"enabled"`
 	AssessorModel            string   `json:"assessorModel,omitempty"`
@@ -191,6 +193,12 @@ type SessionAutoModeConfig struct {
 	TimeoutMs                int      `json:"timeoutMs,omitempty"`
 	AllowConfidenceThreshold float64  `json:"allowConfidenceThreshold,omitempty"`
 	DenyPatterns             []string `json:"denyPatterns,omitempty"`
+	// EnabledKinds lists the tool names (e.g. "bash", "write", "edit",
+	// "workflow_start", "artifact_create") eligible for LLM auto-approval.
+	// Empty means only "bash" (backwards-compatible default). Destructive tools
+	// (delete, memory_forget, artifact_delete, cron_delete, undo_edit) are
+	// never auto-approved regardless of this list.
+	EnabledKinds []string `json:"enabledKinds,omitempty"`
 }
 
 // SessionVisionProxyConfig holds vision-proxy settings forwarded from the
@@ -208,15 +216,15 @@ type SessionVisionProxyConfig struct {
 
 // NewSessionRequest creates a new session.
 type NewSessionRequest struct {
-	CWD                   string                   `json:"cwd"`
-	MCPServers            []MCPServer              `json:"mcpServers,omitempty"`
-	HiddenTools           []string                 `json:"hiddenTools,omitempty"`
-	AllowedTools          []string                 `json:"allowedTools,omitempty"` // If non-empty, only these tools are advertised.
-	MaxTurns              int                      `json:"maxTurns,omitempty"`
-	RAG                   *SessionRAGConfig        `json:"rag,omitempty"`
-	AllowedBashPrefixes   []string                 `json:"allowedBashPrefixes,omitempty"`
-	AutoMode              *SessionAutoModeConfig   `json:"autoMode,omitempty"`
-	VisionProxy           *SessionVisionProxyConfig `json:"visionProxy,omitempty"`
+	CWD                 string                    `json:"cwd"`
+	MCPServers          []MCPServer               `json:"mcpServers,omitempty"`
+	HiddenTools         []string                  `json:"hiddenTools,omitempty"`
+	AllowedTools        []string                  `json:"allowedTools,omitempty"` // If non-empty, only these tools are advertised.
+	MaxTurns            int                       `json:"maxTurns,omitempty"`
+	RAG                 *SessionRAGConfig         `json:"rag,omitempty"`
+	AllowedBashPrefixes []string                  `json:"allowedBashPrefixes,omitempty"`
+	AutoMode            *SessionAutoModeConfig    `json:"autoMode,omitempty"`
+	VisionProxy         *SessionVisionProxyConfig `json:"visionProxy,omitempty"`
 
 	// SubagentDepth is the nesting depth of this session as a subagent: 0 for a
 	// top-level session, 1 for a subagent spawned by the top level, 2 for a
@@ -425,8 +433,8 @@ const (
 // render the active plan without parsing tool output text. A nil/empty plan
 // (Title == "" and no steps) signals that the plan was cleared.
 type PlanUpdate struct {
-	Title string             `json:"title"`
-	Steps []PlanUpdateStep   `json:"steps"`
+	Title string           `json:"title"`
+	Steps []PlanUpdateStep `json:"steps"`
 }
 
 // PlanUpdateStep is one step in a PlanUpdate.

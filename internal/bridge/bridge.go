@@ -3,8 +3,8 @@ package bridge
 import (
 	"context"
 	cryptorand "crypto/rand"
-	"encoding/hex"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -123,12 +123,12 @@ type Bridge struct {
 	showAllTools      bool
 	// models is the full selectable model list from the unified config, used
 	// by ListConfigModels / SwitchModel to list and switch across providers.
-	models            []config.ModelConfig
-	ragConfig         *rag.Config
-	memoryConfig      *memory.Config
-	claudeCodeConfig  *agent.ClaudeCodeOptions
-	planner           *planner.Planner
-	notifier          *notify.Notifier
+	models           []config.ModelConfig
+	ragConfig        *rag.Config
+	memoryConfig     *memory.Config
+	claudeCodeConfig *agent.ClaudeCodeOptions
+	planner          *planner.Planner
+	notifier         *notify.Notifier
 
 	// riskAssessors holds per-session LLM risk assessors for auto mode.
 	// A nil entry (or absent key) means auto mode is off for that session;
@@ -136,6 +136,10 @@ type Bridge struct {
 	// riskMu guards the map; it can be mutated at runtime by the /auto
 	// command while a prompt's approval callback concurrently reads it.
 	riskAssessors map[string]authz.Assessor
+	// autoModeKinds records, per session, the set of tool names eligible for
+	// LLM auto-approval (empty/absent = bash only). It is written alongside
+	// riskAssessors and read under the same riskMu.
+	autoModeKinds map[string]map[string]bool
 	riskMu        sync.RWMutex
 
 	// visionCaptioners holds per-session image→text captioners for the vision
@@ -168,8 +172,8 @@ type Bridge struct {
 	// limited to the truncated digest in the completion notification. Entries
 	// are evicted FIFO once subagentResultsMax is reached so the map can't
 	// grow unbounded for a long-lived session. subagentResMu guards the map.
-	subagentResults   map[string]*subagentResultEntry
-	subagentResMu     sync.Mutex
+	subagentResults    map[string]*subagentResultEntry
+	subagentResMu      sync.Mutex
 	subagentResultsMax int
 
 	// artifactStore, when non-nil, backs the built-in artifact.* tools that
@@ -451,29 +455,30 @@ func (b *Bridge) init() {
 // NewBridge creates a new bridge.
 func NewBridge(handler *transport.Handler, cfg BridgeConfig) *Bridge {
 	b := &Bridge{
-		handler:           handler,
-		permManager:       NewPermissionManager(handler),
-		model:             cfg.Model,
-		providerURL:       cfg.ProviderURL,
-		apiKey:            cfg.APIKey,
-		contextSize:       cfg.ContextSize,
-		modelContextSizes: cfg.ModelContextSizes,
-		showAllTools:      cfg.ShowAllTools,
-		models:            cfg.Models,
-		notifier:          cfg.Notifier,
-		riskAssessors:     make(map[string]authz.Assessor),
-		visionCaptioners:  make(map[string]agent.VisionCaptioner),
-		reminderState:     make(map[string]*planReminderState),
-		planner:           planner.NewPlanner(),
-		subagentRunner:    cfg.SubagentRunner,
-		maxSubagentDepth:  cfg.MaxSubagentDepth,
-		subagentResults:   make(map[string]*subagentResultEntry),
+		handler:            handler,
+		permManager:        NewPermissionManager(handler),
+		model:              cfg.Model,
+		providerURL:        cfg.ProviderURL,
+		apiKey:             cfg.APIKey,
+		contextSize:        cfg.ContextSize,
+		modelContextSizes:  cfg.ModelContextSizes,
+		showAllTools:       cfg.ShowAllTools,
+		models:             cfg.Models,
+		notifier:           cfg.Notifier,
+		riskAssessors:      make(map[string]authz.Assessor),
+		autoModeKinds:      make(map[string]map[string]bool),
+		visionCaptioners:   make(map[string]agent.VisionCaptioner),
+		reminderState:      make(map[string]*planReminderState),
+		planner:            planner.NewPlanner(),
+		subagentRunner:     cfg.SubagentRunner,
+		maxSubagentDepth:   cfg.MaxSubagentDepth,
+		subagentResults:    make(map[string]*subagentResultEntry),
 		subagentResultsMax: 64,
-		artifactStore:     cfg.ArtifactStore,
-		cronScheduler:     cfg.CronScheduler,
-		workflowStore:     cfg.WorkflowStore,
-		extraToolProvider: cfg.ExtraToolProvider,
-		enqueueFunc:       cfg.EnqueueFunc,
+		artifactStore:      cfg.ArtifactStore,
+		cronScheduler:      cfg.CronScheduler,
+		workflowStore:      cfg.WorkflowStore,
+		extraToolProvider:  cfg.ExtraToolProvider,
+		enqueueFunc:        cfg.EnqueueFunc,
 	}
 	b.init()
 	return b
@@ -1375,6 +1380,24 @@ func (b *Bridge) RiskAssessor(sessionID string) authz.Assessor {
 	return b.riskAssessors[sessionID]
 }
 
+// AutoModeEnabledFor reports whether auto mode is active for the session AND
+// the given tool name is in the session's enabled-kinds set. When no assessor
+// is configured the session is off entirely; when the kinds set is empty it
+// defaults to bash-only. This is the gate the OnToolApproval callback consults
+// to decide whether a non-bash tool call is a candidate for LLM auto-approval.
+func (b *Bridge) AutoModeEnabledFor(sessionID, toolName string) bool {
+	b.riskMu.RLock()
+	defer b.riskMu.RUnlock()
+	if b.riskAssessors[sessionID] == nil {
+		return false
+	}
+	kinds := b.autoModeKinds[sessionID]
+	if len(kinds) == 0 {
+		return toolName == "bash"
+	}
+	return kinds[toolName]
+}
+
 // newAssessorProvider builds an agent.Provider for the risk assessor, using the
 // auto-mode config's model prefix to pick Ollama / OpenAI / Anthropic. It
 // defaults to reusing the bridge's main provider URL/API key when the config
@@ -1427,12 +1450,14 @@ func (b *Bridge) SetAutoMode(sessionID string, cfg *acp.SessionAutoModeConfig, e
 	}
 	b.riskMu.Lock()
 	delete(b.riskAssessors, sessionID)
+	delete(b.autoModeKinds, sessionID)
 	b.riskMu.Unlock()
 	slog.Info("auto mode disabled", "session", sessionID)
 	return nil
 }
 
-// storeAssessor builds an assessor from cfg and stores it under sessionID.
+// storeAssessor builds an assessor from cfg and stores it under sessionID,
+// along with the normalized enabled-kinds set for the session.
 // Caller must have validated cfg has an AssessorModel.
 func (b *Bridge) storeAssessor(sessionID string, cfg *acp.SessionAutoModeConfig) {
 	opts := []authz.AssessorOption{
@@ -1448,6 +1473,7 @@ func (b *Bridge) storeAssessor(sessionID string, cfg *acp.SessionAutoModeConfig)
 		cfg.AssessorModel,
 		opts...,
 	)
+	b.autoModeKinds[sessionID] = authz.NormalizeEnabledKinds(cfg.EnabledKinds)
 	b.riskMu.Unlock()
 }
 
@@ -2647,10 +2673,10 @@ func (b *Bridge) createSubagentTool(sessionID string) agent.Tool {
 					notifySubagentComplete(ef, sid, taskID, runReq.Prompt, res, err)
 				}()
 				ack, _ := json.Marshal(map[string]any{
-					"background":  true,
-					"task_id":     taskID,
-					"status":      "running",
-					"message":     "Subagent launched in the background. A new turn will be delivered here when it completes or fails.",
+					"background": true,
+					"task_id":    taskID,
+					"status":     "running",
+					"message":    "Subagent launched in the background. A new turn will be delivered here when it completes or fails.",
 				})
 				return string(ack), nil
 			}

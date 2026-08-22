@@ -185,9 +185,9 @@ type WorkflowsConfig struct {
 }
 
 // AutoModeConfig holds LLM risk-assessment auto-approval settings. When enabled,
-// bash commands that aren't auto-approved by allowedBashPrefixes are classified
-// by an LLM risk assessor: safe commands run automatically, unsafe ones are
-// blocked, and uncertain ones still prompt. See internal/authz.
+// tool calls in the enabled kinds that aren't auto-approved by a static stage are
+// classified by an LLM risk assessor: safe calls run automatically, unsafe ones
+// are blocked, and uncertain ones still prompt. See internal/authz.
 type AutoModeConfig struct {
 	Enabled                  bool     `json:"enabled" yaml:"enabled"`
 	AssessorModel            string   `json:"assessorModel,omitempty" yaml:"assessorModel"`
@@ -196,6 +196,11 @@ type AutoModeConfig struct {
 	TimeoutMs                int      `json:"timeoutMs,omitempty" yaml:"timeoutMs"`
 	AllowConfidenceThreshold float64  `json:"allowConfidenceThreshold,omitempty" yaml:"allowConfidenceThreshold"`
 	DenyPatterns             []string `json:"denyPatterns,omitempty" yaml:"denyPatterns"`
+	// EnabledKinds lists the tool names eligible for LLM auto-approval (e.g.
+	// "bash", "write", "edit", "workflow_start", "artifact_create"). Empty
+	// means only "bash" (backwards-compatible default). Destructive tools are
+	// never auto-approved regardless of this list.
+	EnabledKinds []string `json:"enabledKinds,omitempty" yaml:"enabledKinds"`
 }
 
 // VisionProxyConfig configures a fallback captioning model used when the active

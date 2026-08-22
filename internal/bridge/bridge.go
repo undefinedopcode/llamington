@@ -738,7 +738,7 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 	// them); the factory's prefix routing still applies.
 	var provider agent.Provider
 	if isClaudeCodeModel(b.model) {
-		opts := agent.ClaudeCodeOptions{Bare: true}
+		opts := agent.ClaudeCodeOptions{}
 		if b.claudeCodeConfig != nil {
 			opts = *b.claudeCodeConfig
 		}
@@ -3130,7 +3130,7 @@ func (b *Bridge) SwitchModel(sess *session.Session, modelSpec string) (string, e
 	// construction so the CLI provider gets its configured options.
 	var provider agent.Provider
 	if isClaudeCodeModel(m.Model) {
-		opts := agent.ClaudeCodeOptions{Bare: true}
+		opts := agent.ClaudeCodeOptions{}
 		if b.claudeCodeConfig != nil {
 			opts = *b.claudeCodeConfig
 		}

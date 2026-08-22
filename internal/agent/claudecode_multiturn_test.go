@@ -33,7 +33,6 @@ func TestClaudeCodeProvider_TurnContextCancelledBetweenTurns(t *testing.T) {
 	}
 
 	prov := NewClaudeCodeProvider(ClaudeCodeOptions{
-		Bare:         true,
 		InitTimeout:  20 * time.Second,
 		TurnTimeout:  60 * time.Second,
 	})
@@ -87,7 +86,6 @@ func TestClaudeCodeProvider_MultiTurnStreamPerm(t *testing.T) {
 	ccpermBin := findCcpermBinary(t)
 
 	prov := NewClaudeCodeProvider(ClaudeCodeOptions{
-		Bare:            true,
 		InitTimeout:     20 * time.Second,
 		TurnTimeout:     60 * time.Second,
 		PartialMessages: true,

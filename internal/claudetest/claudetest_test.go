@@ -11,21 +11,22 @@ import (
 )
 
 // TestStreamJSONInitAndPrompt is the spike: it proves we can
-//   1. spawn `claude -p --input-format stream-json --output-format stream-json --verbose --bare`,
+//   1. spawn `claude -p --input-format stream-json --output-format stream-json --verbose`,
 //   2. send an `initialize` control_request and receive the matching control_response,
 //   3. send a user prompt and stream assistant events until the terminal `result` event,
 //   4. and read real text back.
 //
-// It requires ANTHROPIC_API_KEY in the environment (bare mode ignores the
-// subscription OAuth login). It is skipped if the key is absent or if `claude`
-// is not on PATH. It is an integration test — it shells out to the real CLI —
-// so it's t.Skip-able via the CLAUDETEST_SKIP env var for offline CI.
+// It requires ANTHROPIC_API_KEY in the environment (running without --bare
+// authenticates via the key or subscription login). It is skipped if the key is
+// absent or if `claude` is not on PATH. It is an integration test — it shells
+// out to the real CLI — so it's t.Skip-able via the CLAUDETEST_SKIP env var for
+// offline CI.
 func TestStreamJSONInitAndPrompt(t *testing.T) {
 	if os.Getenv("CLAUDETEST_SKIP") != "" {
 		t.Skip("CLAUDETEST_SKIP set")
 	}
 	if os.Getenv("ANTHROPIC_API_KEY") == "" {
-		t.Skip("ANTHROPIC_API_KEY not set (bare mode requires API-key auth)")
+		t.Skip("ANTHROPIC_API_KEY not set (subscription/OAuth login required)")
 	}
 	if _, err := exec.LookPath(ClaudeBinary); err != nil {
 		t.Skipf("claude binary not found on PATH: %v", err)
@@ -35,7 +36,6 @@ func TestStreamJSONInitAndPrompt(t *testing.T) {
 	defer cancel()
 
 	sess, err := Start(ctx, Options{
-		Bare:    true,
 		Verbose: true,
 	})
 	if err != nil {

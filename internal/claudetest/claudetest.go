@@ -56,9 +56,6 @@ type Options struct {
 	// false, only cumulative assistant snapshots arrive (one chunk per turn
 	// update, not per token).
 	IncludePartialMessages bool
-	// Bare enables --bare (skip hooks/skills/CLAUDE.md auto-discovery). Recommended
-	// for scripted use; requires ANTHROPIC_API_KEY (no subscription OAuth).
-	Bare bool
 	// ExtraArgs are appended to the claude invocation (e.g. "--model", "sonnet").
 	ExtraArgs []string
 }
@@ -105,9 +102,6 @@ func Start(ctx context.Context, opts Options) (*Session, error) {
 	}
 	if opts.IncludePartialMessages {
 		args = append(args, "--include-partial-messages")
-	}
-	if opts.Bare {
-		args = append(args, "--bare")
 	}
 	args = append(args, opts.ExtraArgs...)
 

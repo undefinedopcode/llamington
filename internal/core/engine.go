@@ -206,18 +206,17 @@ func (e *Engine) Bind(handler *transport.Handler) {
 
 	// Configure the Claude Code CLI provider if present. Applied when the
 	// active model is a "claude:" / "claude-code:" spec.
-		if e.cfg.ClaudeCode != nil {
-			opts := agent.ClaudeCodeOptions{
-				Bare:              true, // bare by default; config can override
-				PartialMessages:   e.cfg.ClaudeCode.PartialMessages,
-				ExposeACPTools:    e.cfg.ClaudeCode.ExposeACPTools,
-				ExposeToolSurface: e.cfg.ClaudeCode.ExposeToolSurface,
-				CcpermBinary:      e.cfg.ClaudeCode.CcpermBinary,
-				ACPToolsBinary:    e.cfg.ClaudeCode.ACPToolsBinary,
-				Binary:            e.cfg.ClaudeCode.Binary,
-			}
-			brg.SetClaudeCodeConfig(&opts)
+	if e.cfg.ClaudeCode != nil {
+		opts := agent.ClaudeCodeOptions{
+			PartialMessages:   e.cfg.ClaudeCode.PartialMessages,
+			ExposeACPTools:    e.cfg.ClaudeCode.ExposeACPTools,
+			ExposeToolSurface: e.cfg.ClaudeCode.ExposeToolSurface,
+			CcpermBinary:      e.cfg.ClaudeCode.CcpermBinary,
+			ACPToolsBinary:    e.cfg.ClaudeCode.ACPToolsBinary,
+			Binary:            e.cfg.ClaudeCode.Binary,
 		}
+		brg.SetClaudeCodeConfig(&opts)
+	}
 
 	e.bridge = brg
 

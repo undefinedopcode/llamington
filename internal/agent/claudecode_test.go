@@ -57,21 +57,20 @@ func findRepoBinary(t *testing.T, name string) string {
 // that ChatStream delivers at least one incremental chunk before the final
 // result, proving the streaming path works end-to-end.
 //
-// Skipped unless ANTHROPIC_API_KEY is set (bare mode requires API-key auth),
+// Skipped unless ANTHROPIC_API_KEY is set (subscription/OAuth login required),
 // claude is on PATH, and CLAUDETEST_SKIP is unset.
 func TestClaudeCodeProvider_Chat(t *testing.T) {
 	if os.Getenv("CLAUDETEST_SKIP") != "" {
 		t.Skip("CLAUDETEST_SKIP set")
 	}
 	if os.Getenv("ANTHROPIC_API_KEY") == "" {
-		t.Skip("ANTHROPIC_API_KEY not set (bare mode requires API-key auth)")
+		t.Skip("ANTHROPIC_API_KEY not set (subscription/OAuth login required)")
 	}
 	if _, err := exec.LookPath("claude"); err != nil {
 		t.Skipf("claude binary not found on PATH: %v", err)
 	}
 
 	prov := NewClaudeCodeProvider(ClaudeCodeOptions{
-		Bare:         true,
 		InitTimeout:  20 * time.Second,
 		TurnTimeout:  60 * time.Second,
 	})
@@ -115,14 +114,13 @@ func TestClaudeCodeProvider_ChatStream(t *testing.T) {
 		t.Skip("CLAUDETEST_SKIP set")
 	}
 	if os.Getenv("ANTHROPIC_API_KEY") == "" {
-		t.Skip("ANTHROPIC_API_KEY not set (bare mode requires API-key auth)")
+		t.Skip("ANTHROPIC_API_KEY not set (subscription/OAuth login required)")
 	}
 	if _, err := exec.LookPath("claude"); err != nil {
 		t.Skipf("claude binary not found on PATH: %v", err)
 	}
 
 	prov := NewClaudeCodeProvider(ClaudeCodeOptions{
-		Bare:         true,
 		InitTimeout:  20 * time.Second,
 		TurnTimeout:  60 * time.Second,
 	})
@@ -178,14 +176,13 @@ func TestClaudeCodeProvider_MultiTurn(t *testing.T) {
 		t.Skip("CLAUDETEST_SKIP set")
 	}
 	if os.Getenv("ANTHROPIC_API_KEY") == "" {
-		t.Skip("ANTHROPIC_API_KEY not set (bare mode requires API-key auth)")
+		t.Skip("ANTHROPIC_API_KEY not set (subscription/OAuth login required)")
 	}
 	if _, err := exec.LookPath("claude"); err != nil {
 		t.Skipf("claude binary not found on PATH: %v", err)
 	}
 
 	prov := NewClaudeCodeProvider(ClaudeCodeOptions{
-		Bare:         true,
 		InitTimeout:  20 * time.Second,
 		TurnTimeout:  60 * time.Second,
 	})
@@ -216,17 +213,17 @@ func TestClaudeCodeProvider_MultiTurn(t *testing.T) {
 	}
 }
 // TestClaudeCodeProvider_PermissionRouting verifies that the provider forwards
-// claude's internal tool calls and results to the ToolEventHandler. In --bare
-// headless mode the can_use_tool control_request channel does NOT fire (claude
+// claude's internal tool calls and results to the ToolEventHandler. In headless
+// mode the can_use_tool control_request channel does NOT fire (claude
 // auto-approves its built-ins), so OnApproval is not exercised here — that path
-// is covered when running non-bare or via --permission-prompt-tool. This test
-// confirms OnToolCall/OnToolResult forwarding works end-to-end.
+// is covered via --permission-prompt-tool. This test confirms
+// OnToolCall/OnToolResult forwarding works end-to-end.
 func TestClaudeCodeProvider_PermissionRouting(t *testing.T) {
 	if os.Getenv("CLAUDETEST_SKIP") != "" {
 		t.Skip("CLAUDETEST_SKIP set")
 	}
 	if os.Getenv("ANTHROPIC_API_KEY") == "" {
-		t.Skip("ANTHROPIC_API_KEY not set (bare mode requires API-key auth)")
+		t.Skip("ANTHROPIC_API_KEY not set (subscription/OAuth login required)")
 	}
 	if _, err := exec.LookPath("claude"); err != nil {
 		t.Skipf("claude binary not found on PATH: %v", err)
@@ -239,7 +236,6 @@ func TestClaudeCodeProvider_PermissionRouting(t *testing.T) {
 	}
 
 	prov := NewClaudeCodeProvider(ClaudeCodeOptions{
-		Bare:         true,
 		InitTimeout:  20 * time.Second,
 		TurnTimeout:  60 * time.Second,
 		CcpermBinary: ccpermBin,
@@ -303,15 +299,15 @@ func TestClaudeCodeProvider_PermissionRouting(t *testing.T) {
 }
 
 // TestClaudeCodeProvider_PermissionDeny verifies that static tool denial (via
-// --disallowedTools, which works in --bare mode) prevents claude from executing
-// a tool. The dynamic can_use_tool path is not exercised in bare mode, so this
-// uses static denial to confirm the provider surfaces the blocked result.
+// --disallowedTools) prevents claude from executing a tool. The dynamic
+// can_use_tool path is not exercised here, so this uses static denial to confirm
+// the provider surfaces the blocked result.
 func TestClaudeCodeProvider_PermissionDeny(t *testing.T) {
 	if os.Getenv("CLAUDETEST_SKIP") != "" {
 		t.Skip("CLAUDETEST_SKIP set")
 	}
 	if os.Getenv("ANTHROPIC_API_KEY") == "" {
-		t.Skip("ANTHROPIC_API_KEY not set (bare mode requires API-key auth)")
+		t.Skip("ANTHROPIC_API_KEY not set (subscription/OAuth login required)")
 	}
 	if _, err := exec.LookPath("claude"); err != nil {
 		t.Skipf("claude binary not found on PATH: %v", err)
@@ -324,7 +320,6 @@ func TestClaudeCodeProvider_PermissionDeny(t *testing.T) {
 	// Force --disallowedTools Read via an explicit permission-mode + extra args.
 	// We use ExtraArgs by constructing the provider with disallowedTools.
 	prov := NewClaudeCodeProvider(ClaudeCodeOptions{
-		Bare:           true,
 		InitTimeout:    20 * time.Second,
 		TurnTimeout:    60 * time.Second,
 		PermissionMode: "default",
@@ -366,7 +361,7 @@ func TestClaudeCodeProvider_PermissionBridge(t *testing.T) {
 		t.Skip("CLAUDETEST_SKIP set")
 	}
 	if os.Getenv("ANTHROPIC_API_KEY") == "" {
-		t.Skip("ANTHROPIC_API_KEY not set (bare mode requires API-key auth)")
+		t.Skip("ANTHROPIC_API_KEY not set (subscription/OAuth login required)")
 	}
 	if _, err := exec.LookPath("claude"); err != nil {
 		t.Skipf("claude binary not found on PATH: %v", err)
@@ -379,7 +374,6 @@ func TestClaudeCodeProvider_PermissionBridge(t *testing.T) {
 	}
 
 	prov := NewClaudeCodeProvider(ClaudeCodeOptions{
-		Bare:         true,
 		InitTimeout:  20 * time.Second,
 		TurnTimeout:  90 * time.Second,
 		CcpermBinary: ccpermBin,
@@ -434,7 +428,7 @@ func TestClaudeCodeProvider_PermissionBridgeDeny(t *testing.T) {
 		t.Skip("CLAUDETEST_SKIP set")
 	}
 	if os.Getenv("ANTHROPIC_API_KEY") == "" {
-		t.Skip("ANTHROPIC_API_KEY not set (bare mode requires API-key auth)")
+		t.Skip("ANTHROPIC_API_KEY not set (subscription/OAuth login required)")
 	}
 	if _, err := exec.LookPath("claude"); err != nil {
 		t.Skipf("claude binary not found on PATH: %v", err)
@@ -447,7 +441,6 @@ func TestClaudeCodeProvider_PermissionBridgeDeny(t *testing.T) {
 	}
 
 	prov := NewClaudeCodeProvider(ClaudeCodeOptions{
-		Bare:         true,
 		InitTimeout:  20 * time.Second,
 		TurnTimeout:  90 * time.Second,
 		CcpermBinary: ccpermBin,
@@ -496,13 +489,12 @@ func TestClaudeCodeProvider_PartialMessages(t *testing.T) {
 		t.Skip("CLAUDETEST_SKIP set")
 	}
 	if os.Getenv("ANTHROPIC_API_KEY") == "" {
-		t.Skip("ANTHROPIC_API_KEY not set (bare mode requires API-key auth)")
+		t.Skip("ANTHROPIC_API_KEY not set (subscription/OAuth login required)")
 	}
 	if _, err := exec.LookPath("claude"); err != nil {
 		t.Skipf("claude binary not found on PATH: %v", err)
 	}
 	prov := NewClaudeCodeProvider(ClaudeCodeOptions{
-		Bare:            true,
 		InitTimeout:     20 * time.Second,
 		TurnTimeout:     60 * time.Second,
 		PartialMessages: true,
@@ -571,7 +563,7 @@ func TestClaudeCodeProvider_ExposeACPTools(t *testing.T) {
 		t.Skip("CLAUDETEST_SKIP set")
 	}
 	if os.Getenv("ANTHROPIC_API_KEY") == "" {
-		t.Skip("ANTHROPIC_API_KEY not set (bare mode requires API-key auth)")
+		t.Skip("ANTHROPIC_API_KEY not set (subscription/OAuth login required)")
 	}
 	if _, err := exec.LookPath("claude"); err != nil {
 		t.Skipf("claude binary not found on PATH: %v", err)
@@ -587,7 +579,6 @@ func TestClaudeCodeProvider_ExposeACPTools(t *testing.T) {
 	}
 
 	prov := NewClaudeCodeProvider(ClaudeCodeOptions{
-		Bare:            true,
 		WorkingDir:      tmpDir,
 		InitTimeout:     20 * time.Second,
 		TurnTimeout:     90 * time.Second,
@@ -648,7 +639,7 @@ func TestClaudeCodeProvider_Images(t *testing.T) {
 		t.Skip("CLAUDETEST_SKIP set")
 	}
 	if os.Getenv("ANTHROPIC_API_KEY") == "" {
-		t.Skip("ANTHROPIC_API_KEY not set (bare mode requires API-key auth)")
+		t.Skip("ANTHROPIC_API_KEY not set (subscription/OAuth login required)")
 	}
 	if _, err := exec.LookPath("claude"); err != nil {
 		t.Skipf("claude binary not found on PATH: %v", err)
@@ -657,7 +648,6 @@ func TestClaudeCodeProvider_Images(t *testing.T) {
 	png := mustRedGreenPNG(t)
 
 	prov := NewClaudeCodeProvider(ClaudeCodeOptions{
-		Bare:        true,
 		InitTimeout: 20 * time.Second,
 		TurnTimeout: 60 * time.Second,
 	})
@@ -714,13 +704,12 @@ func TestClaudeCodeProvider_SystemPrompt(t *testing.T) {
 		t.Skip("CLAUDETEST_SKIP set")
 	}
 	if os.Getenv("ANTHROPIC_API_KEY") == "" {
-		t.Skip("ANTHROPIC_API_KEY not set (bare mode requires API-key auth)")
+		t.Skip("ANTHROPIC_API_KEY not set (subscription/OAuth login required)")
 	}
 	if _, err := exec.LookPath("claude"); err != nil {
 		t.Skipf("claude binary not found on PATH: %v", err)
 	}
 	prov := NewClaudeCodeProvider(ClaudeCodeOptions{
-		Bare:        true,
 		InitTimeout: 20 * time.Second,
 		TurnTimeout: 60 * time.Second,
 	})
@@ -828,7 +817,7 @@ func TestClaudeCodeProvider_ExposeToolSurface(t *testing.T) {
 		t.Skip("CLAUDETEST_SKIP set")
 	}
 	if os.Getenv("ANTHROPIC_API_KEY") == "" {
-		t.Skip("ANTHROPIC_API_KEY not set (bare mode requires API-key auth)")
+		t.Skip("ANTHROPIC_API_KEY not set (subscription/OAuth login required)")
 	}
 	if _, err := exec.LookPath("claude"); err != nil {
 		t.Skipf("claude binary not found on PATH: %v", err)
@@ -876,7 +865,6 @@ func TestClaudeCodeProvider_ExposeToolSurface(t *testing.T) {
 	go ln.Serve(lctx)
 
 	prov := NewClaudeCodeProvider(ClaudeCodeOptions{
-		Bare:              true,
 		WorkingDir:        t.TempDir(),
 		InitTimeout:       20 * time.Second,
 		TurnTimeout:       120 * time.Second,

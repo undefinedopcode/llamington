@@ -92,8 +92,6 @@ type ClaudeCodeOptions struct {
 	InitTimeout time.Duration
 	// TurnTimeout bounds a single Chat/ChatStream call. 0 = no bound (rely on ctx).
 	TurnTimeout time.Duration
-	// Bare enables --bare (skip hooks/skills/CLAUDE.md; requires ANTHROPIC_API_KEY).
-	Bare bool
 	// CcpermBinary is the path to the ccperm stdio MCP server binary
 	// (cmd/ccperm). Required to route OnApproval; when empty and an OnApproval
 	// handler is set, the provider resolves it via exec.LookPath("ccperm") and
@@ -192,8 +190,9 @@ func (p *ClaudeCodeProvider) resolvePermissionMode() string {
 // When an OnApproval handler is set, the provider hosts a Unix domain socket
 // (via ccperm.Listener) and passes the ccperm MCP server to claude via
 // --mcp-config + --permission-prompt-tool, so claude's internal tool calls
-// route to OnApproval. --bare is required for this: the user's
-// ~/.claude/settings.json allow rules short-circuit before the prompt tool.
+// route to OnApproval. claude runs in subscription mode (no --bare): the
+// provider never enables bare mode, which would require an ANTHROPIC_API_KEY;
+// API-key auth is handled by the anthropic provider instead.
 func (p *ClaudeCodeProvider) ensureStarted(ctx context.Context, systemPrompt string) error {
 	wantMode := p.resolvePermissionMode()
 	wantPerm := p.handler.OnApproval != nil
@@ -291,7 +290,6 @@ func (p *ClaudeCodeProvider) ensureStarted(ctx context.Context, systemPrompt str
 		Binary:                p.opts.Binary,
 		WorkingDir:            p.opts.WorkingDir,
 		Verbose:               true,
-		Bare:                  p.opts.Bare,
 		IncludePartialMessages: p.opts.PartialMessages,
 		ExtraArgs:             extra,
 	}

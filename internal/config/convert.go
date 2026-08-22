@@ -31,17 +31,23 @@ func (c *RAGConfig) ToRAG() rag.Config {
 
 // ToSession converts the unified RAG settings into the wire SessionRAGConfig
 // forwarded to the server on session/new. Returns nil for a nil receiver. The
-// wire format intentionally omits EmbeddingURL (a server-side concern).
+// embedding backend, URL, and API key are forwarded too: the server derives
+// memory's embedding config from the effective RAG config, so omitting them
+// would revert a cloud engine (voyage, openai-compat) to Ollama defaults on
+// every session rebuild (e.g. after a /model switch).
 func (c *RAGConfig) ToSession() *acp.SessionRAGConfig {
 	if c == nil {
 		return nil
 	}
 	return &acp.SessionRAGConfig{
-		Enabled:        c.Enabled,
-		EmbeddingModel: c.EmbeddingModel,
-		MaxFragments:   c.MaxFragments,
-		MinSimilarity:  c.MinSimilarity,
-		ChunkSize:      c.ChunkSize,
+		Enabled:          c.Enabled,
+		EmbeddingModel:   c.EmbeddingModel,
+		MaxFragments:     c.MaxFragments,
+		MinSimilarity:    c.MinSimilarity,
+		ChunkSize:        c.ChunkSize,
+		EmbeddingBackend: c.EmbeddingBackend,
+		EmbeddingURL:     c.EmbeddingURL,
+		EmbeddingAPIKey:  c.EmbeddingAPIKey,
 	}
 }
 

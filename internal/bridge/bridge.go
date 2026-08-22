@@ -836,6 +836,19 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 		if clientRAG.ChunkSize > 0 {
 			merged.ChunkSize = clientRAG.ChunkSize
 		}
+		// Forward the embedding engine settings with the same guarded-merge
+		// treatment, or a client configured for a cloud backend (voyage,
+		// openai-compat) silently falls back to the server's Ollama defaults —
+		// and memory, which inherits from effectiveRAG, follows it.
+		if clientRAG.EmbeddingBackend != "" {
+			merged.EmbeddingBackend = clientRAG.EmbeddingBackend
+		}
+		if clientRAG.EmbeddingURL != "" {
+			merged.EmbeddingURL = clientRAG.EmbeddingURL
+		}
+		if clientRAG.EmbeddingAPIKey != "" {
+			merged.EmbeddingAPIKey = clientRAG.EmbeddingAPIKey
+		}
 		effectiveRAG = &merged
 	}
 	slog.Debug("RAG config check", "hasConfig", effectiveRAG != nil)

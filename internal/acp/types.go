@@ -177,6 +177,13 @@ type SessionRAGConfig struct {
 	MaxFragments   int     `json:"maxFragments,omitempty"`
 	MinSimilarity  float32 `json:"minSimilarity,omitempty"`
 	ChunkSize      int     `json:"chunkSize,omitempty"`
+	// EmbeddingBackend/URL/APIKey forward the client's embedding engine choice
+	// (ollama|voyage|openai-compat, endpoint, key) so sessions rebuilt on a
+	// /model switch preserve the configured engine instead of reverting to
+	// Ollama defaults.
+	EmbeddingBackend string `json:"embeddingBackend,omitempty"`
+	EmbeddingURL     string `json:"embeddingUrl,omitempty"`
+	EmbeddingAPIKey  string `json:"embeddingApiKey,omitempty"`
 }
 
 // SessionAutoModeConfig holds auto-mode settings forwarded from the client.

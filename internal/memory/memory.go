@@ -140,7 +140,13 @@ type Manager struct {
 
 // NewManager creates a new memory manager.
 func NewManager(config Config) *Manager {
-	if config.EmbeddingURL == "" {
+	if config.EmbeddingURL == "" &&
+		(embedstore.Backend(config.EmbeddingBackend) == embedstore.BackendOllama || config.EmbeddingBackend == "") {
+		// Default the local Ollama endpoint only for the Ollama backend (or the
+		// empty/unset default, which is also Ollama). Cloud backends resolve
+		// their own base URL inside embedstore; pointing them at localhost:11434
+		// would silently break embeddings (mirrors the RAG fix in config's
+		// finalizeDefaults).
 		config.EmbeddingURL = "http://localhost:11434/api"
 	}
 	return &Manager{

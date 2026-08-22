@@ -79,13 +79,14 @@ type ToolCallState struct {
 // Model is the main bubbletea model.
 type Model struct {
 	// Connection
-	client    *Client
-	handlers  *Handlers
-	wfStore   bridge.WorkflowStore // workflow engine for the /workflows view; nil when disabled
-	sessionID string
-	connected bool
-	cwd       string
-	config    *Config
+	client     *Client
+	handlers   *Handlers
+	wfStore    bridge.WorkflowStore // workflow engine for the /workflows view; nil when disabled
+	inProcOpts []InProcessOption    // in-process engine options to re-apply on /model switch; nil in external mode
+	sessionID  string
+	connected  bool
+	cwd        string
+	config     *Config
 
 	// Channel for RPC messages
 	teaChan chan tea.Msg
@@ -357,7 +358,7 @@ const (
 )
 
 // NewModel creates a new TUI model.
-func NewModel(client *Client, handlers *Handlers, wfStore bridge.WorkflowStore, config *Config, teaChan chan tea.Msg, cwd, acpPath string) Model {
+func NewModel(client *Client, handlers *Handlers, wfStore bridge.WorkflowStore, inProcOpts []InProcessOption, config *Config, teaChan chan tea.Msg, cwd, acpPath string) Model {
 	ta := textarea.New()
 	ta.Placeholder = "Type a message..."
 	ta.Focus()
@@ -392,6 +393,7 @@ func NewModel(client *Client, handlers *Handlers, wfStore bridge.WorkflowStore, 
 		client:           client,
 		handlers:         handlers,
 		wfStore:          wfStore,
+		inProcOpts:       inProcOpts,
 		config:           config,
 		teaChan:          teaChan,
 		cwd:              cwd,
@@ -1492,7 +1494,6 @@ func (m Model) displayModelName() string {
 	return m.config.ActiveModel().Name
 }
 
-
 // copyFlashDuration is how long the "✓ Copied" confirmation stays on screen.
 const copyFlashDuration = 1500 * time.Millisecond
 
@@ -1533,7 +1534,13 @@ func (m *Model) switchModel(modelIndex int) tea.Cmd {
 		var err error
 		if acpPath == "" {
 			serverCfg := baseCfg.ForModel(newModel)
-			newClient, err = NewInProcessClient(serverCfg, teaChan)
+			// Re-apply the in-process options (artifact store, cron manager,
+			// workflow engine, subagent runner, extra-tool provider) so the
+			// fresh engine re-exposes the same built-in tools as the initial
+			// one. Without this, /model silently drops artifact_*, cron_*,
+			// workflow_*, subagent, and extra tools — the system prompt would
+			// keep advertising them but the model could not call them.
+			newClient, err = NewInProcessClient(serverCfg, teaChan, m.inProcOpts...)
 		} else {
 			opts := ClientOptions{
 				Model:       newModel.Model,

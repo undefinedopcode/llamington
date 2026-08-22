@@ -107,7 +107,7 @@ func main() {
 
 	// Interactive TUI path
 	teaChan := make(chan tea.Msg, 100)
-	client, acpBinary, cleanup, wfStore, err := buildClient(cfg, activeModel, externalMode, *acpPath, teaChan)
+	client, acpBinary, cleanup, wfStore, inProcOpts, err := buildClient(cfg, activeModel, externalMode, *acpPath, teaChan)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
@@ -123,7 +123,7 @@ func main() {
 	// to decide whether to rebuild the in-process engine or respawn a process.
 	// wfStore is nil in external mode (the external ollama-acp process owns its
 	// own engine); the /workflows view guards on a nil store.
-	model := llamington.NewModel(client, handlers, wfStore, cfg, teaChan, workDir, acpBinary)
+	model := llamington.NewModel(client, handlers, wfStore, inProcOpts, cfg, teaChan, workDir, acpBinary)
 
 	// -continue: resume the most recent main-session transcript for this
 	// project on startup. Subagent transcripts live in a subagents/ subfolder
@@ -267,12 +267,12 @@ func sharedSubagentRunner(cfg *config.Config) bridge.SubagentRunner {
 // call from the caller's deferred teardown; it must NOT be deferred inside
 // buildClient itself, since this function returns immediately and would tear
 // those resources down before the caller ever uses the client.
-func buildClient(cfg *llamington.Config, activeModel llamington.ModelConfig, externalMode bool, acpPath string, teaChan chan tea.Msg) (*llamington.Client, string, func(), bridge.WorkflowStore, error) {
+func buildClient(cfg *llamington.Config, activeModel llamington.ModelConfig, externalMode bool, acpPath string, teaChan chan tea.Msg) (*llamington.Client, string, func(), bridge.WorkflowStore, []llamington.InProcessOption, error) {
 	cleanup := func() {}
 	if externalMode {
 		acpBinary := findACPBinary(acpPath)
 		if acpBinary == "" {
-			return nil, "", nil, nil, fmt.Errorf("could not find ollama-acp binary; use -acp flag to specify path")
+			return nil, "", nil, nil, nil, fmt.Errorf("could not find ollama-acp binary; use -acp flag to specify path")
 		}
 		clientOpts := llamington.ClientOptions{
 			Model:       activeModel.Model,
@@ -282,9 +282,9 @@ func buildClient(cfg *llamington.Config, activeModel llamington.ModelConfig, ext
 		}
 		client, err := llamington.NewClient(acpBinary, clientOpts, teaChan)
 		if err != nil {
-			return nil, "", nil, nil, fmt.Errorf("failed to start ollama-acp: %w", err)
+			return nil, "", nil, nil, nil, fmt.Errorf("failed to start ollama-acp: %w", err)
 		}
-		return client, acpBinary, cleanup, nil, nil
+		return client, acpBinary, cleanup, nil, nil, nil
 	}
 
 	// In-process: fold the active model onto the unified config in-memory
@@ -337,9 +337,9 @@ func buildClient(cfg *llamington.Config, activeModel llamington.ModelConfig, ext
 
 	client, err := llamington.NewInProcessClient(serverCfg, teaChan, subagentOpts...)
 	if err != nil {
-		return nil, "", nil, nil, fmt.Errorf("failed to start in-process engine: %w", err)
+		return nil, "", nil, nil, nil, fmt.Errorf("failed to start in-process engine: %w", err)
 	}
-	return client, "", cleanup, wfStore, nil
+	return client, "", cleanup, wfStore, subagentOpts, nil
 }
 
 // runOneShot executes a single prompt in non-interactive mode and returns an
@@ -349,7 +349,7 @@ func runOneShot(prompt, allowedToolsRaw string, maxTurns int, cfg *llamington.Co
 	activeModel := cfg.ActiveModel()
 	teaChan := make(chan tea.Msg, 100)
 
-	client, _, cleanup, _, err := buildClient(cfg, activeModel, externalMode, acpPath, teaChan)
+	client, _, cleanup, _, _, err := buildClient(cfg, activeModel, externalMode, acpPath, teaChan)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return 1

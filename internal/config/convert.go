@@ -154,7 +154,8 @@ func (c *BrowserConfig) ToBrowser() browser.Config {
 		NavTimeoutMs:      c.NavTimeoutMs,
 		EvaluateTimeoutMs: c.EvaluateTimeoutMs,
 		ScreenshotDir:     c.ScreenshotDir,
-		Headed:            os.Getenv("BROWSER_HEADED") != "",
+		// BROWSER_HEADED=1 forces headed mode regardless of config.
+		Headed: c.Headed || os.Getenv("BROWSER_HEADED") != "",
 	}
 }
 

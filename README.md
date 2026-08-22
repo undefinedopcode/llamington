@@ -128,6 +128,12 @@ process instead:
 - `maxSubagentDepth` — max nesting depth of the `subagent` tool (default 3; 0 disables).
 - `visionProxy` — image-captioning fallback for non-vision models.
 - `notifications` — desktop notification toggles (turn-end, questions, permission requests).
+- `browser` — the agentic browser subsystem (the `browser_*` tools). Set
+  `browser.headed: true` to run the browser in a real, user-visible window
+  instead of headlessly (requires a display server; great for watching the
+  agent drive a live browser). `BROWSER_HEADED=1` forces headed mode regardless
+  of config, and `BROWSER_CHROME_PATH` overrides the Chrome executable.
+  `browser.enabled: false` hides the tools and launches no Chrome.
 
 ## Bash Auto-Approval (`allowedBashPrefixes`)
 

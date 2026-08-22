@@ -71,14 +71,18 @@ func launchChrome(ctx context.Context, cfg Config) (*chromeProcess, error) {
 		"--no-pings",
 		"--disable-features=TranslateUI",
 		"--password-store=basic",
-		"--disable-gpu", // headless render is fine without GPU; avoids sandbox issues in CI
 	}
 	if cfg.Headed {
-		// Run fully headed. Requires a display server; useful for demos.
-	} else if cfg.Headless != "" {
-		args = append(args, fmt.Sprintf("--headless=%s", cfg.Headless))
+		// Run fully headed. Requires a display server; useful for demos and for
+		// watching the agent drive a live browser window.
 	} else {
-		args = append(args, "--headless")
+		// Headless render is fine without GPU; avoids sandbox issues in CI.
+		args = append(args, "--disable-gpu")
+		if cfg.Headless != "" {
+			args = append(args, fmt.Sprintf("--headless=%s", cfg.Headless))
+		} else {
+			args = append(args, "--headless")
+		}
 	}
 	args = append(args, "about:blank")
 

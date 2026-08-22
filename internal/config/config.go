@@ -200,9 +200,15 @@ type BrowserConfig struct {
 	ChromePath string `json:"chromePath,omitempty" yaml:"chromePath"`
 
 	// Headless selects the headless mode. "new" (the default) uses
-	// --headless=new (real compositor). Set to "" to run headed (requires a
-	// display server; useful for demos with BROWSER_HEADED=1).
+	// --headless=new (real compositor) so screenshots match a headed user.
+	// Takes effect only when Headed is false.
 	Headless string `json:"headless,omitempty" yaml:"headless"`
+
+	// Headed runs the browser in a real, user-visible window (no --headless
+	// flag) instead of headlessly. Requires a display server. Useful for
+	// demos and for watching the agent drive a live browser. Overrides
+	// Headless when set. The BROWSER_HEADED=1 env var forces this on too.
+	Headed bool `json:"headed,omitempty" yaml:"headed"`
 
 	// UserDataDir overrides the ephemeral profile directory. When empty a
 	// fresh temp dir is created per session and removed on teardown. A

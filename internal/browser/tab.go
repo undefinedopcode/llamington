@@ -535,14 +535,41 @@ func (m *Manager) pressKeyRaw(ctx context.Context, tab *Tab, key, text string, d
 	if len(down) > 0 {
 		pressDown = down[0]
 	}
+	// CDP requires "text" to be a single generated character. Enter/Tab emit
+	// control chars ("\r"/"\t"); everything else (arrows, Escape, modifiers,
+	// and a bare "Space") has no character text so it is omitted. Passing the
+	// bare key name (e.g. "Enter") as text makes CDP reject the event with
+	// -32602 "Invalid 'text' parameter".
+	var textChar string
+	switch text {
+	case "Enter":
+		textChar = "\r"
+	case "Tab":
+		textChar = "\t"
+	case "Space":
+		textChar = " "
+	default:
+		if len([]rune(text)) == 1 {
+			textChar = text
+		}
+	}
+	// The DOM "key" attribute differs from the physical "code". Printable
+	// characters must be reported as the literal character (Chrome sets
+	// event.key from the character; "Space" as a key would yield "" for a
+	// space and apps that read event.key.charCodeAt(0) would see NaN). Special
+	// keys keep their canonical names ("Enter", "Tab", "ArrowUp", ...).
+	keyField := key
+	if textChar != "" && textChar != "\r" && textChar != "\t" {
+		keyField = textChar
+	}
 	evt := map[string]any{
-		"type":       map[bool]string{true: "keyDown", false: "keyUp"}[pressDown],
-		"key":        key,
-		"code":       keyCodeFor(key),
+		"type":                 map[bool]string{true: "keyDown", false: "keyUp"}[pressDown],
+		"key":                  keyField,
+		"code":                 keyCodeFor(key),
 		"windowsVirtualKeyCode": vkeyFor(key),
 	}
-	if text != "" {
-		evt["text"] = text
+	if textChar != "" {
+		evt["text"] = textChar
 	}
 	_, err := m.cdp.sendSession(ctx, tab.SessionID, "Input.dispatchKeyEvent", evt)
 	return err

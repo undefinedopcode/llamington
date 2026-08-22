@@ -496,6 +496,7 @@ func BuildStyles(t Theme) Styles {
 		DialogBox: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
 			BorderForeground(lipgloss.Color(t.Purple)).
+			Background(lipgloss.Color(blend(t.Purple, t.Bg, dialogTintWeight))).
 			Padding(1, 2),
 		DialogTitle: lipgloss.NewStyle().
 			Background(lipgloss.Color(t.Purple)).
@@ -561,6 +562,11 @@ func BuildStyles(t Theme) Styles {
 }
 
 // --- color math helpers -----------------------------------------------------
+
+// dialogTintWeight is how strongly the dialog box background is tinted toward
+// the theme's dialog border (Purple) color. Kept small so the background reads
+// as a subtle tint rather than a solid fill, while still echoing the border.
+const dialogTintWeight = 0.12
 
 // blend linearly mixes color a into color b by weight t (0..1): the result is
 // a*t + b*(1-t). Used to derive diff tints and gutters from palette slots so a

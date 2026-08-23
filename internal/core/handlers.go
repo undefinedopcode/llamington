@@ -96,6 +96,7 @@ func (s *server) handleInitialize(ctx context.Context, params json.RawMessage) (
 				{Name: "memory", Description: "Show memory status or list entries", Args: "[list|search <query>|decay|autorecall [on|off]]"},
 				{Name: "auto", Description: "Show or toggle LLM auto-approval mode for bash", Args: "[on|off]"},
 				{Name: "vision", Description: "Show or toggle image-captioning proxy for non-vision models", Args: "[on|off]"},
+				{Name: "cron", Description: "List scheduled prompts for this session"},
 			},
 		},
 		AgentInfo: &acp.Implementation{

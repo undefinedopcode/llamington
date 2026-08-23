@@ -1071,6 +1071,16 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 		)
 	}
 
+	// Register describe_image when a vision-proxy captioner is configured for
+	// this session. It routes any image file on disk (e.g. a browser_screenshot
+	// output) through the captioner so a non-vision main model can "see" it.
+	// The captioner is resolved at call time, so a /vision toggle after setup
+	// is honored; we only gate registration on the initial config to avoid
+	// advertising a tool that has no captioner to call.
+	if b.VisionCaptioner(sess.ID) != nil {
+		tools = append(tools, b.createDescribeImageTool(sess.ID, sess.CWD))
+	}
+
 	// Apply the resolved hidden set to the full assembled tool list (MCP tools,
 	// task_*, plan_*, ask_user_question, recall, memory) before advertising it.
 	tools = filterHiddenTools(tools, hidden)

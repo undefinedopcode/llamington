@@ -162,6 +162,13 @@ var defaultToolKinds = map[string]acp.ToolKind{
 	// permission popup in non-interactive workflow step sessions.
 	"submit_result": acp.ToolKindRead,
 
+	// describe_image — loads an image file and captions it via the session's
+	// configured vision-proxy model. Read-only with respect to the project:
+	// it reads a file and makes one external model call, mutating nothing.
+	// Auto-allow so a non-vision model can inspect screenshots without a
+	// permission popup.
+	"describe_image": acp.ToolKindRead,
+
 	// Kate editor MCP tools
 	"kate__katecode_read":      acp.ToolKindRead,
 	"kate__katecode_documents": acp.ToolKindRead,

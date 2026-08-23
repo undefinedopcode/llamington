@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/undefinedopcode/ollama-acp/internal/agent"
+	"github.com/undefinedopcode/ollama-acp/internal/cron"
 	"github.com/undefinedopcode/ollama-acp/internal/session"
 )
 
@@ -92,5 +93,51 @@ func TestSlashUnknown(t *testing.T) {
 	}
 	if !strings.Contains(out, "Unknown command: /nope") {
 		t.Fatalf("unexpected output for unknown command: %q", out)
+	}
+}
+
+func TestSlashCronNotConfigured(t *testing.T) {
+	srv := &server{engine: &Engine{}}
+	out, send := srv.slashResult(context.Background(), newTestSession(), "/cron")
+	if !send {
+		t.Fatal("/cron should produce output")
+	}
+	if !strings.Contains(out, "not enabled") {
+		t.Fatalf("/cron with no scheduler = %q, want 'not enabled'", out)
+	}
+}
+
+func TestSlashCronListsEntries(t *testing.T) {
+	dir := t.TempDir()
+	mgr := cron.NewManager(cron.Config{Enabled: true, MaxSchedules: 10, MaxQueueDepth: 4, Dir: dir})
+	mgr.SetFireFunc(func(sessionID, prompt, policy string) {})
+	if err := mgr.Open(context.Background(), ""); err != nil {
+		t.Fatalf("open cron manager: %v", err)
+	}
+	defer mgr.Close()
+
+	eng := &Engine{}
+	eng.SetCronScheduler(mgr)
+	srv := &server{engine: eng}
+	sess := newTestSession()
+
+	if _, err := mgr.Create(context.Background(), cron.CreateArgs{
+		Title:    "digest",
+		Prompt:   "summarize",
+		Schedule: "1h",
+		SessionID: sess.ID,
+	}); err != nil {
+		t.Fatalf("create cron entry: %v", err)
+	}
+
+	out, send := srv.slashResult(context.Background(), sess, "/cron")
+	if !send {
+		t.Fatal("/cron should produce output")
+	}
+	if !strings.Contains(out, "1 scheduled prompt") {
+		t.Fatalf("/cron output missing count, got: %q", out)
+	}
+	if !strings.Contains(out, "digest") {
+		t.Errorf("/cron output missing entry title, got: %q", out)
 	}
 }

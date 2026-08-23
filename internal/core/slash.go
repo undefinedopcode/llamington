@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/bridge"
+	"github.com/undefinedopcode/ollama-acp/internal/cron"
 	"github.com/undefinedopcode/ollama-acp/internal/session"
 )
 
@@ -66,8 +68,9 @@ func (s *server) slashResult(ctx context.Context, sess *session.Session, text st
 		result += "  /memory list    - List stored memories\n"
 		result += "  /memory search <q> - Search memories\n"
 		result += "  /memory decay   - Remove stale memories\n"
-		result += "  /memory autorecall [on|off] - Show or toggle auto memory injection"
-		result += "  /auto [on|off]  - Show or toggle LLM auto-approval mode for bash"
+		result += "  /memory autorecall [on|off] - Show or toggle auto memory injection\n"
+		result += "  /auto [on|off]  - Show or toggle LLM auto-approval mode for bash\n"
+		result += "  /cron           - List scheduled prompts for this session"
 
 	case "clear":
 		// Clear the agent's message history
@@ -495,6 +498,47 @@ func (s *server) slashResult(ctx context.Context, sess *session.Session, text st
 				}
 			default:
 				result = "Usage: /vision [on|off]"
+			}
+		}
+
+	case "cron":
+		// List the scheduled prompts owned by this session.
+		var sched bridge.CronScheduler
+		if s.engine != nil {
+			sched = s.engine.CronScheduler()
+		}
+		if sched == nil || !sched.Enabled() {
+			result = "Cron: not enabled for this session (no cron scheduler configured)."
+		} else {
+			entries, err := sched.List(ctx, cron.ListArgs{SessionID: sess.ID})
+			if err != nil {
+				result = fmt.Sprintf("Error listing cron schedules: %v", err)
+			} else if len(entries) == 0 {
+				result = "No scheduled prompts for this session."
+			} else {
+				var sb strings.Builder
+				sb.WriteString(fmt.Sprintf("%d scheduled prompt(s):\n\n", len(entries)))
+				for _, e := range entries {
+					next := "—"
+					if !e.NextFire.IsZero() {
+						next = e.NextFire.Format("2006-01-02 15:04 MST")
+					}
+					last := "never"
+					if !e.LastFire.IsZero() {
+						last = e.LastFire.Format("2006-01-02 15:04 MST")
+					}
+					state := "active"
+					if e.Paused {
+						state = "paused"
+					}
+					oneOff := "recurring"
+					if e.OneOff {
+						oneOff = "one-off"
+					}
+					sb.WriteString(fmt.Sprintf("- id=%s  title=%q  schedule=%q  policy=%s  %s  %s  next=%s  last=%s  runs=%d\n",
+						e.ID, e.Title, e.Schedule, e.CollisionPolicy, oneOff, state, next, last, e.RunCount))
+				}
+				result = strings.TrimRight(sb.String(), "\n")
 			}
 		}
 

@@ -156,6 +156,10 @@ func (e *Engine) SetArtifactStore(s bridge.ArtifactStore) { e.artifactStore = s 
 // should call this engine's EnqueueCronPrompt).
 func (e *Engine) SetCronScheduler(s bridge.CronScheduler) { e.cronScheduler = s }
 
+// CronScheduler returns the injected cron/scheduled-prompt store, or nil if
+// none was set. The server uses it to back the /cron slash command.
+func (e *Engine) CronScheduler() bridge.CronScheduler { return e.cronScheduler }
+
 // SetWorkflowStore injects the shared workflow engine so the bridge's built-in
 // workflow.* tools can start and manage stateful, resumable agent workflows.
 // It must be called before Bind/Serve. Pass nil to disable the workflow tools.

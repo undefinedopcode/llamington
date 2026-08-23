@@ -216,7 +216,9 @@ type BrowserConfig struct {
 	UserDataDir string `json:"userDataDir,omitempty" yaml:"userDataDir"`
 
 	// ViewportWidth / ViewportHeight are forced per tab at creation via
-	// Emulation.setDeviceMetricsOverride for deterministic screenshots.
+	// Emulation.setDeviceMetricsOverride for deterministic screenshots. 0 uses
+	// the default (1366×768); a negative value (-1) opts out of the override so
+	// the page tracks the real Chrome window size (flexible mode).
 	ViewportWidth  int `json:"viewportWidth,omitempty" yaml:"viewportWidth"`
 	ViewportHeight int `json:"viewportHeight,omitempty" yaml:"viewportHeight"`
 

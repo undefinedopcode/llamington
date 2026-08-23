@@ -56,7 +56,10 @@ type Config struct {
 	UserDataDir string
 
 	// ViewportWidth / ViewportHeight are forced per tab at creation via
-	// Emulation.setDeviceMetricsOverride for deterministic screenshots.
+	// Emulation.setDeviceMetricsOverride for deterministic screenshots. A
+	// value of 0 means "use the default" (1366×768). A negative value (-1)
+	// opts out of the override entirely, so the page tracks the real Chrome
+	// window size instead (flexible mode).
 	ViewportWidth  int
 	ViewportHeight int
 
@@ -111,10 +114,10 @@ func normalizeConfig(cfg Config) Config {
 	if cfg.Headless == "" {
 		cfg.Headless = "new"
 	}
-	if cfg.ViewportWidth <= 0 {
+	if cfg.ViewportWidth == 0 {
 		cfg.ViewportWidth = 1366
 	}
-	if cfg.ViewportHeight <= 0 {
+	if cfg.ViewportHeight == 0 {
 		cfg.ViewportHeight = 768
 	}
 	if cfg.NavTimeoutMs <= 0 {

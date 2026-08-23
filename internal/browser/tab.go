@@ -153,13 +153,17 @@ func (m *Manager) attach(ctx context.Context, targetID, openerTargetID string) (
 		_, _ = m.cdp.sendSession(context.Background(), ar.SessionID, cmd, nil)
 	}
 
-	// Force deterministic viewport metrics for stable screenshots.
-	_, _ = m.cdp.sendSession(context.Background(), ar.SessionID, "Emulation.setDeviceMetricsOverride", map[string]any{
-		"width":  m.cfg.ViewportWidth,
-		"height": m.cfg.ViewportHeight,
-		"deviceScaleFactor": 1,
-		"mobile": false,
-	})
+	// Force deterministic viewport metrics for stable screenshots. A negative
+	// width or height opts out of the override entirely, letting the page track
+	// the real Chrome window size (flexible mode).
+	if m.cfg.ViewportWidth >= 0 && m.cfg.ViewportHeight >= 0 {
+		_, _ = m.cdp.sendSession(context.Background(), ar.SessionID, "Emulation.setDeviceMetricsOverride", map[string]any{
+			"width":  m.cfg.ViewportWidth,
+			"height": m.cfg.ViewportHeight,
+			"deviceScaleFactor": 1,
+			"mobile": false,
+		})
+	}
 
 	// Seed URL/title from the target's current state.
 	if info, err := m.tabInfo(ctx, tab); err == nil && info != nil {

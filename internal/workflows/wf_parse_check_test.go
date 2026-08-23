@@ -2,6 +2,7 @@ package workflows
 
 import (
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -46,10 +47,24 @@ func TestParseBoardDevLoopYAML(t *testing.T) {
 	if sync.OnEnter.Capture == nil || len(sync.OnEnter.Capture.Schema) == 0 {
 		t.Error("sync should have schema validation")
 	}
-	// Check per-step model
-	if sync.OnEnter.Model != "glm-5.2" {
-		t.Errorf("sync model = %q, want glm-5.2", sync.OnEnter.Model)
-	}
+		// Check per-step model
+		if sync.OnEnter.Model != "glm-5.2" {
+			t.Errorf("sync model = %q, want glm-5.2", sync.OnEnter.Model)
+		}
+		// "grok" label is a first-match override on per-card steps.
+		for _, name := range []string{"triage", "implement", "review"} {
+			s := w.States[name]
+			if len(s.OnEnter.ModelRoutes) == 0 {
+				t.Errorf("%s: expected model_routes for grok override", name)
+				continue
+			}
+			if s.OnEnter.ModelRoutes[0].Model != "grok" {
+				t.Errorf("%s first route model = %q, want grok", name, s.OnEnter.ModelRoutes[0].Model)
+			}
+			if s.OnEnter.ModelRoutes[0].When == "" || !strings.Contains(s.OnEnter.ModelRoutes[0].When, "grok") {
+				t.Errorf("%s first route when = %q, want a grok-label condition", name, s.OnEnter.ModelRoutes[0].When)
+			}
+		}
 	// MCP servers: not set at workflow level (nil = config default includes kandoo)
 	if w.MCPServers != nil {
 		t.Errorf("workflow MCPServers = %v, want nil (config default)", w.MCPServers)

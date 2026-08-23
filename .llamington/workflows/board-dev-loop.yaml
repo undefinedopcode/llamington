@@ -136,10 +136,15 @@ states:
         4. Only the "question" decision posts a comment in this step.
 
         Your submit_result must include: cardId (string, the card id),
-        cardTitle (string, the card title), decision (implement|integrate-branch|
+        cardTitle (string, the card title), labels (array of strings, the
+        card's label names lowercased), decision (implement|integrate-branch|
         already-implemented|question|skip), reason (string), plan (string),
         branch (string).
       model: glm-5.2
+      # First-match: "grok" label wins over the default glm-5.2.
+      model_routes:
+        - when: 'contains(card.labels "grok")'
+          model: grok
       max_turns: 60
       tools_allowed: ["read", "grep", "glob", "bash", "kandoo__*"]
       foreach:
@@ -149,7 +154,7 @@ states:
         collect:
           as: context.triaged
           parse: json
-          schema: ["cardId", "cardTitle", "decision", "reason", "plan", "branch"]
+          schema: ["cardId", "cardTitle", "labels", "decision", "reason", "plan", "branch"]
     transitions:
       - to: implement
         when: "len(context.triaged) > 0"
@@ -184,9 +189,15 @@ states:
         checkout to {{ .inputs.forkBase }}, comment explaining the blocker,
         return success=false.
 
-        Your submit_result must include: cardId (string, the card id), success
-        (bool), branch (string), summary (string).
+        Your submit_result must include: cardId (string, the card id),
+        cardTitle (string, the card title), labels (array of strings, the
+        card's label names lowercased), success (bool), branch (string),
+        summary (string).
       model: glm-5.2
+      # First-match: "grok" label wins over the default glm-5.2.
+      model_routes:
+        - when: 'contains(item.labels "grok")'
+          model: grok
       max_turns: 80
       tools_allowed: ["bash", "read", "edit", "write", "grep", "glob", "symbols", "insert", "replace_lines", "kandoo__*"]
       foreach:
@@ -197,7 +208,7 @@ states:
         collect:
           as: context.built
           parse: json
-          schema: ["cardId", "success", "branch", "summary"]
+          schema: ["cardId", "cardTitle", "labels", "success", "branch", "summary"]
     transitions:
       - to: review
 
@@ -222,6 +233,10 @@ states:
         Your submit_result must include: claims (array of {claim, verdict,
         evidence}), blockDeploy (bool), qualityNotes (string), summary (string).
       model: glm-5.2
+      # "grok" label routes the review itself to grok; otherwise stay on glm-5.2.
+      model_routes:
+        - when: 'contains(item.labels "grok")'
+          model: grok
       max_turns: 40
       system_prompt: "You are an independent code reviewer. Reproduce every claim. Be skeptical."
       tools_allowed: ["bash", "read", "grep", "glob", "kandoo__*"]

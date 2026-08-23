@@ -634,6 +634,163 @@ states:
 	}
 }
 
+func TestModelRoutesGrokLabelWins(t *testing.T) {
+	def := `
+name: model-routes
+context:
+  cards:
+    - {title: "fix shader glow", labels: ["grok", "fable"]}
+    - {title: "fix shader glow", labels: ["fable"]}
+    - {title: "add help entry", labels: ["help"]}
+states:
+  start:
+    on_enter: { tool: noop }
+    transitions:
+      - to: triage
+  triage:
+    on_enter:
+      prompt: "Triage {{ .card.title }}"
+      model: "opus"
+      model_when: "contains(card.labels \"fable\")"
+      model_else: "fable"
+      model_routes:
+        - {when: 'contains(card.labels "grok")', model: grok}
+        - {when: 'contains(card.labels "fable")', model: fable}
+      foreach:
+        over: "context.cards"
+        as: card
+        parallel: false
+        collect: { as: context.out, parse: text }
+    transitions:
+      - to: done
+  done:
+    terminal: true
+`
+	w, err := Parse([]byte(def))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	r := &captureRunner{}
+	e := NewEngine(DefaultConfig(), r)
+	e.Register(w)
+
+	inst, err := e.Start(context.Background(), StartArgs{Name: "model-routes"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitForStatus(t, e, inst.ID, 5*time.Second)
+
+	if len(r.reqs) != 3 {
+		t.Fatalf("expected 3 StepRequests, got %d", len(r.reqs))
+	}
+	// grok + fable → first matching route is grok (override).
+	if r.reqs[0].Model != "grok" {
+		t.Errorf("card 0 Model = %q, want grok", r.reqs[0].Model)
+	}
+	// fable only → second route.
+	if r.reqs[1].Model != "fable" {
+		t.Errorf("card 1 Model = %q, want fable", r.reqs[1].Model)
+	}
+	// neither → Action.Model fallback (opus). model_when/model_else ignored.
+	if r.reqs[2].Model != "opus" {
+		t.Errorf("card 2 Model = %q, want opus", r.reqs[2].Model)
+	}
+}
+
+func TestModelRoutesParseError(t *testing.T) {
+	def := `
+name: model-routes-bad
+context:
+  cards: [{title: "x"}]
+states:
+  start:
+    on_enter: { tool: noop }
+    transitions:
+      - to: triage
+  triage:
+    on_enter:
+      prompt: "Triage {{ .card.title }}"
+      model: opus
+      model_routes:
+        - {when: "contains(.card.labels", model: grok}
+      foreach:
+        over: "context.cards"
+        as: card
+        parallel: false
+        collect: { as: context.out, parse: text }
+    transitions:
+      - to: done
+  done:
+    terminal: true
+`
+	w, err := Parse([]byte(def))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	r := &captureRunner{}
+	e := NewEngine(DefaultConfig(), r)
+	e.Register(w)
+
+	inst, err := e.Start(context.Background(), StartArgs{Name: "model-routes-bad"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	final := waitForStatus(t, e, inst.ID, 5*time.Second)
+	if final.Status != StatusFailed {
+		t.Fatalf("status = %s, want failed (malformed model_routes when should fail the step)", final.Status)
+	}
+}
+
+func TestModelRoutesUnconditionalDefault(t *testing.T) {
+	def := `
+name: model-routes-default
+context:
+  cards:
+    - {title: "plain card", labels: []}
+states:
+  start:
+    on_enter: { tool: noop }
+    transitions:
+      - to: triage
+  triage:
+    on_enter:
+      prompt: "Triage {{ .card.title }}"
+      model: "opus"
+      model_routes:
+        - {when: 'contains(card.labels "grok")', model: grok}
+        - {model: sonnet}
+      foreach:
+        over: "context.cards"
+        as: card
+        parallel: false
+        collect: { as: context.out, parse: text }
+    transitions:
+      - to: done
+  done:
+    terminal: true
+`
+	w, err := Parse([]byte(def))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	r := &captureRunner{}
+	e := NewEngine(DefaultConfig(), r)
+	e.Register(w)
+
+	inst, err := e.Start(context.Background(), StartArgs{Name: "model-routes-default"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitForStatus(t, e, inst.ID, 5*time.Second)
+
+	if len(r.reqs) != 1 {
+		t.Fatalf("expected 1 StepRequest, got %d", len(r.reqs))
+	}
+	if r.reqs[0].Model != "sonnet" {
+		t.Errorf("Model = %q, want sonnet (unconditional last route)", r.reqs[0].Model)
+	}
+}
+
 func TestListAndStatus(t *testing.T) {
 	e := NewEngine(DefaultConfig(), &mockRunner{fallback: "ok"})
 	// No instances initially.
@@ -929,11 +1086,14 @@ states:
 // echoRunner returns a response that echoes the first line of the prompt,
 // allowing tests to verify which items were processed.
 type echoRunner struct {
+	mu    sync.Mutex
 	calls []string
 }
 
 func (e *echoRunner) Run(ctx context.Context, req StepRequest) (*StepResult, error) {
+	e.mu.Lock()
 	e.calls = append(e.calls, req.Prompt)
+	e.mu.Unlock()
 	// Return the prompt's first non-empty line as the assistant text.
 	for _, line := range strings.Split(req.Prompt, "\n") {
 		line = strings.TrimSpace(line)
@@ -944,16 +1104,39 @@ func (e *echoRunner) Run(ctx context.Context, req StepRequest) (*StepResult, err
 	return &StepResult{StopReason: "end_turn", AssistantText: "empty"}, nil
 }
 
+// Calls returns a snapshot of the recorded prompts, safe to call from the
+// test goroutine after the engine has finished (waitForStatus). Foreach
+// parallel iterations append concurrently, so direct field access is a race.
+func (e *echoRunner) Calls() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make([]string, len(e.calls))
+	copy(out, e.calls)
+	return out
+}
+
 // jsonRunner returns a canned JSON object for each prompt, keyed by a
 // substring match. Used for foreach + collect tests.
 type jsonRunner struct {
+	mu      sync.Mutex
 	calls   []string
 	respond func(prompt string) string
 }
 
 func (j *jsonRunner) Run(ctx context.Context, req StepRequest) (*StepResult, error) {
+	j.mu.Lock()
 	j.calls = append(j.calls, req.Prompt)
+	j.mu.Unlock()
 	return &StepResult{StopReason: "end_turn", AssistantText: j.respond(req.Prompt)}, nil
+}
+
+// Calls returns a snapshot of the recorded prompts (see echoRunner.Calls).
+func (j *jsonRunner) Calls() []string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	out := make([]string, len(j.calls))
+	copy(out, j.calls)
+	return out
 }
 
 func TestForeachSerial(t *testing.T) {
@@ -993,13 +1176,14 @@ states:
 	}
 	waitForStatus(t, e, inst.ID, 5*time.Second)
 
-	if len(r.calls) != 3 {
-		t.Fatalf("expected 3 runner calls, got %d", len(r.calls))
+	calls := r.Calls()
+	if len(calls) != 3 {
+		t.Fatalf("expected 3 runner calls, got %d", len(calls))
 	}
 	// Serial: items should be processed in order.
 	for i, want := range []string{"Hello alice", "Hello bob", "Hello carol"} {
-		if !strings.Contains(r.calls[i], want) {
-			t.Errorf("call %d = %q, want it to contain %q", i, r.calls[i], want)
+		if !strings.Contains(calls[i], want) {
+			t.Errorf("call %d = %q, want it to contain %q", i, calls[i], want)
 		}
 	}
 	// Collect should have 3 results.
@@ -1049,8 +1233,8 @@ states:
 	}
 	waitForStatus(t, e, inst.ID, 5*time.Second)
 
-	if len(r.calls) != 3 {
-		t.Fatalf("expected 3 runner calls, got %d", len(r.calls))
+	if calls := r.Calls(); len(calls) != 3 {
+		t.Fatalf("expected 3 runner calls, got %d", len(calls))
 	}
 	results, ok := inst.Context["out"].([]any)
 	if !ok {

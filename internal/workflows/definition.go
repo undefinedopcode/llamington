@@ -111,7 +111,9 @@ type Action struct {
 	// name in config.Models (resolved by the SessionRegistry).
 	Model string `yaml:"model"`
 
-	// ModelWhen and ModelElse enable conditional model selection. When ModelWhen
+	// ModelWhen and ModelElse enable a two-way conditional model selection.
+	// Prefer ModelRoutes when more than two models need to compete (e.g. a
+	// "grok" label override in front of the fable/opus split). When ModelWhen
 	// is non-empty, it is evaluated as a condition expression (the same language
 	// as transition when-clauses) against the instance context, inputs, and the
 	// current foreach item (bound as the foreach `as` name). If it evaluates
@@ -127,8 +129,22 @@ type Action struct {
 	// ModelWhen is only meaningful on foreach actions (it is evaluated per item);
 	// on a plain prompt action it is evaluated against the instance with no item
 	// binding, which rarely differs from a static model.
+	//
+	// ModelWhen/ModelElse are ignored when ModelRoutes is non-empty.
 	ModelWhen string `yaml:"model_when"`
 	ModelElse string `yaml:"model_else"`
+
+	// ModelRoutes is a first-match list of condition → model mappings. Each
+	// entry's When is evaluated like a transition when-clause (and like
+	// ModelWhen) against the instance plus the current foreach item. The first
+	// matching entry's Model is used. An empty When is unconditional and
+	// therefore always matches, which is a convenient last-entry default.
+	// When no entry matches, Model is used (the same fallback as ModelWhen
+	// false). An empty Model on a matching route also falls back to Action.Model
+	// (and then the session default). ModelRoutes takes precedence over
+	// ModelWhen/ModelElse so a label override (e.g. "grok") can sit in front of
+	// the existing two-way fable/opus split without rewriting it.
+	ModelRoutes []ModelRoute `yaml:"model_routes"`
 
 	// MCPServers wires additional MCP tool servers into the child session for
 	// this step. nil means "not specified" — the config default applies. An
@@ -153,6 +169,13 @@ type Action struct {
 	// Noop is set when the YAML used { tool: "noop" } — encoded via a tool
 	// field rather than a kind field for ergonomic YAML.
 	Tool string `yaml:"tool"`
+}
+
+// ModelRoute is one entry in Action.ModelRoutes: a condition and the model to
+// use when it matches. See Action.ModelRoutes for evaluation order.
+type ModelRoute struct {
+	When  string `yaml:"when"`
+	Model string `yaml:"model"`
 }
 
 // Transition is one edge from a state. The first matching when-condition wins.

@@ -634,11 +634,14 @@ func effectiveMCPServers(def *Workflow, stepServers []acp.MCPServer) []acp.MCPSe
 }
 
 // effectiveModel resolves the session model for a step's agent call, applying
-// the ModelWhen/ModelElse conditional selector when present. The condition is
-// evaluated against the instance context, inputs, and the optional foreach
-// item bind (map of binding name → current item).
+// ModelRoutes (first match) or the ModelWhen/ModelElse two-way selector.
+// Conditions are evaluated against the instance context, inputs, and the
+// optional foreach item bind (map of binding name → current item).
 //
-// Semantics (documented on Action.ModelWhen):
+// Semantics:
+//   - ModelRoutes non-empty → first matching route's Model (empty When is
+//     unconditional). No match, or a matching route with an empty Model,
+//     falls back to Action.Model. ModelWhen/ModelElse are ignored.
 //   - ModelWhen empty → static Model (the pre-existing behaviour).
 //   - ModelWhen set and evaluates true → ModelElse (falls back to Model when
 //     ModelElse is empty, i.e. the default model).
@@ -647,6 +650,27 @@ func effectiveMCPServers(def *Workflow, stepServers []acp.MCPServer) []acp.MCPSe
 // A condition-evaluation error is returned to the caller so it can fail the
 // step loudly rather than silently route to the wrong model.
 func (e *Engine) effectiveModel(inst *Instance, a Action, itemBind map[string]any) (string, error) {
+	if len(a.ModelRoutes) > 0 {
+		for i, r := range a.ModelRoutes {
+			if r.When == "" {
+				if r.Model != "" {
+					return r.Model, nil
+				}
+				return a.Model, nil
+			}
+			matched, err := evalConditionWithItems(r.When, inst.Context, inst.Inputs, itemBind)
+			if err != nil {
+				return "", fmt.Errorf("model_routes[%d].when %q: %w", i, r.When, err)
+			}
+			if matched {
+				if r.Model != "" {
+					return r.Model, nil
+				}
+				return a.Model, nil
+			}
+		}
+		return a.Model, nil
+	}
 	if a.ModelWhen == "" {
 		return a.Model, nil
 	}
@@ -739,7 +763,7 @@ func (e *Engine) runForeach(ctx context.Context, def *Workflow, inst *Instance, 
 			extraTools = []agent.Tool{buildSubmitResultTool(slot, fe.Collect.Schema)}
 			rendered = appendSubmitPrompt(rendered, fe.Collect.Schema)
 		}
-		// Resolve the per-item model (ModelWhen/ModelElse route by item).
+		// Resolve the per-item model (ModelRoutes / ModelWhen route by item).
 		effModel, merr := e.effectiveModel(inst, state.OnEnter, bind)
 		if merr != nil {
 			results[idx].err = merr

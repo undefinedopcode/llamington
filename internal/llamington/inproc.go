@@ -12,6 +12,7 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/core"
 	"github.com/undefinedopcode/ollama-acp/internal/cron"
 	"github.com/undefinedopcode/ollama-acp/internal/transport"
+	"github.com/undefinedopcode/ollama-acp/internal/workflows"
 )
 
 // InProcessOption configures an in-process client built by NewInProcessClient.
@@ -52,6 +53,21 @@ func WithCronScheduler(s bridge.CronScheduler) InProcessOption {
 // also be applied when prompt-action states are desired.
 func WithWorkflowStore(s bridge.WorkflowStore) InProcessOption {
 	return func(e *core.Engine) { e.SetWorkflowStore(s) }
+}
+
+// WithWorkflowRescheduler wires a workflow engine's reschedule seam to this
+// process's cron store, so a workflow whose Reschedules rules match at
+// completion schedules its own future run via a one-shot cron entry. It must be
+// applied alongside WithWorkflowStore and WithCronScheduler/WithCronManager
+// (both stores are required; if either is absent the rescheduler is a no-op).
+// Pass nil (or omit) to leave workflow self-rescheduling disabled.
+func WithWorkflowRescheduler(we *workflows.Engine) InProcessOption {
+	return func(e *core.Engine) {
+		if we == nil {
+			return
+		}
+		we.SetRescheduler(e.WorkflowRescheduler())
+	}
 }
 
 // WithBrowserStore injects a shared browser-control manager into the

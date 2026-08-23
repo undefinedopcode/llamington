@@ -169,6 +169,10 @@ func main() {
 			if runner != nil {
 				wfEngine.SetStepRunner(bridge.NewWorkflowStepRunner(runner, 1))
 			}
+			// Wire the reschedule seam to the shared cron store so a workflow
+			// whose Reschedules rules match at completion schedules its own
+			// future run. No-op when the cron store isn't configured.
+			wfEngine.SetRescheduler(engine.WorkflowRescheduler())
 			engine.SetWorkflowStore(wfEngine)
 		}
 	}

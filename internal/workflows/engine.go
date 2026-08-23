@@ -74,6 +74,10 @@ type Instance struct {
 	// notifier delivers a completion/failure/cancel message to the parent
 	// session. nil = no notifications (run() skips the notify step).
 	notifier Notifier
+
+	// cwd is the project working directory for child sessions (from StartArgs),
+	// carried through to reschedule requests so a scheduled re-run inherits it.
+	cwd string
 }
 
 // Summary is the listing view of an instance.
@@ -131,6 +135,50 @@ type NotifierFunc func(ctx context.Context, sessionID, prompt string) error
 // Enqueue implements Notifier.
 func (f NotifierFunc) Enqueue(ctx context.Context, sessionID, prompt string) error {
 	return f(ctx, sessionID, prompt)
+}
+
+// RescheduleRequest describes a scheduled re-run of a workflow that a finished
+// instance asked for via its Reschedules rules. It carries everything the
+// cron-backed implementation needs to fire a fresh run later: the workflow name,
+// input overrides, the rendered schedule string, the CWD for the child
+// sessions, and the session that should receive the restart when it fires.
+type RescheduleRequest struct {
+	// Definition is the workflow name to restart.
+	Definition string
+
+	// Inputs overrides for the next run (resolved against definition defaults).
+	Inputs map[string]any
+
+	// Schedule is the rendered cron schedule (Go duration or 5-field crontab)
+	// the next run should happen after.
+	Schedule string
+
+	// CWD is the project working directory child sessions use.
+	CWD string
+
+	// SessionID is the session that ran this workflow; the fired restart is
+	// routed to it so the restart runs as a full turn in that session's
+	// context (or starts the workflow directly).
+	SessionID string
+}
+
+// Rescheduler schedules a future re-run of a workflow. The engine defines the
+// seam here (mirroring StepRunner and Notifier) so this package stays free of
+// cron/core imports; the composition root supplies a real implementation that
+// creates a one-shot cron entry carrying a restart directive. It must be safe
+// to call from the workflow engine's step-loop goroutine.
+type Rescheduler interface {
+	// Reschedule schedules a fresh run of req.Definition to start after
+	// req.Schedule. Best-effort: a nil scheduler is a no-op (no reschedule).
+	Reschedule(ctx context.Context, req RescheduleRequest) error
+}
+
+// ReschedulerFunc is a func adapter for Rescheduler.
+type ReschedulerFunc func(ctx context.Context, req RescheduleRequest) error
+
+// Reschedule implements Rescheduler.
+func (f ReschedulerFunc) Reschedule(ctx context.Context, req RescheduleRequest) error {
+	return f(ctx, req)
 }
 
 // StepRequest is the workflows-side description of one state action prompt.
@@ -206,6 +254,7 @@ type Engine struct {
 	config   Config
 	runner   StepRunner
 	notifier Notifier         // optional; when set, Engine.Start stamps it onto each instance
+	resched  Rescheduler      // optional; when set, terminal completion may schedule a future run
 	now      func() time.Time // injectable clock for tests
 
 	mu        sync.Mutex
@@ -335,6 +384,13 @@ func (e *Engine) SetStepRunner(r StepRunner) { e.runner = r }
 // (the model must then poll workflow_status).
 func (e *Engine) SetNotifier(n Notifier) { e.notifier = n }
 
+// SetRescheduler sets the rescheduler used to schedule a future run of a
+// workflow when it terminates with a matching Reschedules rule. When nil,
+// workflow reschedules are a no-op (the workflow still completes normally).
+// Call before any Start. Safe to leave unset — a workflow without a
+// Reschedules block never consults it.
+func (e *Engine) SetRescheduler(r Rescheduler) { e.resched = r }
+
 // Start begins a new instance of the named workflow. It resolves inputs against
 // the definition defaults, seeds the context bag, and launches the step loop
 // in a background goroutine. Returns the instance id immediately.
@@ -378,17 +434,21 @@ func (e *Engine) Start(ctx context.Context, args StartArgs) (*Instance, error) {
 		UpdatedAt:    e.now(),
 		cancel:       make(chan struct{}),
 	}
-	// Resolve the notifier: per-Start override wins, else engine-wide. The
-	// sessionID is only meaningful when a notifier is present, but we stamp
-	// both unconditionally so CloneInstance/persist preserve them.
+	inst.cwd = args.CWD
+	// Resolve the notifier: per-Start override wins, else engine-wide. nil =
+	// fall back to the engine's Notifier (set via SetNotifier). Explicit nil
+	// does NOT disable notifications; pass a no-op Notifier to silence.
+	// The sessionID is stamped unconditionally: a notifier uses it to route
+	// completion messages, and a reschedule rule uses it (independent of any
+	// notifier) to route the scheduled re-run back to the owning session.
 	notifier := args.Notifier
 	if notifier == nil {
 		notifier = e.notifier
 	}
 	if notifier != nil {
-		inst.sessionID = args.SessionID
 		inst.notifier = notifier
 	}
+	inst.sessionID = args.SessionID
 	e.mu.Lock()
 	e.instances[inst.ID] = inst
 	e.mu.Unlock()
@@ -420,6 +480,7 @@ func (e *Engine) run(ctx context.Context, def *Workflow, inst *Instance, cwd str
 			inst.Error = fmt.Sprintf("unknown state %q", inst.CurrentState)
 			e.persist(inst)
 			e.notify(inst)
+			e.maybeReschedule(def, inst)
 			return
 		}
 
@@ -427,6 +488,7 @@ func (e *Engine) run(ctx context.Context, def *Workflow, inst *Instance, cwd str
 			inst.Status = StatusSucceeded
 			e.persist(inst)
 			e.notify(inst)
+			e.maybeReschedule(def, inst)
 			return
 		}
 
@@ -443,6 +505,7 @@ func (e *Engine) run(ctx context.Context, def *Workflow, inst *Instance, cwd str
 			inst.Error = err.Error()
 			e.persist(inst)
 			e.notify(inst)
+			e.maybeReschedule(def, inst)
 			return
 		}
 		step.Captured = rawOutput
@@ -477,6 +540,65 @@ func (e *Engine) notify(inst *Instance) {
 	if err := inst.notifier.Enqueue(context.Background(), inst.sessionID, prompt); err != nil {
 		slog.Warn("workflow notify failed", "instance", inst.ID, "session", inst.sessionID, "error", err)
 	}
+}
+
+// maybeReschedule evaluates the workflow's Reschedules rules at terminal
+// completion (success or failure) and, if a rule matches and a Rescheduler is
+// configured, schedules a fresh run of the workflow after the rendered delay.
+// Cancelled instances never reach here. It is best-effort: a nil scheduler or
+// any scheduling error is logged and dropped — the workflow has already
+// finished and must not block on it. Reschedule does not block the parent's
+// completion path.
+func (e *Engine) maybeReschedule(def *Workflow, inst *Instance) {
+	if len(def.Reschedules) == 0 || e.resched == nil {
+		return
+	}
+	// The first matching rule wins, mirroring transition evaluation.
+	var chosen *Reschedule
+	for i := range def.Reschedules {
+		r := &def.Reschedules[i]
+		if r.When == "" {
+			chosen = r
+			break
+		}
+		matched, err := evalCondition(r.When, inst.Context, inst.Inputs)
+		if err != nil {
+			slog.Warn("workflow reschedule when-condition error",
+				"instance", inst.ID, "workflow", def.Name, "when", r.When, "error", err)
+			continue // skip a broken rule, keep evaluating the rest
+		}
+		if matched {
+			chosen = r
+			break
+		}
+	}
+	if chosen == nil {
+		return
+	}
+	schedule, err := renderTemplate(chosen.Schedule, inst, nil)
+	if err != nil {
+		slog.Warn("workflow reschedule: render schedule failed",
+			"instance", inst.ID, "workflow", def.Name, "error", err)
+		return
+	}
+	if strings.TrimSpace(schedule) == "" {
+		slog.Warn("workflow reschedule: rendered schedule is empty", "instance", inst.ID, "workflow", def.Name)
+		return
+	}
+	req := RescheduleRequest{
+		Definition: def.Name,
+		Inputs:     chosen.Inputs,
+		Schedule:   strings.TrimSpace(schedule),
+		CWD:        inst.cwd,
+		SessionID:  inst.sessionID,
+	}
+	if err := e.resched.Reschedule(context.Background(), req); err != nil {
+		slog.Warn("workflow reschedule failed",
+			"instance", inst.ID, "workflow", def.Name, "schedule", schedule, "error", err)
+		return
+	}
+	slog.Info("workflow scheduled a re-run",
+		"instance", inst.ID, "workflow", def.Name, "schedule", schedule)
 }
 
 // runAction executes a state's on_enter action and returns the next state name

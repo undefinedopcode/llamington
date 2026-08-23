@@ -6,6 +6,7 @@ import (
 	"log/slog"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/workflows"
 )
 
 // EnqueueCronPrompt delivers a cron-fired prompt to its owning session. It
@@ -24,6 +25,19 @@ import (
 // fires come from the manager's ticker which the composition root starts after
 // the engine is bound.
 func (e *Engine) EnqueueCronPrompt(ctx context.Context, sessionID, prompt, policy string) (string, error) {
+	// A workflow-restart directive (created by WorkflowRescheduler) is not a
+	// model prompt: when it fires we start a fresh workflow instance directly
+	// instead of enqueuing a text turn. This keeps self-rescheduling workflows
+	// fully unattended — no model in the loop.
+	if d, ok, err := workflows.ParseRestartDirective(prompt); ok || err != nil {
+		if err != nil {
+			slog.Warn("cron fire: malformed workflow restart directive", "session", sessionID, "error", err)
+			return "", err
+		}
+		decision, derr := e.startRestartedWorkflow(ctx, sessionID, d)
+		slog.Info("cron fire delivered workflow restart", "session", sessionID, "workflow", d.Definition, "decision", decision)
+		return decision, derr
+	}
 	if e.bridge == nil {
 		return "", fmt.Errorf("engine not bound")
 	}

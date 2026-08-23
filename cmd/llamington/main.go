@@ -347,6 +347,10 @@ func buildClient(cfg *llamington.Config, activeModel llamington.ModelConfig, ext
 	var wfStore bridge.WorkflowStore
 	if we := buildWorkflowStore(serverCfg, runner); we != nil {
 		subagentOpts = append(subagentOpts, llamington.WithWorkflowStore(we))
+		// Wire the engine's reschedule seam to the shared cron store so a
+		// workflow whose Reschedules rules match at completion schedules its own
+		// future run. No-op when the cron store isn't configured.
+		subagentOpts = append(subagentOpts, llamington.WithWorkflowRescheduler(we))
 		wfStore = we
 	}
 

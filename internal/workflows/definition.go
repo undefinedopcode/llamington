@@ -200,6 +200,32 @@ type State struct {
 	Terminal    bool         `yaml:"terminal"`
 }
 
+// Reschedule is one rule for a workflow to re-run itself after it terminates.
+// At terminal completion (success or failure) the engine evaluates these rules
+// in order and applies the first whose When-condition matches, telling the
+// configured Rescheduler to schedule a fresh run of the workflow after the
+// rendered Schedule delay. This lets a periodic loop workflow schedule its own
+// next cadence based on the work it actually did — e.g. "if no cards were
+// triaged, check again in 30m; if work was done, check again in 5m".
+type Reschedule struct {
+	// When, when non-empty, is a condition expression (the same language as
+	// transition when-clauses) evaluated against the instance context and
+	// inputs. Empty = unconditional. The first matching rule wins.
+	When string `yaml:"when"`
+
+	// Schedule is the delay until the next run. It is a text/template
+	// rendered against the instance ({{ .context.x }}, {{ .inputs.y }}) that
+	// must produce a cron-valid schedule: a Go duration ("30m", "2h") or a
+	// 5-field crontab expression. The Rescheduler hands it to the cron store
+	// as-is.
+	Schedule string `yaml:"schedule"`
+
+	// Inputs, when set, override the workflow's inputs for the scheduled next
+	// run. Values are used as-is (resolve against definition defaults when
+	// absent, mirroring Start).
+	Inputs map[string]any `yaml:"inputs"`
+}
+
 // Workflow is a parsed, validated workflow definition.
 type Workflow struct {
 	Name        string           `yaml:"name"`
@@ -208,6 +234,13 @@ type Workflow struct {
 	Context     map[string]any   `yaml:"context"`
 	States      map[string]State `yaml:"states"`
 	StartState  string           `yaml:"-"` // resolved during validation
+
+	// Reschedules, when non-empty, is evaluated at terminal workflow
+	// completion (success or failure; cancelled runs never reschedule). The
+	// first rule whose When matches schedules the workflow to run again via the
+	// engine's Rescheduler. This is how a workflow becomes a self-scheduling
+	// periodic loop without an external scheduler owning it.
+	Reschedules []Reschedule `yaml:"reschedules"`
 
 	// Preamble, when non-empty, is prepended to every prompt action's rendered
 	// prompt before it is sent to the StepRunner. It is itself a text/template
@@ -237,6 +270,13 @@ func (w *Workflow) Validate() error {
 	}
 	if len(w.States) == 0 {
 		return fmt.Errorf("workflow %q: no states defined", w.Name)
+	}
+	// Reschedule rules must each carry a schedule template; an empty When is a
+	// valid unconditional rule, but an empty schedule can never be scheduled.
+	for i, r := range w.Reschedules {
+		if strings.TrimSpace(r.Schedule) == "" {
+			return fmt.Errorf("workflow %q: reschedule rule %d has no schedule", w.Name, i)
+		}
 	}
 	// Every transition target must exist, and terminal states must not have
 	// transitions. Check this before start-state resolution so a terminal-

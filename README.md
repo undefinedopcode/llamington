@@ -133,7 +133,10 @@ process instead:
   instead of headlessly (requires a display server; great for watching the
   agent drive a live browser). `BROWSER_HEADED=1` forces headed mode regardless
   of config, and `BROWSER_CHROME_PATH` overrides the Chrome executable.
-  `browser.enabled: false` hides the tools and launches no Chrome.
+  `browser.enabled: false` hides the tools and launches no Chrome. Otherwise
+  Chrome is launched **lazily** — only when an agent first invokes a
+  `browser_*` tool, not at startup — so registering the tools never spawns a
+  process or grabs the display on its own.
 
 ## Bash Auto-Approval (`allowedBashPrefixes`)
 

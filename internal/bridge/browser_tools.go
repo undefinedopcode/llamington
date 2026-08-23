@@ -28,20 +28,38 @@ import (
 // concerns. The names are also referenced by internal/agent/toolkind.go for
 // permission gating.
 const (
-	browserToolCreateTab   = "browser_create_tab"
-	browserToolListTabs    = "browser_list_tabs"
-	browserToolCloseTab    = "browser_close_tab"
-	browserToolNavigate    = "browser_navigate"
-	browserToolClick       = "browser_click"
-	browserToolType        = "browser_type"
-	browserToolPressKey    = "browser_press_key"
-	browserToolEvaluate    = "browser_evaluate"
-	browserToolWaitFor     = "browser_wait_for"
-	browserToolConsole     = "browser_console"
-	browserToolNetwork     = "browser_network"
-	browserToolScreenshot  = "browser_screenshot"
-	browserToolTabsState   = "browser_tabs_state"
+	browserToolCreateTab  = "browser_create_tab"
+	browserToolListTabs   = "browser_list_tabs"
+	browserToolCloseTab   = "browser_close_tab"
+	browserToolNavigate   = "browser_navigate"
+	browserToolClick      = "browser_click"
+	browserToolType       = "browser_type"
+	browserToolPressKey   = "browser_press_key"
+	browserToolEvaluate   = "browser_evaluate"
+	browserToolWaitFor    = "browser_wait_for"
+	browserToolConsole    = "browser_console"
+	browserToolNetwork    = "browser_network"
+	browserToolScreenshot = "browser_screenshot"
+	browserToolTabsState  = "browser_tabs_state"
 )
+
+// ensureBrowser wraps a browser_* tool so that the dedicated Chrome instance
+// is launched lazily on the FIRST tool invocation, not at session/process
+// setup. The store's EnsureOpen is idempotent (delegates to Open), so the
+// first call across any session pays the launch cost and all subsequent calls
+// are no-ops; a launch failure is reported back to the agent as an error
+// result instead of aborting session construction. The tool's own Handler is
+// only invoked once EnsureOpen has succeeded.
+func (b *Bridge) ensureBrowser(store BrowserStore, t agent.Tool) agent.Tool {
+	orig := t.Handler
+	t.Handler = func(ctx context.Context, args map[string]any) (string, error) {
+		if err := store.EnsureOpen(ctx, ""); err != nil {
+			return "Error: browser could not start: " + err.Error(), nil
+		}
+		return orig(ctx, args)
+	}
+	return t
+}
 
 // --- create_tab ----------------------------------------------------------
 
@@ -339,7 +357,7 @@ func (b *Bridge) createBrowserWaitForTool(store BrowserStore) agent.Tool {
 			cond := browser.WaitForCondition{
 				Kind:      kind,
 				Selector:  selector,
-				Text:       text,
+				Text:      text,
 				Predicate: predicate,
 			}
 			if err := store.WaitFor(ctx, tabID, cond, int(timeoutMs)); err != nil {

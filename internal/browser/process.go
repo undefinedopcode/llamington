@@ -86,15 +86,21 @@ func launchChrome(ctx context.Context, cfg Config) (*chromeProcess, error) {
 	}
 	args = append(args, "about:blank")
 
-	cmd := exec.CommandContext(ctx, bin, args...)
+	// Launch Chrome with a context NOT tied to the caller's ctx. exec.CommandContext
+	// kills the process when its context is cancelled, but the caller's ctx here is
+	// the per-tool-call context (for the lazy EnsureOpen path) which is cancelled
+	// the moment the tool call returns — that would tear down Chrome immediately
+	// after the first browser_* tool, defeating the "launch once, stay up" design.
+	// The Manager owns the process lifetime and kills it explicitly in Close(), so
+	// use exec.Command (no context) and let ctx govern only the readiness wait.
+	cmd := exec.Command(bin, args...)
 	cmd.Stdout = nil
 	cmd.Stderr = nil
 	// Chrome drops the sandbox only when running as root in containers; on a
 	// normal dev machine keep it. Provide an opt-out via the standard env.
 	if os.Getenv("BROWSER_NO_SANDBOX") != "" {
 		args = append([]string{"--no-sandbox"}, args...)
-		// exec.Command already captured args; rebuild.
-		cmd = exec.CommandContext(ctx, bin, args...)
+		cmd = exec.Command(bin, args...)
 	}
 
 	if err := cmd.Start(); err != nil {

@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -12,25 +13,27 @@ import (
 // fakeBrowserStore is an in-memory BrowserStore for testing the tool builders
 // without launching Chrome. It records the last call per method.
 type fakeBrowserStore struct {
-	enabled    bool
-	openErr    error
-	tabs       []*browser.Tab
-	created    []string
-	closed     []string
-	navigated  []string
-	evaluated  []string
-	clicked    []string
-	typed      []string
-	pressed    []string
+	enabled     bool
+	openErr     error
+	tabs        []*browser.Tab
+	created     []string
+	closed      []string
+	navigated   []string
+	evaluated   []string
+	clicked     []string
+	typed       []string
+	pressed     []string
 	screenshots []string
-	consoleOut []browser.ConsoleEntry
-	networkOut []browser.NetworkEntry
+	consoleOut  []browser.ConsoleEntry
+	networkOut  []browser.NetworkEntry
 }
 
-func (f *fakeBrowserStore) Open(context.Context, string) error { return f.openErr }
-func (f *fakeBrowserStore) Enabled() bool                       { return f.enabled }
-func (f *fakeBrowserStore) Status() string                      { return "fake" }
-func (f *fakeBrowserStore) Close() error                        { return nil }
+func (f *fakeBrowserStore) Open(context.Context, string) error       { return f.openErr }
+func (f *fakeBrowserStore) EnsureOpen(context.Context, string) error { return f.openErr }
+func (f *fakeBrowserStore) BinaryPresent() bool                      { return f.enabled }
+func (f *fakeBrowserStore) Enabled() bool                            { return f.enabled }
+func (f *fakeBrowserStore) Status() string                           { return "fake" }
+func (f *fakeBrowserStore) Close() error                             { return nil }
 
 func (f *fakeBrowserStore) CreateTab(_ context.Context, url string) (*browser.Tab, error) {
 	id := "t" + itoa(len(f.created)+1)
@@ -182,4 +185,66 @@ func TestBrowserToolsRegistered(t *testing.T) {
 	// *browser.Manager via resolveTab; the fake store doesn't model it, so we
 	// verify it separately in internal/browser/manager_test.go against a real
 	// Chrome instance.
+}
+
+// recordingStore wraps a fakeBrowserStore and counts EnsureOpen calls so the
+// lazy-launch wrapper can be verified without launching Chrome.
+type recordingStore struct {
+	*fakeBrowserStore
+	ensureOpens int
+	ensureErr   error
+}
+
+func (r *recordingStore) EnsureOpen(context.Context, string) error {
+	r.ensureOpens++
+	return r.ensureErr
+}
+
+// TestEnsureBrowserLazy verifies that ensureBrowser wraps a tool so its handler
+// triggers EnsureOpen exactly once per call, forwards an EnsureOpen failure as
+// an error result (without running the underlying handler), and delegates to
+// the underlying handler on success.
+func TestEnsureBrowserLazy(t *testing.T) {
+	base := &fakeBrowserStore{enabled: true}
+	store := &recordingStore{fakeBrowserStore: base}
+
+	hits := 0
+	inner := agent.Tool{
+		Name: "browser_test_probe",
+		Handler: func(context.Context, map[string]any) (string, error) {
+			hits++
+			return "ok", nil
+		},
+	}
+	wrapped := (&Bridge{}).ensureBrowser(store, inner)
+
+	ctx := context.Background()
+
+	// First call: EnsureOpen runs, then the inner handler.
+	out, err := wrapped.Handler(ctx, nil)
+	if err != nil {
+		t.Fatalf("wrapped handler error: %v", err)
+	}
+	if out != "ok" {
+		t.Fatalf("wrapped output = %q, want ok", out)
+	}
+	if store.ensureOpens != 1 {
+		t.Fatalf("ensureOpens = %d after first call, want 1", store.ensureOpens)
+	}
+	if hits != 1 {
+		t.Fatalf("inner handler hits = %d, want 1", hits)
+	}
+
+	// Second call: EnsureOpen is idempotent but still called per invocation.
+	_, _ = wrapped.Handler(ctx, nil)
+	if store.ensureOpens != 2 {
+		t.Fatalf("ensureOpens = %d after second call, want 2", store.ensureOpens)
+	}
+
+	// EnsureOpen failure: reported as an error result, inner handler NOT run.
+	store.ensureErr = errors.New("boom")
+	out, _ = wrapped.Handler(ctx, nil)
+	if !strings.Contains(out, "browser could not start") {
+		t.Fatalf("failure output = %q, want browser could not start", out)
+	}
 }

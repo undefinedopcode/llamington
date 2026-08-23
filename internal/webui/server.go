@@ -388,13 +388,10 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 
 	// Inject the shared browser-control manager so this connection's agent gets
 	// the browser.* tools. The store is shared across all connections (one
-	// dedicated Chrome instance per process); Open is idempotent.
+	// dedicated Chrome instance per process); Chrome is launched LAZILY on the
+	// first browser_* tool invocation (EnsureOpen), not here per connection.
 	if s.browserStore != nil {
-		if err := s.browserStore.Open(context.Background(), ""); err != nil {
-			slog.Warn("browser initialization failed for connection", "error", err)
-		} else {
-			engine.SetBrowserStore(s.browserStore)
-		}
+		engine.SetBrowserStore(s.browserStore)
 	}
 
 	// Set up the transport: two io.Pipe pairs connecting the engine to our

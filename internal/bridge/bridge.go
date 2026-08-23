@@ -460,7 +460,16 @@ type BrowserStore interface {
 	// Open launches the dedicated Chrome instance and connects the CDP
 	// client. Idempotent; a successful Open is a no-op on repeat calls.
 	Open(ctx context.Context, projectDir string) error
-	// Enabled reports whether the store is usable.
+	// EnsureOpen launches Chrome on first use and is a no-op thereafter. The
+	// browser_* tool handlers call this before doing real work so Chrome
+	// starts lazily (only when an agent actually uses a browser tool), not at
+	// process/session startup. Usually delegates to Open.
+	EnsureOpen(ctx context.Context, projectDir string) error
+	// BinaryPresent reports whether a Chrome/Chromium executable can be
+	// located WITHOUT launching it. Used at session setup to decide whether to
+	// register the browser_* tools cheaply (no Chrome process spun up yet).
+	BinaryPresent() bool
+	// Enabled reports whether the store is usable (Open has succeeded).
 	Enabled() bool
 	// Status returns a short diagnostic string.
 	Status() string
@@ -1037,40 +1046,29 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 		}
 	}
 
-	// Initialize the agentic browser-control subsystem if a shared store was
-	// injected. The store is shared process-wide (one Chrome instance per
-	// process); Open is idempotent so per-session calls are safe. The tab
-	// registry is per-manager (process) — concurrent sessions share the same
-	// Chrome instance and tab id space, which is acceptable for a dev tool
-	// (the agent in each session only addresses its own tab ids).
-	//
-	// NOTE: the outer gate must NOT require Enabled() before Open(). Enabled()
-	// reports whether Open has succeeded, so gating on it here would be a
-	// chicken-and-egg that skips Open on the first session and never registers
-	// the browser tools. Call Open unconditionally (it is idempotent) and gate
-	// tool registration on the post-Open Enabled() check.
-	if b.browserStore != nil {
-		if err := b.browserStore.Open(ctx, sess.CWD); err != nil {
-			slog.Warn("browser initialization failed", "error", err)
-		}
-		if b.browserStore.Enabled() {
-			slog.Debug("browser enabled for session", "session", sess.ID, "status", b.browserStore.Status())
-			tools = append(tools,
-				b.createBrowserCreateTabTool(b.browserStore),
-				b.createBrowserListTabsTool(b.browserStore),
-				b.createBrowserCloseTabTool(b.browserStore),
-				b.createBrowserNavigateTool(b.browserStore),
-				b.createBrowserClickTool(b.browserStore),
-				b.createBrowserTypeTool(b.browserStore),
-				b.createBrowserPressKeyTool(b.browserStore),
-				b.createBrowserEvaluateTool(b.browserStore),
-				b.createBrowserWaitForTool(b.browserStore),
-				b.createBrowserConsoleTool(b.browserStore),
-				b.createBrowserNetworkTool(b.browserStore),
-				b.createBrowserScreenshotTool(b.browserStore),
-				b.createBrowserTabsStateTool(b.browserStore),
-			)
-		}
+	// Register the agentic browser-control tools if a shared store was
+	// injected and a Chrome/Chromium binary is locatable. Chrome is launched
+	// LAZILY — on the first browser_* tool invocation — not here at session
+	// setup, so simply having browser tools available never spawns a process
+	// or grabs the display. BinaryPresent() is a cheap probe (no launch); the
+	// tool handlers call EnsureOpen() before doing real work.
+	if b.browserStore != nil && b.browserStore.BinaryPresent() {
+		slog.Debug("browser tools registered (lazy) for session", "session", sess.ID, "status", b.browserStore.Status())
+		tools = append(tools,
+			b.ensureBrowser(b.browserStore, b.createBrowserCreateTabTool(b.browserStore)),
+			b.ensureBrowser(b.browserStore, b.createBrowserListTabsTool(b.browserStore)),
+			b.ensureBrowser(b.browserStore, b.createBrowserCloseTabTool(b.browserStore)),
+			b.ensureBrowser(b.browserStore, b.createBrowserNavigateTool(b.browserStore)),
+			b.ensureBrowser(b.browserStore, b.createBrowserClickTool(b.browserStore)),
+			b.ensureBrowser(b.browserStore, b.createBrowserTypeTool(b.browserStore)),
+			b.ensureBrowser(b.browserStore, b.createBrowserPressKeyTool(b.browserStore)),
+			b.ensureBrowser(b.browserStore, b.createBrowserEvaluateTool(b.browserStore)),
+			b.ensureBrowser(b.browserStore, b.createBrowserWaitForTool(b.browserStore)),
+			b.ensureBrowser(b.browserStore, b.createBrowserConsoleTool(b.browserStore)),
+			b.ensureBrowser(b.browserStore, b.createBrowserNetworkTool(b.browserStore)),
+			b.ensureBrowser(b.browserStore, b.createBrowserScreenshotTool(b.browserStore)),
+			b.ensureBrowser(b.browserStore, b.createBrowserTabsStateTool(b.browserStore)),
+		)
 	}
 
 	// Apply the resolved hidden set to the full assembled tool list (MCP tools,

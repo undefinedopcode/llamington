@@ -95,8 +95,8 @@ type Manager struct {
 	openOnce sync.Once
 
 	// tab registry (the trust boundary). tabMu guards tabs and nextTabID.
-	tabMu    sync.Mutex
-	tabs     map[string]*Tab
+	tabMu     sync.Mutex
+	tabs      map[string]*Tab
 	nextTabID atomic.Int64
 }
 
@@ -178,6 +178,28 @@ func (m *Manager) Enabled() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.open && m.openErr == nil && !m.closed
+}
+
+// BinaryPresent reports whether a Chrome/Chromium executable can be located
+// with the current config/env, WITHOUT launching it. It is a cheap probe used
+// at session setup to decide whether to register the browser_* tools without
+// paying the cost (or taking the headless display) of an eager Open. Satisfies
+// the bridge.BrowserStore interface.
+func (m *Manager) BinaryPresent() bool {
+	if !m.cfg.Enabled {
+		return false
+	}
+	_, err := findChrome(m.cfg.ChromePath)
+	return err == nil
+}
+
+// EnsureOpen launches the dedicated Chrome instance on first use and is a
+// no-op thereafter (it delegates to the idempotent Open). It is the lazy-load
+// entry point the browser_* tool handlers call before doing real work, so
+// Chrome starts only when an agent actually uses a browser tool — not at
+// process or session startup. Satisfies the bridge.BrowserStore interface.
+func (m *Manager) EnsureOpen(ctx context.Context, projectDir string) error {
+	return m.Open(ctx, projectDir)
 }
 
 // Status returns a short diagnostic string. Satisfies the bridge store

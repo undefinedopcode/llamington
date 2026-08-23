@@ -254,7 +254,7 @@ func (b *Bridge) createBrowserPressKeyTool(store BrowserStore) agent.Tool {
 			if strings.TrimSpace(tabID) == "" {
 				return "Error: tabId is required", nil
 			}
-			if strings.TrimSpace(key) == "" {
+			if key == "" {
 				return "Error: key is required", nil
 			}
 			if err := store.PressKey(ctx, tabID, key); err != nil {

@@ -162,6 +162,8 @@ var defaultToolKinds = map[string]acp.ToolKind{
 	// browser_create_tab's existing ToolKindEdit.
 	"browser_profile_list":   acp.ToolKindRead,
 	"browser_profile_create": acp.ToolKindEdit,
+	// browser_restart kills and relaunches Chrome — a side-effecting execute.
+	"browser_restart": acp.ToolKindExecute,
 
 	// submit_result — workflow-only tool for passing a validated JSON result
 	// back to the workflow engine. Pure data-passing: no side effects on the

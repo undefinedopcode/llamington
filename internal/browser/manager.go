@@ -30,6 +30,7 @@ package browser
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 )
@@ -95,10 +96,12 @@ type Manager struct {
 	mu             sync.Mutex
 	open           bool
 	closed         bool
+	shuttingDown   bool // true while shutdownLocked is running; the exit watcher ignores an exit during teardown
 	chrome         *chromeProcess
 	cdp            *cdpClient
 	openErr        error
 	launchAttempted bool // true once a launch has been tried for the current open cycle
+	relaunchProfile string // profile to relaunch with after an unexpected exit; "" = default
 
 	// currentProfile is the name of the persistent profile the running Chrome
 	// was launched against, or "" for the default/ephemeral profile. A profile
@@ -115,6 +118,10 @@ type Manager struct {
 	tabMu     sync.Mutex
 	tabs      map[string]*Tab
 	nextTabID atomic.Int64
+
+	// wg tracks background process-watch goroutines so Close can wait for
+	// them to finish (they touch Manager state on unexpected exit).
+	wg sync.WaitGroup
 }
 
 // NewManager constructs a Manager from config. Open must be called before the
@@ -152,6 +159,11 @@ func normalizeConfig(cfg Config) Config {
 // records the error and reports it via Status/Enabled. The projectDir scopes
 // the persistent ProfileStore used by OpenWithProfile; it is unused for the
 // default/ephemeral profile path.
+//
+// If the Manager thinks it's open but Chrome has died (e.g. killed by an OS
+// suspend) and the exit watcher hasn't reconciled yet, Open tears down the
+// stale state and relaunches — so a browser_* tool call self-heals instead of
+// failing against a dead socket.
 func (m *Manager) Open(ctx context.Context, projectDir string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -159,7 +171,12 @@ func (m *Manager) Open(ctx context.Context, projectDir string) error {
 		return fmt.Errorf("browser: manager closed")
 	}
 	if m.open {
-		return nil
+		if m.isAliveLocked() {
+			return nil
+		}
+		// Chrome died but the watcher hasn't run shutdownLocked yet (or this is a
+		// racing caller). Tear down the stale state and relaunch.
+		m.shutdownLocked()
 	}
 	return m.launchLocked(ctx, projectDir, "")
 }
@@ -186,9 +203,14 @@ func (m *Manager) OpenWithProfile(ctx context.Context, projectDir, profile strin
 		return fmt.Errorf("browser: profile %q does not exist; create it first with browser_profile_create", profile)
 	}
 	if m.open && m.currentProfile == profile {
-		return nil // already running this profile
+		if m.isAliveLocked() {
+			return nil // already running this profile
+		}
+		// Chrome for this profile died; tear down and relaunch below.
+		m.shutdownLocked()
 	}
-	// Switching profiles: tear down the current Chrome first.
+	// Switching profiles (or recovering a dead Chrome): tear down the current
+	// Chrome first.
 	if m.open {
 		m.shutdownLocked()
 	}
@@ -275,16 +297,84 @@ func (m *Manager) launchLocked(ctx context.Context, projectDir, profile string) 
 	m.openErr = nil
 	m.open = true
 	m.currentProfile = profile
+	m.relaunchProfile = profile
 	if profile != "" {
 		m.profiles.Touch(profile)
 	}
+	// Start a background watcher that Wait()s on the Chrome process. When Chrome
+	// exits unexpectedly (e.g. the OS killed it during suspend, or it crashed),
+	// the watcher tears down the Manager state so the next EnsureOpen relaunches
+	// cleanly instead of every tool call failing against a dead socket/port.
+	// An exit during an intentional shutdown (shuttingDown/closed) is expected
+	// and ignored. The watcher holds a reference to proc (not m.chrome, which
+	// shutdownLocked nils), so it can still observe the process it started.
+	m.wg.Add(1)
+	go m.watchProcess(proc)
 	return nil
+}
+
+// watchProcess blocks until the Chrome process exits, then reconciles Manager
+// state. It is started by launchLocked and runs once per Chrome process. On
+// unexpected exit (Manager open and not intentionally shutting down) it calls
+// shutdownLocked so the next EnsureOpen relaunches; the tab registry is cleared
+// (the old tab ids pointed at a dead Chrome anyway).
+func (m *Manager) watchProcess(proc *chromeProcess) {
+	defer m.wg.Done()
+	if proc == nil || proc.cmd == nil || proc.cmd.Process == nil {
+		return
+	}
+	_ = proc.cmd.Wait()
+	close(proc.exited)
+
+	m.mu.Lock()
+	// Expected exit during an intentional shutdown: leave shutdownLocked to
+	// finish. Close() also sets closed and runs shutdownLocked.
+	if m.shuttingDown || m.closed {
+		m.mu.Unlock()
+		return
+	}
+	// Only reconcile if this watcher is for the CURRENT chrome process. A
+	// stray exit from a previously-killed proc (e.g. a profile switch killed
+	// the old Chrome and this is its late Wait return) must not tear down the
+	// new one.
+	if m.chrome != proc {
+		m.mu.Unlock()
+		return
+	}
+	slog.Info("browser: Chrome process exited unexpectedly; recovering", "profile", m.currentProfile)
+	m.shutdownLocked()
+	m.mu.Unlock()
+}
+
+// isAliveLocked reports whether the current Chrome process and CDP connection
+// are both still live. Caller must hold m.mu. It returns false if there is no
+// chrome/cdp, or if the process-exit watcher has already closed proc.exited, or
+// if the CDP read loop has closed (c.done). This lets Open/EnsureOpen detect a
+// dead Chrome and relaunch instead of failing every tool call against a dead
+// socket.
+func (m *Manager) isAliveLocked() bool {
+	if !m.open || m.chrome == nil || m.cdp == nil {
+		return false
+	}
+	select {
+	case <-m.chrome.exited:
+		return false
+	default:
+	}
+	select {
+	case <-m.cdp.done:
+		return false
+	default:
+	}
+	return true
 }
 
 // shutdownLocked tears down the current Chrome process and CDP client and clears
 // the tab registry, leaving the Manager closed-but-not-closed (it can be
 // re-opened). Caller must hold m.mu.
 func (m *Manager) shutdownLocked() {
+	m.shuttingDown = true
+	defer func() { m.shuttingDown = false }()
 	cdp := m.cdp
 	proc := m.chrome
 	m.cdp = nil
@@ -293,6 +383,7 @@ func (m *Manager) shutdownLocked() {
 	m.openErr = nil
 	m.launchAttempted = false
 	m.currentProfile = ""
+	m.relaunchProfile = ""
 	m.tabMu.Lock()
 	m.tabs = make(map[string]*Tab)
 	m.tabMu.Unlock()
@@ -323,14 +414,15 @@ func dirForProfiles(projectDir string) string {
 }
 
 // Enabled reports whether the manager is usable (config enabled AND Open
-// succeeded). Satisfies the bridge.BrowserStore interface.
+// succeeded AND Chrome is still alive). Satisfies the bridge.BrowserStore
+// interface.
 func (m *Manager) Enabled() bool {
 	if !m.cfg.Enabled {
 		return false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.open && m.openErr == nil && !m.closed
+	return m.open && m.openErr == nil && !m.closed && m.isAliveLocked()
 }
 
 // BinaryPresent reports whether a Chrome/Chromium executable can be located
@@ -355,6 +447,27 @@ func (m *Manager) EnsureOpen(ctx context.Context, projectDir string) error {
 	return m.Open(ctx, projectDir)
 }
 
+// Restart forcibly tears down the current Chrome (killing its tabs) and
+// relaunches against the same profile. It is the recovery entry point an agent
+// can call via the browser_restart tool when it suspects the browser is wedged
+// (e.g. a tab is stuck, or Chrome is alive but unresponsive). projectDir scopes
+// the ProfileStore. Returns to the running profile (currentProfile, or the
+// default if none).
+func (m *Manager) Restart(ctx context.Context, projectDir string) error {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return fmt.Errorf("browser: manager closed")
+	}
+	profile := m.relaunchProfile
+	if m.open {
+		m.shutdownLocked()
+	}
+	err := m.launchLocked(ctx, projectDir, profile)
+	m.mu.Unlock()
+	return err
+}
+
 // Status returns a short diagnostic string. Satisfies the bridge store
 // interface; matches the shape of artifacts.Manager.Status.
 func (m *Manager) Status() string {
@@ -372,6 +485,9 @@ func (m *Manager) Status() string {
 	if !m.open {
 		return "not opened"
 	}
+	if !m.isAliveLocked() {
+		return "open but Chrome process dead (will relaunch on next use)"
+	}
 	m.tabMu.Lock()
 	n := len(m.tabs)
 	m.tabMu.Unlock()
@@ -382,11 +498,14 @@ func (m *Manager) Status() string {
 }
 
 // Close stops the CDP client, kills the Chrome process, and removes the
-// ephemeral profile directory. Safe to call multiple times.
+// ephemeral profile directory. Safe to call multiple times. It waits for the
+// process-exit watcher to observe the kill before returning, so a late
+// shutdownLocked from the watcher can't race a subsequent re-Open.
 func (m *Manager) Close() error {
 	m.mu.Lock()
 	m.closed = true
 	m.shutdownLocked()
 	m.mu.Unlock()
+	m.wg.Wait()
 	return nil
 }

@@ -43,6 +43,7 @@ const (
 	browserToolTabsState  = "browser_tabs_state"
 	browserToolProfileList   = "browser_profile_list"
 	browserToolProfileCreate = "browser_profile_create"
+	browserToolRestart       = "browser_restart"
 )
 
 // ensureBrowser wraps a browser_* tool so that the dedicated Chrome instance
@@ -642,6 +643,31 @@ func (b *Bridge) createBrowserProfileCreateTool(store BrowserStore, cwd string) 
 			}
 			out += "\nPass this name as the profile arg to browser_create_tab to use it."
 			return out, nil
+		},
+	}
+}
+
+// --- restart ---------------------------------------------------------------
+
+func (b *Bridge) createBrowserRestartTool(store BrowserStore, cwd string) agent.Tool {
+	return agent.Tool{
+		Name: browserToolRestart,
+		Description: "Restart the browser subsystem: forcibly kill the current Chrome process (all open tabs are " +
+			"lost) and relaunch a fresh one against the same profile. Use this to recover when Chrome has died " +
+			"or become unresponsive (e.g. after the host machine slept, a model switch, or a tab wedged) and " +
+			"browser_* tools are failing with connection errors. Note: browser_* tools also self-heal " +
+			"automatically on the next call, so this tool is only needed when you want a guaranteed fresh " +
+			"start rather than relying on lazy recovery.",
+		Parameters: json.RawMessage(`{
+  "type": "object",
+  "properties": {}
+}`),
+		Handler: func(ctx context.Context, args map[string]any) (string, error) {
+			before := store.Status()
+			if err := store.Restart(ctx, cwd); err != nil {
+				return "Error: browser restart failed: " + err.Error(), nil
+			}
+			return fmt.Sprintf("Browser restarted. Before: %s. After: %s.", before, store.Status()), nil
 		},
 	}
 }

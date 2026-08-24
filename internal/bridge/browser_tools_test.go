@@ -106,6 +106,7 @@ func (f *fakeBrowserStore) CreateProfile(_, name, url string) (string, error) {
 	f.profiles = append(f.profiles, browser.ProfileInfo{Name: name, URL: url})
 	return "/tmp/fake-profile/" + name, nil
 }
+func (f *fakeBrowserStore) Restart(_ context.Context, _ string) error { return nil }
 
 func itoa(n int) string {
 	// tiny itoa to avoid importing strconv just for the fake.

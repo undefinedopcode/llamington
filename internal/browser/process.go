@@ -21,8 +21,15 @@ type chromeProcess struct {
 	ownDir      bool // true when we created userDataDir and should remove it
 	port        int
 	webSocketURL string // ws://127.0.0.1:<port>/devtools/browser/<guid>
-	// ready holds the parsed DevToolsActivePort contents, closed once launch
-	// is confirmed so concurrent callers don't double-cleanup.
+
+	// exited is closed when the Chrome process is observed to have exited
+	// (via the background Wait goroutine started by the Manager). The Manager
+	// selects on it in isAliveLocked to detect a dead Chrome without a
+	// blocking call. It is never closed by the kill path itself; only the
+	// Wait goroutine closes it, and kill() guarantees the process terminates so
+	// the Wait goroutine eventually fires. shutdownLocked closes cdp first and
+	// sets m.chrome=nil, so a late exit notification is harmless.
+	exited chan struct{}
 }
 
 // launchChrome locates a Chrome/Chromium binary, launches it headless with an
@@ -135,6 +142,7 @@ func launchChrome(ctx context.Context, cfg Config) (*chromeProcess, error) {
 		ownDir:        ownDir,
 		port:         port,
 		webSocketURL: wsURL,
+		exited:       make(chan struct{}),
 	}, nil
 }
 

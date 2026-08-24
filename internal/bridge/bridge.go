@@ -506,6 +506,10 @@ type BrowserStore interface {
 	// .llamington/browser/profiles/ and returns its --user-data-dir path.
 	// Does NOT launch Chrome. url is an optional suggested login page.
 	CreateProfile(projectDir, name, url string) (string, error)
+	// Restart forcibly tears down the current Chrome (killing its tabs) and
+	// relaunches against the same profile. Recovery entry point for the
+	// browser_restart tool when the agent suspects the browser is wedged.
+	Restart(ctx context.Context, projectDir string) error
 }
 
 // planReminderInterval is the cadence for re-appending the plan reminder: the
@@ -1084,6 +1088,7 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 			b.ensureBrowser(b.browserStore, b.createBrowserNetworkTool(b.browserStore)),
 			b.ensureBrowser(b.browserStore, b.createBrowserScreenshotTool(b.browserStore)),
 			b.ensureBrowser(b.browserStore, b.createBrowserTabsStateTool(b.browserStore)),
+			b.ensureBrowser(b.browserStore, b.createBrowserRestartTool(b.browserStore, sess.CWD)),
 		)
 		// Profile tools are NOT wrapped in ensureBrowser: they never need
 		// Chrome running (list reads the manifest, create only makes a dir).

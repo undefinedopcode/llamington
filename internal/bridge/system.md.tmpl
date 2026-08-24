@@ -146,6 +146,8 @@ Persistent named profiles (for testing against authenticated logins):
 
 Use profiles when a project needs persistent logins (e.g. several test accounts on one webapp): create once, log in through a `browser_create_tab` + `browser_navigate` flow with that profile, and the session is reused next run. One Chrome process runs at a time, so switching profile is a context switch (open tabs close; the profile's login persists on disk). Profile dirs are git-ignored automatically.
 
+Recovery: if Chrome dies (e.g. the host machine slept, or a process crash) the browser subsystem self-heals — the next `browser_*` call detects the dead process and relaunches automatically. If a tool ever fails with a connection error, simply retrying the same tool usually works. For a guaranteed fresh start (e.g. a tab is wedged but Chrome is alive), use `browser_restart` to kill the current Chrome and relaunch against the same profile; all open tabs are lost.
+
 Canonical webapp change-verification workflow this unlocks:
 1. **Bring-up.** Run the dev server via `task_start` (e.g. `npm run dev` on :5173). Poll until it responds.
 2. **Zero-state capture.** `browser_create_tab http://localhost:5173` → `browser_screenshot` → `browser_console` baseline.

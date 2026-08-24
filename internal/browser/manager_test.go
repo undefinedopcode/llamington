@@ -222,9 +222,99 @@ func TestManagerProfileSwitch(t *testing.T) {
 	}
 }
 
-// TestManagerProfileStoreNoChrome verifies CreateProfile and ListProfiles work
-// WITHOUT launching Chrome — the profile tools must not require a running
-// browser. This runs even in environments without Chrome.
+// TestManagerRecoverFromChromeDeath verifies that the Manager self-heals after
+// the Chrome process is killed out from under it (simulating an OS suspend or a
+// crash): a subsequent Open relaunches a fresh Chrome and tool calls work again.
+// It also checks that browser_restart (Manager.Restart) forcibly recovers even
+// when Chrome is alive. Needs Chrome.
+func TestManagerRecoverFromChromeDeath(t *testing.T) {
+	if os.Getenv("BROWSER_SKIP_CHROME") != "" {
+		t.Skip("BROWSER_SKIP_CHROME set")
+	}
+	if _, err := findChrome(""); err != nil {
+		t.Skipf("chrome not found: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	m := NewManager(Config{Enabled: true, Headless: "new"})
+	t.Cleanup(func() {
+		m.Close()
+		time.Sleep(500 * time.Millisecond)
+	})
+
+	if err := m.Open(ctx, ""); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	tab, err := m.CreateTab(ctx, "about:blank")
+	if err != nil {
+		t.Fatalf("CreateTab: %v", err)
+	}
+	if got, err := m.Evaluate(ctx, tab.ID, "1+1", false); err != nil || got != "2" {
+		t.Fatalf("Evaluate before kill: got=%q err=%v", got, err)
+	}
+	pid := m.chrome.cmd.Process.Pid
+	t.Logf("Chrome pid %d alive; killing it to simulate death", pid)
+
+	// Kill Chrome hard (SIGKILL), like an OS suspend would. Do NOT go through
+	// shutdownLocked — we want the Manager to think it's still open with a dead
+	// process, which is exactly the zombie state we're testing recovery from.
+	if err := m.chrome.cmd.Process.Kill(); err != nil {
+		t.Fatalf("Kill Chrome: %v", err)
+	}
+
+	// Wait for the background watcher to observe the exit and run shutdownLocked.
+	// The watcher closes proc.exited when cmd.Wait() returns; isAliveLocked()
+	// also checks it, so either path (watcher fired or not) lets Open recover.
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		m.mu.Lock()
+		alive := m.isAliveLocked()
+		m.mu.Unlock()
+		if !alive {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	// Now Open should detect the dead Chrome and relaunch a fresh one.
+	if err := m.Open(ctx, ""); err != nil {
+		t.Fatalf("Open after kill did not recover: %v", err)
+	}
+	if !m.Enabled() {
+		t.Fatalf("manager not enabled after recovery: %s", m.Status())
+	}
+	// The old tab id is gone (registry was cleared); create a fresh tab.
+	tab2, err := m.CreateTab(ctx, "about:blank")
+	if err != nil {
+		t.Fatalf("CreateTab after recovery: %v", err)
+	}
+	if got, err := m.Evaluate(ctx, tab2.ID, "2+2", false); err != nil || got != "4" {
+		t.Fatalf("Evaluate after recovery: got=%q err=%v", got, err)
+	}
+	t.Logf("recovered: new Chrome pid %d, tab %s evaluates OK", m.chrome.cmd.Process.Pid, tab2.ID)
+
+	// Now exercise the explicit Restart path (Chrome alive, force a fresh one).
+	oldPid := m.chrome.cmd.Process.Pid
+	if err := m.Restart(ctx, ""); err != nil {
+		t.Fatalf("Restart: %v", err)
+	}
+	if !m.Enabled() {
+		t.Fatalf("manager not enabled after Restart: %s", m.Status())
+	}
+	newPid := m.chrome.cmd.Process.Pid
+	if newPid == oldPid {
+		t.Fatalf("Restart did not launch a new Chrome (pid %d == old %d)", newPid, oldPid)
+	}
+	tab3, err := m.CreateTab(ctx, "about:blank")
+	if err != nil {
+		t.Fatalf("CreateTab after Restart: %v", err)
+	}
+	if got, err := m.Evaluate(ctx, tab3.ID, "3+3", false); err != nil || got != "6" {
+		t.Fatalf("Evaluate after Restart: got=%q err=%v", got, err)
+	}
+	t.Logf("Restart OK: old pid %d -> new pid %d", oldPid, newPid)
+}
 func TestManagerProfileStoreNoChrome(t *testing.T) {
 	dir := t.TempDir()
 	m := NewManager(Config{Enabled: true, Headless: "new"})

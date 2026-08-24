@@ -156,6 +156,13 @@ var defaultToolKinds = map[string]acp.ToolKind{
 	"browser_press_key":   acp.ToolKindExecute,
 	"browser_evaluate":    acp.ToolKindExecute,
 
+	// Persistent named profiles — list is read-only (reads the manifest);
+	// create makes a directory + manifest entry (an edit). Neither launches
+	// Chrome. The profile arg on browser_create_tab inherits
+	// browser_create_tab's existing ToolKindEdit.
+	"browser_profile_list":   acp.ToolKindRead,
+	"browser_profile_create": acp.ToolKindEdit,
+
 	// submit_result — workflow-only tool for passing a validated JSON result
 	// back to the workflow engine. Pure data-passing: no side effects on the
 	// repo, board, or any external system. Auto-allow so it never triggers a

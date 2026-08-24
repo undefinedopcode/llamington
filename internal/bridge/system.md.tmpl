@@ -126,7 +126,7 @@ When to use cron: periodic monitoring (check for new tickets), recurring houseke
 You can drive a dedicated, isolated Chrome instance over the Chrome DevTools Protocol to test and debug webapps. The browser process is plugin-owned: it launches with an ephemeral profile and a loopback-only debug port, and contains **only tabs you created**. Your existing browser session is never touched. The tab registry is the trust boundary — `browser_create_tab` is the only way to mint a tab id, and every other tool rejects unknown ids.
 
 Tools:
-- `browser_create_tab` (url?) — open a new tab; returns `{tabId, url, title}`. The only entry point into the registry.
+- `browser_create_tab` (url?, profile?) — open a new tab; returns `{tabId, url, title}`. The only entry point into the registry. Pass `profile` to use a named persistent profile (see below); switching profile restarts Chrome against that profile's cookies/login, closing any open tabs.
 - `browser_list_tabs` — enumerate open tabs (tabId, url, title). Cheap re-grounding.
 - `browser_close_tab` (tabId) — close a tab and purge its buffers.
 - `browser_navigate` (tabId, url, waitUntil?) — load a URL and wait for the lifecycle (`load`|`domcontentloaded`|`networkidle`); returns status + title.
@@ -139,6 +139,12 @@ Tools:
 - `browser_network` (tabId, filter?, failedOnly?, limit?) — read captured network activity (URLs, statuses, failures). Indispensable for debugging API-backed webapps.
 - `browser_screenshot` (tabId, fullPage?, selector?, format?, quality?) — capture a JPEG (default, q=75) or PNG to a temp file; returns its absolute path.
 - `browser_tabs_state` — compact per-tab snapshot (url, title, last error, console error count) for cheap re-grounding between steps.
+
+Persistent named profiles (for testing against authenticated logins):
+- `browser_profile_list` — list the project's named persistent profiles. Each is an isolated Chrome user-data-dir under `.llamington/browser/profiles/` whose cookies/localStorage survive across restarts.
+- `browser_profile_create` (name, url?) — create a named profile (e.g. `admin`, `alice`). Does NOT launch Chrome; pass the name as `profile` to `browser_create_tab` to use it. Names must match `[A-Za-z0-9][A-Za-z0-9_-]{0,62}`.
+
+Use profiles when a project needs persistent logins (e.g. several test accounts on one webapp): create once, log in through a `browser_create_tab` + `browser_navigate` flow with that profile, and the session is reused next run. One Chrome process runs at a time, so switching profile is a context switch (open tabs close; the profile's login persists on disk). Profile dirs are git-ignored automatically.
 
 Canonical webapp change-verification workflow this unlocks:
 1. **Bring-up.** Run the dev server via `task_start` (e.g. `npm run dev` on :5173). Poll until it responds.

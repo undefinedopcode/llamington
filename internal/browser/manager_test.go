@@ -136,11 +136,112 @@ func TestManagerSmoke(t *testing.T) {
 		t.Fatalf("Evaluate on unknown tab id did not error")
 	}
 
-	// Close the tab.
 	if err := m.CloseTab(ctx, tab.ID); err != nil {
 		t.Fatalf("CloseTab: %v", err)
 	}
 	if len(m.ListTabs()) != 0 {
 		t.Fatalf("after close, ListTabs=%d, want 0", len(m.ListTabs()))
+	}
+}
+
+// TestManagerProfileSwitch launches Chrome against one named profile, then
+// switches to another, verifying that the profile dir changes, CurrentProfile
+// tracks it, and the tab registry is cleared on switch. Needs Chrome.
+func TestManagerProfileSwitch(t *testing.T) {
+	if os.Getenv("BROWSER_SKIP_CHROME") != "" {
+		t.Skip("BROWSER_SKIP_CHROME set")
+	}
+	if _, err := findChrome(""); err != nil {
+		t.Skipf("chrome not found: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	dir := t.TempDir()
+	m := NewManager(Config{Enabled: true, Headless: "new"})
+	// Close the manager and give Chrome a moment to release the profile dir
+	// files before t.TempDir() cleanup removes them (Chrome's kill is async
+	// and the OS can lag releasing the handles).
+	t.Cleanup(func() {
+		m.Close()
+		time.Sleep(500 * time.Millisecond)
+	})
+
+	// Create two persistent profiles.
+	if _, err := m.CreateProfile(dir, "admin", ""); err != nil {
+		t.Fatalf("CreateProfile admin: %v", err)
+	}
+	if _, err := m.CreateProfile(dir, "alice", ""); err != nil {
+		t.Fatalf("CreateProfile alice: %v", err)
+	}
+
+	// Open with the "admin" profile and create a tab.
+	if err := m.OpenWithProfile(ctx, dir, "admin"); err != nil {
+		t.Fatalf("OpenWithProfile admin: %v", err)
+	}
+	if m.CurrentProfile() != "admin" {
+		t.Fatalf("CurrentProfile = %q, want admin", m.CurrentProfile())
+	}
+	tab, err := m.CreateTab(ctx, "about:blank")
+	if err != nil {
+		t.Fatalf("CreateTab under admin: %v", err)
+	}
+	if len(m.ListTabs()) != 1 {
+		t.Fatalf("ListTabs = %d, want 1 under admin", len(m.ListTabs()))
+	}
+
+	// Switch to "alice". The admin tab is closed; the profile dir changes.
+	if err := m.OpenWithProfile(ctx, dir, "alice"); err != nil {
+		t.Fatalf("OpenWithProfile alice: %v", err)
+	}
+	if m.CurrentProfile() != "alice" {
+		t.Fatalf("CurrentProfile = %q, want alice", m.CurrentProfile())
+	}
+	if len(m.ListTabs()) != 0 {
+		t.Fatalf("ListTabs after switch = %d, want 0 (registry cleared)", len(m.ListTabs()))
+	}
+	// The old tab id is no longer valid (registry was cleared).
+	if _, err := m.Navigate(ctx, tab.ID, "about:blank", "load"); err == nil {
+		t.Fatal("Navigate on stale tab id after switch did not error")
+	}
+
+	// Re-opening the same profile is a no-op (no error, no tab loss).
+	if err := m.OpenWithProfile(ctx, dir, "alice"); err != nil {
+		t.Fatalf("re-OpenWithProfile alice: %v", err)
+	}
+
+	// Unknown profile is an error.
+	if err := m.OpenWithProfile(ctx, dir, "nope"); err == nil {
+		t.Fatal("OpenWithProfile on unknown profile did not error")
+	}
+
+	// ListProfiles returns both, sorted.
+	profiles := m.ListProfiles(dir)
+	if len(profiles) != 2 || profiles[0].Name != "admin" || profiles[1].Name != "alice" {
+		t.Fatalf("ListProfiles = %v, want [admin, alice]", profiles)
+	}
+}
+
+// TestManagerProfileStoreNoChrome verifies CreateProfile and ListProfiles work
+// WITHOUT launching Chrome — the profile tools must not require a running
+// browser. This runs even in environments without Chrome.
+func TestManagerProfileStoreNoChrome(t *testing.T) {
+	dir := t.TempDir()
+	m := NewManager(Config{Enabled: true, Headless: "new"})
+	defer m.Close()
+
+	if _, err := m.CreateProfile(dir, "qa-user", "http://localhost:8080"); err != nil {
+		t.Fatalf("CreateProfile: %v", err)
+	}
+	// Chrome is NOT running; Enabled() is false.
+	if m.Enabled() {
+		t.Fatal("Enabled should be false; CreateProfile must not launch Chrome")
+	}
+	profiles := m.ListProfiles(dir)
+	if len(profiles) != 1 || profiles[0].Name != "qa-user" {
+		t.Fatalf("ListProfiles = %v, want [qa-user]", profiles)
+	}
+	if profiles[0].URL != "http://localhost:8080" {
+		t.Errorf("profile URL = %q, want http://localhost:8080", profiles[0].URL)
 	}
 }

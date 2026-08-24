@@ -41,6 +41,8 @@ const (
 	browserToolNetwork    = "browser_network"
 	browserToolScreenshot = "browser_screenshot"
 	browserToolTabsState  = "browser_tabs_state"
+	browserToolProfileList   = "browser_profile_list"
+	browserToolProfileCreate = "browser_profile_create"
 )
 
 // ensureBrowser wraps a browser_* tool so that the dedicated Chrome instance
@@ -63,25 +65,51 @@ func (b *Bridge) ensureBrowser(store BrowserStore, t agent.Tool) agent.Tool {
 
 // --- create_tab ----------------------------------------------------------
 
-func (b *Bridge) createBrowserCreateTabTool(store BrowserStore) agent.Tool {
+func (b *Bridge) createBrowserCreateTabTool(store BrowserStore, sessionID, cwd string) agent.Tool {
 	return agent.Tool{
 		Name: browserToolCreateTab,
 		Description: "Open a new browser tab in the plugin-owned, isolated Chrome instance. " +
 			"Returns {tabId, url, title}. This is the only way to create a tab the other browser_* tools can address; " +
-			"the tab registry rejects any id it did not mint. Use a fresh tab for each browsing context.",
+			"the tab registry rejects any id it did not mint. Use a fresh tab for each browsing context. " +
+			"Pass profile to use a named persistent profile (created via browser_profile_create); switching profile " +
+			"restarts Chrome against that profile's cookies/login, closing any open tabs.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
-    "url": {"type": "string", "description": "Initial URL to load (optional, defaults to about:blank)."}
+    "url": {"type": "string", "description": "Initial URL to load (optional, defaults to about:blank)."},
+    "profile": {"type": "string", "description": "Named persistent profile to use (under .llamington/browser/profiles/). If omitted, the default/ephemeral profile is used. Switching profile restarts Chrome; open tabs are lost but the profile's login persists on disk."}
   }
 }`),
 		Handler: func(ctx context.Context, args map[string]any) (string, error) {
 			url, _ := args["url"].(string)
+			profile, _ := args["profile"].(string)
+			if profile != "" {
+				// Validate the name before launching anything.
+				if err := browser.ValidateProfileName(profile); err != nil {
+					return "Error: " + err.Error(), nil
+				}
+				// Switch profile if it differs from the running one. This closes
+				// the current Chrome and opens a new one against the profile dir.
+				if store.CurrentProfile() != profile {
+					if err := store.OpenWithProfile(ctx, cwd, profile); err != nil {
+						return "Error: " + err.Error(), nil
+					}
+				}
+			}
+			// Note: we do NOT auto-switch back to the default profile when
+			// profile is omitted. Once a named profile is active, subsequent
+			// tab creations without a profile arg keep using the named one.
+			// Switching to the default is a deliberate Open(ctx, cwd) the
+			// agent can request via browser_profile_list + explicit choice.
 			tab, err := store.CreateTab(ctx, url)
 			if err != nil {
 				return "Error: " + err.Error(), nil
 			}
-			return fmt.Sprintf("Created tab %s\nurl: %s\ntitle: %s", tab.ID, tab.URL, tab.Title), nil
+			out := fmt.Sprintf("Created tab %s\nurl: %s\ntitle: %s", tab.ID, tab.URL, tab.Title)
+			if profile != "" {
+				out += fmt.Sprintf("\nprofile: %s", profile)
+			}
+			return out, nil
 		},
 	}
 }
@@ -533,6 +561,87 @@ func (b *Bridge) createBrowserTabsStateTool(store BrowserStore) agent.Tool {
 				sb.WriteString(line + "\n")
 			}
 			return strings.TrimSuffix(sb.String(), "\n"), nil
+		},
+	}
+}
+
+// --- profile_list --------------------------------------------------------
+
+func (b *Bridge) createBrowserProfileListTool(store BrowserStore, cwd string) agent.Tool {
+	return agent.Tool{
+		Name: browserToolProfileList,
+		Description: "List the persistent named browser profiles for this project. " +
+			"Each profile is an isolated Chrome --user-data-dir (cookies, localStorage, logins) " +
+			"stored under .llamington/browser/profiles/. Use browser_profile_create to make one, " +
+			"then pass its name as the profile arg to browser_create_tab to use it. " +
+			"Profiles survive across restarts — log in once and reuse the session.",
+		Parameters: json.RawMessage(`{"type":"object","properties":{}}`),
+		Handler: func(ctx context.Context, args map[string]any) (string, error) {
+			profiles := store.ListProfiles(cwd)
+			if len(profiles) == 0 {
+				return "No persistent browser profiles. Use browser_profile_create to make one.", nil
+			}
+			var sb strings.Builder
+			sb.WriteString(fmt.Sprintf("%d profile(s):\n", len(profiles)))
+			for _, p := range profiles {
+				line := fmt.Sprintf("- %s", p.Name)
+				if p.URL != "" {
+					line += "  url=" + p.URL
+				}
+				if p.LastUsed.IsZero() {
+					line += "  (never used)"
+				} else {
+					line += "  lastUsed=" + p.LastUsed.Format("2006-01-02 15:04")
+				}
+				if p.CreatedAt.IsZero() {
+					line += "  (created just now)"
+				} else {
+					line += "  created=" + p.CreatedAt.Format("2006-01-02")
+				}
+				sb.WriteString(line + "\n")
+			}
+			return strings.TrimSuffix(sb.String(), "\n"), nil
+		},
+	}
+}
+
+// --- profile_create ------------------------------------------------------
+
+func (b *Bridge) createBrowserProfileCreateTool(store BrowserStore, cwd string) agent.Tool {
+	return agent.Tool{
+		Name: browserToolProfileCreate,
+		Description: "Create a named persistent browser profile under .llamington/browser/profiles/. " +
+			"The profile is an isolated Chrome user-data-dir: cookies, localStorage, and logins survive " +
+			"across restarts. Use it to keep multiple test accounts (e.g. admin, alice) on one webapp. " +
+			"Does NOT launch Chrome — pass the profile name to browser_create_tab to open a tab in it. " +
+			"Profile names must match [A-Za-z0-9][A-Za-z0-9_-]{0,62}.",
+		Parameters: json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "name": {"type": "string", "description": "Profile name (e.g. \"admin\", \"alice\", \"qa-user\"). Must match [A-Za-z0-9][A-Za-z0-9_-]{0,62}."},
+    "url": {"type": "string", "description": "Optional suggested login/start page recorded for convenience (the agent's reminder of where to log in)."}
+  },
+  "required": ["name"]
+}`),
+		Handler: func(ctx context.Context, args map[string]any) (string, error) {
+			name, _ := args["name"].(string)
+			url, _ := args["url"].(string)
+			if strings.TrimSpace(name) == "" {
+				return "Error: name is required", nil
+			}
+			if err := browser.ValidateProfileName(name); err != nil {
+				return "Error: " + err.Error(), nil
+			}
+			dir, err := store.CreateProfile(cwd, name, url)
+			if err != nil {
+				return "Error: " + err.Error(), nil
+			}
+			out := fmt.Sprintf("Created profile %q at %s.", name, dir)
+			if url != "" {
+				out += fmt.Sprintf(" Suggested login page: %s", url)
+			}
+			out += "\nPass this name as the profile arg to browser_create_tab to use it."
+			return out, nil
 		},
 	}
 }

@@ -82,17 +82,34 @@ type Config struct {
 // Manager owns the dedicated Chrome process, the CDP client, and the tab
 // registry. It is the bridge.BrowserStore implementation. A Manager is safe
 // for concurrent use after Open succeeds.
+//
+// A Manager runs one Chrome process at a time against one --user-data-dir.
+// Switching to a different named profile closes the current Chrome (killing
+// its tabs) and launches a new one against the profile's directory; the
+// profile's cookies/login survive on disk, the live tab ids do not. See
+// OpenWithProfile.
 type Manager struct {
 	cfg Config
 
 	// lifecycle
-	mu       sync.Mutex
-	open     bool
-	closed   bool
-	chrome   *chromeProcess
-	cdp      *cdpClient
-	openErr  error
-	openOnce sync.Once
+	mu             sync.Mutex
+	open           bool
+	closed         bool
+	chrome         *chromeProcess
+	cdp            *cdpClient
+	openErr        error
+	launchAttempted bool // true once a launch has been tried for the current open cycle
+
+	// currentProfile is the name of the persistent profile the running Chrome
+	// was launched against, or "" for the default/ephemeral profile. A profile
+	// switch is a close+reopen, so this changes only across Open/OpenWithProfile.
+	currentProfile string
+
+	// profiles is the persistent-profile store, lazily initialized on first
+	// use with a projectDir supplied by the bridge. Nil until the first
+	// Open/OpenWithProfile call that carries a projectDir.
+	profiles     *ProfileStore
+	profilesInit bool
 
 	// tab registry (the trust boundary). tabMu guards tabs and nextTabID.
 	tabMu     sync.Mutex
@@ -129,11 +146,12 @@ func normalizeConfig(cfg Config) Config {
 	return cfg
 }
 
-// Open launches the dedicated Chrome instance and connects the CDP client.
-// It is idempotent: a successful Open is a no-op on repeat calls; a failed
-// Open records the error and reports it via Status/Enabled. The projectDir is
-// unused for now (the browser subsystem is not project-scoped on disk) but
-// accepted to satisfy the bridge store Open signature.
+// Open launches the dedicated Chrome instance and connects the CDP client
+// against the default/ephemeral profile (or the configured UserDataDir). It is
+// idempotent: a successful Open is a no-op on repeat calls; a failed Open
+// records the error and reports it via Status/Enabled. The projectDir scopes
+// the persistent ProfileStore used by OpenWithProfile; it is unused for the
+// default/ephemeral profile path.
 func (m *Manager) Open(ctx context.Context, projectDir string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -143,30 +161,165 @@ func (m *Manager) Open(ctx context.Context, projectDir string) error {
 	if m.open {
 		return nil
 	}
-	var firstErr error
-	m.openOnce.Do(func() {
-		proc, err := launchChrome(ctx, m.cfg)
-		if err != nil {
-			m.openErr = err
-			firstErr = err
-			return
+	return m.launchLocked(ctx, projectDir, "")
+}
+
+// OpenWithProfile launches (or relaunches) Chrome against the named persistent
+// profile's --user-data-dir. If the Manager is already running against the same
+// profile, it is a no-op. If it is running against a different profile (or the
+// default), the current Chrome is closed (killing its tabs) and a new one is
+// launched against the profile dir — the profile's cookies/login survive on
+// disk, the live tab ids do not. The profile must already exist (created via
+// CreateProfile / browser_profile_create); an unknown profile is an error.
+// projectDir scopes the ProfileStore root (.llamington/browser/profiles/).
+func (m *Manager) OpenWithProfile(ctx context.Context, projectDir, profile string) error {
+	if err := ValidateProfileName(profile); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return fmt.Errorf("browser: manager closed")
+	}
+	m.initProfilesLocked(projectDir)
+	if !m.profiles.Exists(profile) {
+		return fmt.Errorf("browser: profile %q does not exist; create it first with browser_profile_create", profile)
+	}
+	if m.open && m.currentProfile == profile {
+		return nil // already running this profile
+	}
+	// Switching profiles: tear down the current Chrome first.
+	if m.open {
+		m.shutdownLocked()
+	}
+	return m.launchLocked(ctx, projectDir, profile)
+}
+
+// CurrentProfile returns the name of the profile the running Chrome was launched
+// against, or "" for the default/ephemeral profile. Satisfies the
+// bridge.BrowserStore interface.
+func (m *Manager) CurrentProfile() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.currentProfile
+}
+
+// ListProfiles returns the persistent named profiles known to the profile
+// store, pruning any whose directory is missing. projectDir scopes the store
+// root. Satisfies the bridge.BrowserStore interface.
+func (m *Manager) ListProfiles(projectDir string) []ProfileInfo {
+	m.mu.Lock()
+	m.initProfilesLocked(projectDir)
+	m.mu.Unlock()
+	if m.profiles == nil {
+		return nil
+	}
+	return m.profiles.List()
+}
+
+// CreateProfile creates a named persistent profile under the project's
+// .llamington/browser/profiles/ and returns its --user-data-dir path. The
+// profile is created on disk but Chrome is NOT launched (launch happens on
+// the next browser_create_tab that names it). projectDir scopes the store
+// root. url is an optional suggested login/start page. Satisfies the
+// bridge.BrowserStore interface.
+func (m *Manager) CreateProfile(projectDir, name, url string) (string, error) {
+	m.mu.Lock()
+	m.initProfilesLocked(projectDir)
+	m.mu.Unlock()
+	if m.profiles == nil {
+		return "", fmt.Errorf("browser: profile store not initialized")
+	}
+	return m.profiles.Create(name, url)
+}
+
+// launchLocked starts Chrome and connects CDP. profile is "" for the
+// default/ephemeral profile or a validated profile name for a persistent one.
+// Caller must hold m.mu and must NOT already be open.
+func (m *Manager) launchLocked(ctx context.Context, projectDir, profile string) error {
+	cfg := m.cfg
+	if profile != "" {
+		m.initProfilesLocked(projectDir)
+		if !m.profiles.Exists(profile) {
+			return fmt.Errorf("browser: profile %q does not exist", profile)
 		}
-		m.chrome = proc
-		client, err := dialCDP(ctx, proc.webSocketURL, m)
-		if err != nil {
-			_ = proc.kill()
-			m.openErr = err
-			firstErr = err
-			return
-		}
-		m.cdp = client
-		m.openErr = nil
-		m.open = true
-	})
-	// If a retry happens after a first failure, only the first error is kept
-	// (openOnce guards the whole body). Callers should Close and NewManager
-	// again to retry cleanly.
-	return firstErr
+		cfg.UserDataDir = m.profiles.Dir(profile)
+	} else if m.profiles == nil && projectDir != "" {
+		// Initialize the store even on the default path so ListProfiles works
+		// without a separate call.
+		m.initProfilesLocked(projectDir)
+	}
+	// A failed launch is retryable: don't pin the error with a sync.Once. The
+	// first failure records openErr; a subsequent Open/OpenWithProfile after
+	// the caller has closed (or switched profiles) tries again cleanly.
+	if m.launchAttempted && m.openErr != nil {
+		// Allow a retry only after a shutdown; a repeat call without one is a
+		// no-op error return so the caller sees the same failure.
+		return m.openErr
+	}
+	m.launchAttempted = true
+	proc, err := launchChrome(ctx, cfg)
+	if err != nil {
+		m.openErr = err
+		return err
+	}
+	client, err := dialCDP(ctx, proc.webSocketURL, m)
+	if err != nil {
+		_ = proc.kill()
+		_ = proc.cleanupDir()
+		m.openErr = err
+		return err
+	}
+	m.chrome = proc
+	m.cdp = client
+	m.openErr = nil
+	m.open = true
+	m.currentProfile = profile
+	if profile != "" {
+		m.profiles.Touch(profile)
+	}
+	return nil
+}
+
+// shutdownLocked tears down the current Chrome process and CDP client and clears
+// the tab registry, leaving the Manager closed-but-not-closed (it can be
+// re-opened). Caller must hold m.mu.
+func (m *Manager) shutdownLocked() {
+	cdp := m.cdp
+	proc := m.chrome
+	m.cdp = nil
+	m.chrome = nil
+	m.open = false
+	m.openErr = nil
+	m.launchAttempted = false
+	m.currentProfile = ""
+	m.tabMu.Lock()
+	m.tabs = make(map[string]*Tab)
+	m.tabMu.Unlock()
+	if cdp != nil {
+		_ = cdp.close()
+	}
+	if proc != nil {
+		_ = proc.kill()
+		_ = proc.cleanupDir() // no-op for persistent profiles (ownDir=false)
+	}
+}
+
+// initProfilesLocked lazily constructs the ProfileStore for the given
+// projectDir. It re-initializes when projectDir changes so a CWD change between
+// calls is honored. Caller must hold m.mu.
+func (m *Manager) initProfilesLocked(projectDir string) {
+	if m.profilesInit && m.profiles != nil && m.profiles.root == dirForProfiles(projectDir) {
+		return
+	}
+	m.profiles = NewProfileStore(projectDir)
+	m.profilesInit = true
+}
+
+// dirForProfiles returns the root the ProfileStore would use for projectDir,
+// used only to detect a change of projectDir to re-init the store.
+func dirForProfiles(projectDir string) string {
+	return NewProfileStore(projectDir).Root()
 }
 
 // Enabled reports whether the manager is usable (config enabled AND Open
@@ -222,6 +375,9 @@ func (m *Manager) Status() string {
 	m.tabMu.Lock()
 	n := len(m.tabs)
 	m.tabMu.Unlock()
+	if m.currentProfile != "" {
+		return fmt.Sprintf("ready, %d tab(s), profile=%s", n, m.currentProfile)
+	}
 	return fmt.Sprintf("ready, %d tab(s)", n)
 }
 
@@ -230,16 +386,7 @@ func (m *Manager) Status() string {
 func (m *Manager) Close() error {
 	m.mu.Lock()
 	m.closed = true
-	cdp := m.cdp
-	proc := m.chrome
+	m.shutdownLocked()
 	m.mu.Unlock()
-
-	if cdp != nil {
-		_ = cdp.close()
-	}
-	if proc != nil {
-		_ = proc.kill()
-		_ = proc.cleanupDir()
-	}
 	return nil
 }

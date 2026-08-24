@@ -26,6 +26,8 @@ type fakeBrowserStore struct {
 	screenshots []string
 	consoleOut  []browser.ConsoleEntry
 	networkOut  []browser.NetworkEntry
+	currentProfile string
+	profiles    []browser.ProfileInfo
 }
 
 func (f *fakeBrowserStore) Open(context.Context, string) error       { return f.openErr }
@@ -93,6 +95,18 @@ func (f *fakeBrowserStore) TabsState() []browser.TabState {
 	return out
 }
 
+// --- persistent named profiles (T2) -------------------------------------
+func (f *fakeBrowserStore) OpenWithProfile(_ context.Context, _, profile string) error {
+	f.currentProfile = profile
+	return nil
+}
+func (f *fakeBrowserStore) CurrentProfile() string                 { return f.currentProfile }
+func (f *fakeBrowserStore) ListProfiles(_ string) []browser.ProfileInfo { return f.profiles }
+func (f *fakeBrowserStore) CreateProfile(_, name, url string) (string, error) {
+	f.profiles = append(f.profiles, browser.ProfileInfo{Name: name, URL: url})
+	return "/tmp/fake-profile/" + name, nil
+}
+
 func itoa(n int) string {
 	// tiny itoa to avoid importing strconv just for the fake.
 	if n == 0 {
@@ -113,7 +127,7 @@ func TestBrowserToolsRegistered(t *testing.T) {
 	b := NewBridge(nil, BridgeConfig{Model: "ollama:test", BrowserStore: store})
 
 	tools := []agent.Tool{
-		b.createBrowserCreateTabTool(store),
+		b.createBrowserCreateTabTool(store, "sess-test", ""),
 		b.createBrowserListTabsTool(store),
 		b.createBrowserCloseTabTool(store),
 		b.createBrowserNavigateTool(store),
@@ -246,5 +260,79 @@ func TestEnsureBrowserLazy(t *testing.T) {
 	out, _ = wrapped.Handler(ctx, nil)
 	if !strings.Contains(out, "browser could not start") {
 		t.Fatalf("failure output = %q, want browser could not start", out)
+	}
+}
+
+// TestBrowserProfileTools verifies the browser_profile_list and
+// browser_profile_create tool builders produce the right names, are not wrapped
+// in ensureBrowser (no Chrome needed), and their handlers exercise the fake
+// store. Also covers the profile arg on browser_create_tab.
+func TestBrowserProfileTools(t *testing.T) {
+	store := &fakeBrowserStore{enabled: true}
+	b := NewBridge(nil, BridgeConfig{Model: "ollama:test"})
+
+	listTool := b.createBrowserProfileListTool(store, "")
+	createTool := b.createBrowserProfileCreateTool(store, "")
+	if listTool.Name != "browser_profile_list" {
+		t.Fatalf("list tool name = %q, want browser_profile_list", listTool.Name)
+	}
+	if createTool.Name != "browser_profile_create" {
+		t.Fatalf("create tool name = %q, want browser_profile_create", createTool.Name)
+	}
+
+	ctx := context.Background()
+
+	// list on an empty store.
+	out, _ := listTool.Handler(ctx, map[string]any{})
+	if !strings.Contains(out, "No persistent browser profiles") {
+		t.Fatalf("empty list output = %q, want no profiles message", out)
+	}
+
+	// create a profile.
+	out, _ = createTool.Handler(ctx, map[string]any{"name": "alice", "url": "http://localhost:3000"})
+	if !strings.Contains(out, "Created profile \"alice\"") {
+		t.Fatalf("create output = %q, want Created profile alice", out)
+	}
+	if !strings.Contains(out, "browser_create_tab") {
+		t.Fatalf("create output = %q, should mention browser_create_tab", out)
+	}
+
+	// list now shows alice.
+	out, _ = listTool.Handler(ctx, map[string]any{})
+	if !strings.Contains(out, "alice") {
+		t.Fatalf("list output = %q, should contain alice", out)
+	}
+	if !strings.Contains(out, "1 profile") {
+		t.Fatalf("list output = %q, want 1 profile", out)
+	}
+
+	// create with a missing name is an error.
+	out, _ = createTool.Handler(ctx, map[string]any{})
+	if !strings.Contains(out, "name is required") {
+		t.Fatalf("missing-name output = %q, want name is required", out)
+	}
+
+	// create with an invalid name is an error from ValidateProfileName.
+	out, _ = createTool.Handler(ctx, map[string]any{"name": "../escape"})
+	if !strings.Contains(out, "invalid profile name") {
+		t.Fatalf("invalid-name output = %q, want invalid profile name", out)
+	}
+
+	// browser_create_tab with a profile arg switches the store's profile.
+	// Use the fake store (no Chrome). The create_tab tool calls OpenWithProfile
+	// when the profile differs from the running one.
+	tabTool := b.createBrowserCreateTabTool(store, "sess-test", "")
+	out, _ = tabTool.Handler(ctx, map[string]any{"url": "http://example.test", "profile": "alice"})
+	if !strings.Contains(out, "profile: alice") {
+		t.Fatalf("create_tab with profile output = %q, want profile: alice", out)
+	}
+	if store.currentProfile != "alice" {
+		t.Fatalf("store.currentProfile = %q, want alice", store.currentProfile)
+	}
+
+	// Re-creating the same profile tab does NOT re-switch (no-op).
+	out, _ = tabTool.Handler(ctx, map[string]any{"url": "http://example.test", "profile": "alice"})
+	if !strings.Contains(out, "Created tab") {
+		t.Fatalf("re-create same profile output = %q, want Created tab", out)
 	}
 }

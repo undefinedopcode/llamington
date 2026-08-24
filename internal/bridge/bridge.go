@@ -490,6 +490,22 @@ type BrowserStore interface {
 	Network(tabID, filter string, failedOnly bool, limit int) ([]browser.NetworkEntry, int, error)
 	Screenshot(ctx context.Context, tabID string, fullPage bool, selector, format string, quality int) (string, error)
 	TabsState() []browser.TabState
+
+	// --- persistent named profiles (T2) ---------------------------------
+	// OpenWithProfile launches (or relaunches) Chrome against a named persistent
+	// profile's --user-data-dir. Switching profiles closes the current Chrome
+	// (tabs are lost; the profile's login survives on disk). The profile must
+	// already exist (CreateProfile). profile is a validated name.
+	OpenWithProfile(ctx context.Context, projectDir, profile string) error
+	// CurrentProfile returns the running profile name, or "" for default.
+	CurrentProfile() string
+	// ListProfiles returns the persistent named profiles known to the store,
+	// pruning any whose directory is missing. projectDir scopes the store root.
+	ListProfiles(projectDir string) []browser.ProfileInfo
+	// CreateProfile creates a named persistent profile under the project's
+	// .llamington/browser/profiles/ and returns its --user-data-dir path.
+	// Does NOT launch Chrome. url is an optional suggested login page.
+	CreateProfile(projectDir, name, url string) (string, error)
 }
 
 // planReminderInterval is the cadence for re-appending the plan reminder: the
@@ -1055,7 +1071,7 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 	if b.browserStore != nil && b.browserStore.BinaryPresent() {
 		slog.Debug("browser tools registered (lazy) for session", "session", sess.ID, "status", b.browserStore.Status())
 		tools = append(tools,
-			b.ensureBrowser(b.browserStore, b.createBrowserCreateTabTool(b.browserStore)),
+			b.ensureBrowser(b.browserStore, b.createBrowserCreateTabTool(b.browserStore, sess.ID, sess.CWD)),
 			b.ensureBrowser(b.browserStore, b.createBrowserListTabsTool(b.browserStore)),
 			b.ensureBrowser(b.browserStore, b.createBrowserCloseTabTool(b.browserStore)),
 			b.ensureBrowser(b.browserStore, b.createBrowserNavigateTool(b.browserStore)),
@@ -1068,6 +1084,12 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 			b.ensureBrowser(b.browserStore, b.createBrowserNetworkTool(b.browserStore)),
 			b.ensureBrowser(b.browserStore, b.createBrowserScreenshotTool(b.browserStore)),
 			b.ensureBrowser(b.browserStore, b.createBrowserTabsStateTool(b.browserStore)),
+		)
+		// Profile tools are NOT wrapped in ensureBrowser: they never need
+		// Chrome running (list reads the manifest, create only makes a dir).
+		tools = append(tools,
+			b.createBrowserProfileListTool(b.browserStore, sess.CWD),
+			b.createBrowserProfileCreateTool(b.browserStore, sess.CWD),
 		)
 	}
 

@@ -112,6 +112,14 @@ func launchChrome(ctx context.Context, cfg Config) (*chromeProcess, error) {
 
 	// Wait for DevToolsActivePort to appear (Chrome writes "<port>\n<path>").
 	portFile := filepath.Join(userDataDir, "DevToolsActivePort")
+	// A persistent (reused) user-data-dir may contain a stale DevToolsActivePort
+	// from a previous Chrome that died uncleanly. If we leave it, waitForDevTools
+	// can read the dead port on its very first poll — before the new Chrome
+	// overwrites the file — and return a wsURL pointing at nothing, causing a
+	// connection-refused dialCDP. Remove any stale file before launching so the
+	// poll only ever sees the new Chrome's output. (Ephemeral dirs start empty so
+	// this is a no-op for them.)
+	_ = os.Remove(portFile)
 	wsURL, err := waitForDevTools(ctx, portFile, port, 15*time.Second)
 	if err != nil {
 		_ = cmd.Process.Kill()

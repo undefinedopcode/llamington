@@ -249,15 +249,15 @@ func (m *Manager) launchLocked(ctx context.Context, projectDir, profile string) 
 		// without a separate call.
 		m.initProfilesLocked(projectDir)
 	}
-	// A failed launch is retryable: don't pin the error with a sync.Once. The
-	// first failure records openErr; a subsequent Open/OpenWithProfile after
-	// the caller has closed (or switched profiles) tries again cleanly.
-	if m.launchAttempted && m.openErr != nil {
-		// Allow a retry only after a shutdown; a repeat call without one is a
-		// no-op error return so the caller sees the same failure.
-		return m.openErr
-	}
+	// A failed launch is retryable: we clear any prior failure latch here so a
+	// subsequent call (e.g. the agent retrying browser_create_tab after a launch
+	// error, possibly once the underlying cause — stale DevToolsActivePort, port
+	// conflict, etc. — is resolved) attempts the launch again rather than
+	// replaying the recorded error forever. The callers (Open/OpenWithProfile)
+	// guard against re-launching while already open via the m.open check, so
+	// reaching here means we are genuinely not open and a fresh attempt is safe.
 	m.launchAttempted = true
+	m.openErr = nil
 	proc, err := launchChrome(ctx, cfg)
 	if err != nil {
 		m.openErr = err

@@ -83,6 +83,12 @@ type SessionRegistry struct {
 	// registry and its adapter are constructed, breaking the construction-cycle
 	// that would arise if the registry built its own adapter eagerly.
 	subagentRunner bridge.SubagentRunner
+
+	// browserStore, when set, is injected into every child in-process engine so
+	// subagent/workflow step sessions also get the browser.* tools (sharing the
+	// same dedicated Chrome instance as the parent). Set via SetBrowserStore
+	// after NewSessionRegistry; the registry does not own the store's lifecycle.
+	browserStore bridge.BrowserStore
 }
 
 type defaultClient struct {
@@ -116,15 +122,28 @@ func (r *SessionRegistry) SetSubagentRunner(runner bridge.SubagentRunner) {
 	r.subagentRunner = runner
 }
 
+// SetBrowserStore injects a shared browser-control manager into the registry so
+// child in-process engines built for subagent/workflow-step sessions also
+// advertise the browser.* tools, sharing the same dedicated Chrome instance as
+// the parent. It must be called after NewSessionRegistry and before any
+// subagent session is created. The registry does not own the store; the caller
+// is responsible for its lifecycle (Close kills Chrome).
+func (r *SessionRegistry) SetBrowserStore(store bridge.BrowserStore) {
+	r.browserStore = store
+}
+
 // subagentOpts returns the InProcessOption slice to pass when building a child
-// in-process engine, injecting the subagent runner when one is configured. It
-// keeps the NewInProcessClient call sites free of nil checks. The extra-tool
-// provider is always wired so workflow step sessions can look up submit_result
-// and other injected tools registered under a tag.
+// in-process engine, injecting the subagent runner and shared browser store when
+// configured. It keeps the NewInProcessClient call sites free of nil checks.
+// The extra-tool provider is always wired so workflow step sessions can look up
+// submit_result and other injected tools registered under a tag.
 func (r *SessionRegistry) subagentOpts() []llamington.InProcessOption {
 	opts := []llamington.InProcessOption{llamington.WithExtraToolProvider(LookupExtraTools)}
 	if r.subagentRunner != nil {
 		opts = append(opts, llamington.WithSubagentRunner(r.subagentRunner))
+	}
+	if r.browserStore != nil {
+		opts = append(opts, llamington.WithBrowserStore(r.browserStore))
 	}
 	return opts
 }

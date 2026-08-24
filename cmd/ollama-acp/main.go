@@ -85,15 +85,35 @@ func main() {
 	}
 	defer engine.Close()
 
+	// Enable the built-in browser.* tools by building a shared browser-control
+	// manager when the browser subsystem is enabled, BEFORE the registry below so
+	// it can be injected into subagent/workflow-step child sessions too. The
+	// manager launches a dedicated, headless Chrome instance LAZILY on the first
+	// browser_* tool invocation (via EnsureOpen), not here at startup — so merely
+	// registering the tools never spawns a process or grabs the display. Close
+	// (deferred below) kills Chrome (if it was ever launched) and removes the
+	// ephemeral profile dir.
+	var browserMgr *browser.Manager
+	if cfg.Browser != nil && cfg.Browser.Enabled {
+		browserMgr = browser.NewManager(cfg.Browser.ToBrowser())
+	}
+	if browserMgr != nil {
+		defer browserMgr.Close()
+	}
+
 	// Enable the built-in subagent tool by injecting an in-process runner,
 	// unless the config disables it (MaxSubagentDepth == 0). The runner wraps a
 	// SessionRegistry over the same config; self-injection lets subagents nest
-	// up to the configured depth.
+	// up to the configured depth. The shared browser manager is injected so
+	// subagent/workflow-step child sessions also get the browser.* tools.
 	var runner bridge.SubagentRunner
 	if cfg.MaxSubagentDepth > 0 {
 		registry := mcpserver.NewSessionRegistry(cfg)
 		runner = mcpserver.NewSubagentRunner(registry)
 		registry.SetSubagentRunner(runner)
+		if browserMgr != nil {
+			registry.SetBrowserStore(browserMgr)
+		}
 		engine.SetSubagentRunner(runner)
 	}
 	// Wire the extra-tool provider so workflow step sessions can look up
@@ -177,21 +197,10 @@ func main() {
 		}
 	}
 
-	// Enable the built-in browser.* tools by injecting a shared browser-control
-	// manager, unless the config disables it. The manager launches a dedicated,
-	// headless Chrome instance LAZILY on the first browser_* tool invocation
-	// (via EnsureOpen), not here at startup — so merely registering the tools
-	// never spawns a process or grabs the display. The stdio path has no HTTP
-	// server, so screenshots are written to temp files whose absolute paths are
-	// returned to the host. Close kills Chrome (if it was ever launched) and
-	// removes the ephemeral profile dir.
-	var browserMgr *browser.Manager
-	if cfg.Browser != nil && cfg.Browser.Enabled {
-		browserMgr = browser.NewManager(cfg.Browser.ToBrowser())
-		engine.SetBrowserStore(browserMgr)
-	}
+	// Inject the shared browser manager (built above, before the registry) into
+	// the parent engine so its agent gets the browser.* tools too.
 	if browserMgr != nil {
-		defer browserMgr.Close()
+		engine.SetBrowserStore(browserMgr)
 	}
 
 	// Setup context with cancellation

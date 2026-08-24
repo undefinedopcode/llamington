@@ -368,6 +368,11 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		registry := mcpserver.NewSessionRegistry(s.cfg)
 		runner := mcpserver.NewSubagentRunner(registry)
 		registry.SetSubagentRunner(runner)
+		// Inject the shared browser manager so subagents spawned by this tab
+		// share the same dedicated Chrome instance as the parent.
+		if s.browserStore != nil {
+			registry.SetBrowserStore(s.browserStore)
+		}
 		engine.SetSubagentRunner(runner)
 	}
 	engine.SetExtraToolProvider(mcpserver.LookupExtraTools)

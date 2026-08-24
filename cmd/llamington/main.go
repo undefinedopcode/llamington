@@ -250,14 +250,19 @@ func buildWorkflowStore(cfg *config.Config, runner bridge.SubagentRunner) *workf
 // workflow engine in the web UI path. The web UI creates per-connection runners
 // for each tab's subagent tool; the workflow engine is process-wide and needs
 // its own runner so prompt-action states can spawn child sessions independent of
-// any particular tab. Returns nil when MaxSubagentDepth is 0.
-func sharedSubagentRunner(cfg *config.Config) bridge.SubagentRunner {
+// any particular tab. The shared browser manager (when non-nil) is injected so
+// workflow-step child sessions get the browser.* tools too, sharing the same
+// dedicated Chrome instance. Returns nil when MaxSubagentDepth is 0.
+func sharedSubagentRunner(cfg *config.Config, browserStore bridge.BrowserStore) bridge.SubagentRunner {
 	if cfg.MaxSubagentDepth <= 0 {
 		return nil
 	}
 	registry := mcpserver.NewSessionRegistry(cfg)
 	runner := mcpserver.NewSubagentRunner(registry)
 	registry.SetSubagentRunner(runner)
+	if browserStore != nil {
+		registry.SetBrowserStore(browserStore)
+	}
 	return runner
 }
 
@@ -308,16 +313,33 @@ func buildClient(cfg *llamington.Config, activeModel llamington.ModelConfig, ext
 	// memory, transcripts, bash prefixes, auto-mode) come from the same file.
 	serverCfg := cfg.ForModel(activeModel)
 
+	// Build a shared browser-control manager when the browser subsystem is
+	// enabled. It is injected into the parent engine (below) AND into the
+	// subagent/workflow-step registries so child sessions share the same
+	// dedicated Chrome instance. The manager launches Chrome lazily on the first
+	// browser_* invocation (Open is idempotent); Close kills Chrome and removes
+	// the ephemeral profile dir, so wire it into cleanup.
+	var browserMgr *browser.Manager
+	if bm := buildBrowserStore(serverCfg); bm != nil {
+		browserMgr = bm
+		prev := cleanup
+		cleanup = func() { bm.Close(); prev() }
+	}
+
 	// Build the subagent runner: a SessionRegistry over the server config,
 	// wrapped in the mcpserver adapter. Self-injecting the adapter lets child
-	// sessions nest (capped by config.MaxSubagentDepth). Disabled entirely when
-	// MaxSubagentDepth is 0.
+	// sessions nest (capped by config.MaxSubagentDepth). The shared browser
+	// manager is injected so subagent/workflow-step sessions also get the
+	// browser.* tools. Disabled entirely when MaxSubagentDepth is 0.
 	var subagentOpts []llamington.InProcessOption
 	var runner bridge.SubagentRunner
 	if serverCfg.MaxSubagentDepth > 0 {
 		registry := mcpserver.NewSessionRegistry(serverCfg)
 		runner = mcpserver.NewSubagentRunner(registry)
 		registry.SetSubagentRunner(runner)
+		if browserMgr != nil {
+			registry.SetBrowserStore(browserMgr)
+		}
 		subagentOpts = append(subagentOpts, llamington.WithSubagentRunner(runner))
 	}
 
@@ -354,14 +376,10 @@ func buildClient(cfg *llamington.Config, activeModel llamington.ModelConfig, ext
 		wfStore = we
 	}
 
-	// Build a shared browser-control manager when the browser subsystem is
-	// enabled. The manager launches a dedicated Chrome instance on Open (the
-	// bridge calls Open per session; it is idempotent). Close kills Chrome and
-	// removes the ephemeral profile dir, so wire it into cleanup.
-	if bm := buildBrowserStore(serverCfg); bm != nil {
-		subagentOpts = append(subagentOpts, llamington.WithBrowserStore(bm))
-		prev := cleanup
-		cleanup = func() { bm.Close(); prev() }
+	// Inject the shared browser manager into the parent engine so its agent
+	// gets the browser.* tools too.
+	if browserMgr != nil {
+		subagentOpts = append(subagentOpts, llamington.WithBrowserStore(browserMgr))
 	}
 
 	client, err := llamington.NewInProcessClient(serverCfg, teaChan, subagentOpts...)
@@ -571,6 +589,17 @@ func runWebUI(cfg *llamington.Config, addr, devDir string) int {
 
 	srv := webui.New(serverCfg, addr, devDir)
 
+	// Build the shared browser-control manager first (one dedicated Chrome
+	// instance per process) so it can be injected into BOTH the HTTP server
+	// (every per-connection engine) AND the shared workflow subagent runner
+	// (workflow-step child sessions). The server closes the store on Close to
+	// kill Chrome.
+	var sharedBrowser bridge.BrowserStore
+	if bm := buildBrowserStore(serverCfg); bm != nil {
+		sharedBrowser = bm
+		srv.SetBrowserStore(bm)
+	}
+
 	// Build the shared artifact store and inject it into the HTTP server so
 	// /artifact/<uuid> is served. The same instance is injected into each
 	// per-connection engine inside the webui server's handleWebSocket.
@@ -582,17 +611,10 @@ func runWebUI(cfg *llamington.Config, addr, devDir string) int {
 	// every per-connection engine gets the workflow.* tools. The workflow
 	// engine gets its own dedicated subagent runner (a SessionRegistry over
 	// the server config) so prompt-action states can spawn child sessions
-	// independent of any particular tab's runner.
-	if we := buildWorkflowStore(serverCfg, sharedSubagentRunner(serverCfg)); we != nil {
+	// independent of any particular tab's runner; the shared browser manager is
+	// injected so workflow-step sessions also get the browser.* tools.
+	if we := buildWorkflowStore(serverCfg, sharedSubagentRunner(serverCfg, sharedBrowser)); we != nil {
 		srv.SetWorkflowStore(we)
-	}
-
-	// Build the shared browser-control manager and inject it into the HTTP
-	// server so every per-connection engine gets the browser.* tools (one
-	// dedicated Chrome instance per process). The server closes the store on
-	// Close to kill Chrome.
-	if bm := buildBrowserStore(serverCfg); bm != nil {
-		srv.SetBrowserStore(bm)
 	}
 
 	actualAddr, err := srv.Listen()

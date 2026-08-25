@@ -5,6 +5,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/undefinedopcode/ollama-acp/internal/acp"
 )
 
 func TestWindowForShortListShowsEverything(t *testing.T) {
@@ -84,5 +88,72 @@ func TestSessionPickerReachesLateSessions(t *testing.T) {
 	// The hint row must survive — it was the thing that fell off the frame.
 	if !strings.Contains(out, "[Esc] Cancel") {
 		t.Error("key hints missing from a scrolled session picker")
+	}
+}
+
+// TestSelectedRowIsFullWidth is the guard for the ragged-highlight problem:
+// SelectedOpt is a background color, and rendering it over "> label" alone
+// painted only as far as the label reached.
+func TestSelectedRowIsFullWidth(t *testing.T) {
+	withTrueColor(t)
+	m := newStreamingTestModel()
+
+	cw := m.dialogContentWidth()
+	short := m.renderListRow("ok", true, cw)
+	long := m.renderListRow(strings.Repeat("x", cw-10), true, cw)
+
+	if got := ansi.StringWidth(short); got != cw {
+		t.Errorf("short selected row is %d cells, want the full %d-cell column", got, cw)
+	}
+	if got := ansi.StringWidth(long); got != cw {
+		t.Errorf("long selected row is %d cells, want the full %d-cell column", got, cw)
+	}
+	// Unselected rows fill the same column, so the cursor moving does not
+	// change the block's shape.
+	if got := ansi.StringWidth(m.renderListRow("ok", false, cw)); got != cw {
+		t.Errorf("unselected row is %d cells, want %d", got, cw)
+	}
+}
+
+// TestListRowTruncatesOverlongLabel checks a row can never wrap. A wrapped row
+// would occupy two screen lines and desynchronise the mouse hit-test, which
+// assumes one row per entry.
+func TestListRowTruncatesOverlongLabel(t *testing.T) {
+	withTrueColor(t)
+	m := newStreamingTestModel()
+	cw := m.dialogContentWidth()
+
+	row := m.renderListRow(strings.Repeat("y", cw*3), true, cw)
+	if got := ansi.StringWidth(row); got != cw {
+		t.Errorf("over-long row is %d cells, want %d", got, cw)
+	}
+	if strings.Contains(row, "\n") {
+		t.Error("over-long row wrapped instead of being truncated")
+	}
+}
+
+// TestListDialogsShareOneWidth checks the pickers no longer each size
+// themselves to whatever their longest row happens to be, which made the box
+// jump as you moved between them.
+func TestListDialogsShareOneWidth(t *testing.T) {
+	withTrueColor(t)
+	m := newStreamingTestModel()
+	m.height = 40
+	m.config = &Config{Models: []ModelConfig{{Name: "llama3"}, {Name: "qwen"}}}
+
+	m.showCommandDialog()
+	m.cmdDialog.Commands = []acp.SlashCommand{{Name: "a", Description: "short"}}
+	m.cmdDialog.Filtered = m.cmdDialog.Commands
+	cmdW, _ := measureBlock(m.cmdDialog.Render(m))
+	m.cmdDialog = nil
+
+	modelW, _ := measureBlock((&ModelDialog{Models: m.config.Models}).Render(m))
+
+	sessW, _ := measureBlock((&SessionDialog{Sessions: []SessionItem{
+		{Preview: "a past session", StartTime: time.Now()},
+	}}).Render(m))
+
+	if cmdW != modelW || modelW != sessW {
+		t.Errorf("dialog widths differ: command %d, model %d, session %d", cmdW, modelW, sessW)
 	}
 }

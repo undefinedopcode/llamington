@@ -2,6 +2,10 @@ package llamington
 
 import (
 	"fmt"
+	"strings"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // Scrolling for the selectable list dialogs (command picker, model picker,
@@ -71,6 +75,37 @@ func windowFor(total, selected, maxVisible int) listWindow {
 // border top and bottom (2) plus Padding(1, 2)'s top and bottom rows (2).
 const dialogChromeRows = 4
 
+// dialogPadX is DialogBox's horizontal padding on each side, from
+// Padding(1, 2).
+const dialogPadX = 2
+
+// dialogBoxWidth is the width every list dialog's box is rendered at,
+// including its horizontal padding but not its border.
+//
+// Fixing it does two things. It stops the pickers being five different widths
+// that jump as you move between them — each was previously sized by whatever
+// its longest row happened to be. And it gives renderListRow a column to
+// stretch the selection highlight across, which is what turns the cursor row
+// from a ragged stub ending at the last character of the label into a bar.
+//
+// Capped so a wide terminal does not produce an absurdly wide picker, and
+// floored so a narrow one still has a usable text column.
+func (m Model) dialogBoxWidth() int {
+	w := m.width - 8
+	if w > 76 {
+		w = 76
+	}
+	if w < 40 {
+		w = 40
+	}
+	return w
+}
+
+// dialogContentWidth is the usable text column inside a list dialog's box.
+func (m Model) dialogContentWidth() int {
+	return m.dialogBoxWidth() - 2*dialogPadX
+}
+
 // dialogListCapacity returns how many list rows a dialog may render, given the
 // rows its own body content (title, filter line, blank spacers, key hints)
 // takes. A 2-row margin keeps the box off the very top and bottom of the
@@ -104,11 +139,31 @@ func (m Model) renderMoreBelow(w listWindow) string {
 
 // renderListRow draws one option row: a cursor gutter plus the label, painted
 // with SelectedOpt when it is the cursor row and OptionItem otherwise. Having
-// the five list dialogs share this means the cursor glyph and the selected
-// styling can't drift apart between them.
-func (m Model) renderListRow(label string, selected bool) string {
-	if selected {
-		return m.styles.SelectedOpt.Render("> " + label)
+// the list dialogs share this means the cursor glyph and the selected styling
+// can't drift apart between them.
+//
+// The row is stretched to width so the selection highlight runs the full
+// content column. SelectedOpt is a background color, and rendering it over
+// "> label" alone painted only as far as the label reached — the cursor row
+// came out as a ragged stub of highlight rather than a bar, which is the
+// single most "unfinished"-looking thing about the modal UI. Over-long labels
+// are truncated so a row can never wrap and desynchronise the mouse hit-test's
+// one-row-per-entry assumption.
+func (m Model) renderListRow(label string, selected bool, width int) string {
+	const gutter = 2 // "> " or "  "
+
+	if avail := width - gutter; avail > 1 && lipgloss.Width(label) > avail {
+		label = ansi.Truncate(label, avail, "…")
 	}
-	return m.styles.OptionItem.Render("  " + label)
+
+	row := "  " + label
+	style := m.styles.OptionItem
+	if selected {
+		row = "> " + label
+		style = m.styles.SelectedOpt
+	}
+	if pad := width - lipgloss.Width(row); pad > 0 {
+		row += strings.Repeat(" ", pad)
+	}
+	return style.Render(row)
 }

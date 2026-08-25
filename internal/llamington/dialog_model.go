@@ -59,6 +59,7 @@ func (d *ModelDialog) moveTo(idx int) {
 
 func (d *ModelDialog) Render(m Model) string {
 	var b strings.Builder
+	cw := m.dialogContentWidth()
 
 	b.WriteString(m.styles.DialogTitle.Render(" Select Model "))
 	b.WriteString("\n\n")
@@ -85,7 +86,7 @@ func (d *ModelDialog) Render(m Model) string {
 			label += " ●"
 		}
 
-		b.WriteString(m.renderListRow(label, i == d.Selected))
+		b.WriteString(m.renderListRow(label, i == d.Selected, cw))
 		b.WriteString("\n")
 	}
 
@@ -93,5 +94,5 @@ func (d *ModelDialog) Render(m Model) string {
 
 	b.WriteString("\n[Up/Down] Select  [Enter] Switch  [Esc] Cancel")
 
-	return m.styles.DialogBox.Render(b.String())
+	return m.styles.DialogBox.Width(m.dialogBoxWidth()).Render(b.String())
 }

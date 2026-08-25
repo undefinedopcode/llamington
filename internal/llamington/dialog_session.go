@@ -124,6 +124,7 @@ func (m *Model) loadSession(path string) tea.Cmd {
 
 func (d *SessionDialog) Render(m Model) string {
 	var b strings.Builder
+	cw := m.dialogContentWidth()
 
 	b.WriteString(m.styles.DialogTitle.Render(" Resume Session "))
 	b.WriteString("\n\n")
@@ -149,13 +150,7 @@ func (d *SessionDialog) Render(m Model) string {
 		}
 		line := fmt.Sprintf("%s  %s", timeStr, preview)
 
-		// Truncate if too long
-		maxWidth := 60
-		if len(line) > maxWidth {
-			line = line[:maxWidth-3] + "..."
-		}
-
-		b.WriteString(m.renderListRow(line, i == d.Selected))
+		b.WriteString(m.renderListRow(line, i == d.Selected, cw))
 		b.WriteString("\n")
 	}
 
@@ -163,5 +158,5 @@ func (d *SessionDialog) Render(m Model) string {
 
 	b.WriteString("\n[↑/↓] Select  [Enter] Resume  [Esc] Cancel")
 
-	return m.styles.DialogBox.Render(b.String())
+	return m.styles.DialogBox.Width(m.dialogBoxWidth()).Render(b.String())
 }

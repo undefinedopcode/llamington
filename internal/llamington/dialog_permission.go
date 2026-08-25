@@ -185,7 +185,7 @@ func (d *PermissionDialog) Render(m Model) string {
 
 	// Options
 	for i, opt := range d.Options {
-		b.WriteString(m.renderListRow(opt.Label, i == d.Selected))
+		b.WriteString(m.renderListRow(opt.Label, i == d.Selected, maxWidth-2*dialogPadX))
 		b.WriteString("\n")
 	}
 

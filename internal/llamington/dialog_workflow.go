@@ -244,6 +244,7 @@ func (d *WorkflowDialog) Render(m Model) string {
 // renderList renders the instance list view.
 func (d *WorkflowDialog) renderList(m Model) string {
 	var b strings.Builder
+	cw := m.dialogContentWidth()
 	b.WriteString(m.styles.DialogTitle.Render(" Workflows "))
 	b.WriteString("\n\n")
 
@@ -260,17 +261,14 @@ func (d *WorkflowDialog) renderList(m Model) string {
 		age := time.Since(s.UpdatedAt).Truncate(time.Second)
 		line := fmt.Sprintf("%s %-16s %s  %-10s %s",
 			icon, s.Definition, shortID(s.ID), s.Status, age)
-		if len(line) > 62 {
-			line = line[:59] + "..."
-		}
-		b.WriteString(m.renderListRow(line, i == d.Selected))
+		b.WriteString(m.renderListRow(line, i == d.Selected, cw))
 		b.WriteString("\n")
 	}
 
 	b.WriteString(m.renderMoreBelow(w))
 
 	b.WriteString("\n[↑/↓] Select  [Enter] Detail  [r] Refresh  [Esc] Close")
-	return m.styles.DialogBox.Render(b.String())
+	return m.styles.DialogBox.Width(m.dialogBoxWidth()).Render(b.String())
 }
 
 // renderDetail renders the step-history view for the selected instance.

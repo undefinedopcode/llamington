@@ -165,6 +165,7 @@ func (d *TaskDialog) Render(m Model) string {
 	}
 
 	// Task list view
+	cw := m.dialogContentWidth()
 	b.WriteString(m.styles.DialogTitle.Render(" Background Tasks "))
 	b.WriteString("\n\n")
 
@@ -198,12 +199,7 @@ func (d *TaskDialog) Render(m Model) string {
 		elapsed := time.Since(time.UnixMilli(t.StartedAt)).Truncate(time.Second)
 		line := fmt.Sprintf("%s %s  %s", icon, name, elapsed)
 
-		// Truncate
-		if len(line) > 60 {
-			line = line[:57] + "..."
-		}
-
-		b.WriteString(m.renderListRow(line, i == d.Selected))
+		b.WriteString(m.renderListRow(line, i == d.Selected, cw))
 		b.WriteString("\n")
 	}
 
@@ -211,5 +207,5 @@ func (d *TaskDialog) Render(m Model) string {
 
 	b.WriteString("\n[↑/↓] Select  [Enter/l] Logs  [s] Stop  [r] Release  [Esc] Close")
 
-	return m.styles.DialogBox.Render(b.String())
+	return m.styles.DialogBox.Width(m.dialogBoxWidth()).Render(b.String())
 }

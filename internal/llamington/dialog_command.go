@@ -39,23 +39,7 @@ func (d *CommandDialog) Update(m Model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			d.Selected++
 		}
 	case tea.KeyEnter:
-		if len(d.Filtered) > 0 {
-			selected := d.Filtered[d.Selected]
-			cmd := "/" + selected.Name
-			if selected.Args != "" && !strings.HasPrefix(selected.Args, "[") {
-				// Command requires arguments - insert and let user type
-				cmd += " "
-				m.textarea.SetValue(cmd)
-				m.textarea.CursorEnd()
-				m.cmdDialog = nil
-				return m, m.listenForMessages()
-			}
-			// No arguments or optional arguments - execute immediately
-			m.textarea.SetValue(cmd)
-			m.cmdDialog = nil
-			return m.sendPrompt()
-		}
-		m.cmdDialog = nil
+		return d.activate(m)
 	case tea.KeyTab:
 		// Tab inserts command into textarea for arg entry (useful for optional-arg commands)
 		if len(d.Filtered) > 0 {
@@ -82,6 +66,46 @@ func (d *CommandDialog) Update(m Model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.filterCommands()
 	}
 	return m, m.listenForMessages()
+}
+
+// activate runs the selected command: one that takes required arguments is
+// inserted into the input for the user to complete, anything else is sent
+// straight away. Shared by Enter and by a mouse click on the row.
+func (d *CommandDialog) activate(m Model) (tea.Model, tea.Cmd) {
+	if len(d.Filtered) == 0 {
+		m.cmdDialog = nil
+		return m, m.listenForMessages()
+	}
+	selected := d.Filtered[clampIndex(d.Selected, len(d.Filtered))]
+	cmd := "/" + selected.Name
+	if selected.Args != "" && !strings.HasPrefix(selected.Args, "[") {
+		// Command requires arguments - insert and let user type
+		cmd += " "
+		m.textarea.SetValue(cmd)
+		m.textarea.CursorEnd()
+		m.cmdDialog = nil
+		return m, m.listenForMessages()
+	}
+	// No arguments or optional arguments - execute immediately
+	m.textarea.SetValue(cmd)
+	m.cmdDialog = nil
+	return m.sendPrompt()
+}
+
+// listCursor reports the picker's list state for rendering and hit-testing.
+// Header rows: title, blank, filter line, blank. Body rows add the trailing
+// blank and hint row plus both scroll affordances.
+func (d *CommandDialog) listCursor() listCursor {
+	return listCursor{
+		Total:      len(d.Filtered),
+		Selected:   d.Selected,
+		HeaderRows: 4,
+		BodyRows:   8,
+	}
+}
+
+func (d *CommandDialog) moveTo(idx int) {
+	d.Selected = clampIndex(idx, len(d.Filtered))
 }
 
 // filterCommands updates the filtered command list based on current filter.
@@ -133,13 +157,12 @@ func (d *CommandDialog) Render(m Model) string {
 		}
 		padTo := maxWidth + 2 // gap before "- "
 
-		// Body rows: title (1) + blank (1) + filter (1) + blank (1) +
-		// blank (1) + hints (1), plus a row each for the scroll affordances.
 		// The full command set (agent + custom + client-side) runs to a few
 		// dozen entries, which without a window overflowed the frame — and
 		// overlayDialog drops what runs past the bottom, so the [Esc] hint
-		// went with it.
-		w := windowFor(len(d.Filtered), d.Selected, m.dialogListCapacity(8))
+		// went with it. The window comes from listCursor so the mouse
+		// hit-test resolves rows against exactly what is drawn here.
+		w := m.listWindowOf(d.listCursor())
 		b.WriteString(m.renderMoreAbove(w))
 
 		for i := w.Start; i < w.End; i++ {

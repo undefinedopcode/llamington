@@ -38,15 +38,7 @@ func (d *PermissionDialog) Update(m Model, msg tea.KeyMsg) (tea.Model, tea.Cmd) 
 			d.Selected++
 		}
 	case tea.KeyEnter:
-		selected := d.Options[d.Selected]
-		resp := &acp.RequestPermissionResponse{
-			Outcome: acp.PermissionOutcome{
-				Type:     "selected",
-				OptionID: selected.ID,
-			},
-		}
-		m.client.RespondToRequest(d.RequestID, resp)
-		m.permDialog = nil
+		return d.activate(m)
 	case tea.KeyEsc:
 		resp := &acp.RequestPermissionResponse{
 			Outcome: acp.PermissionOutcome{
@@ -80,6 +72,72 @@ func (d *PermissionDialog) Update(m Model, msg tea.KeyMsg) (tea.Model, tea.Cmd) 
 	return m, m.listenForMessages()
 }
 
+// activate answers the permission request with the selected option. Shared by
+// Enter and by a mouse click on the option row — clicking "Allow" is the whole
+// point of giving this dialog a pointer.
+func (d *PermissionDialog) activate(m Model) (tea.Model, tea.Cmd) {
+	if len(d.Options) == 0 {
+		return m, m.listenForMessages()
+	}
+	selected := d.Options[clampIndex(d.Selected, len(d.Options))]
+	resp := &acp.RequestPermissionResponse{
+		Outcome: acp.PermissionOutcome{
+			Type:     "selected",
+			OptionID: selected.ID,
+		},
+	}
+	m.client.RespondToRequest(d.RequestID, resp)
+	m.permDialog = nil
+	return m, m.listenForMessages()
+}
+
+// visibleContent is the slice of the scrollable preview area currently drawn.
+// Render and headerRows both work from it so the option rows' screen offset
+// tracks however far the preview has been scrolled.
+func (d *PermissionDialog) visibleContent() (start, end int) {
+	start = d.ScrollOffset
+	end = start + d.MaxVisible
+	if end > len(d.ContentLines) {
+		end = len(d.ContentLines)
+	}
+	if start > end {
+		start = end
+	}
+	return start, end
+}
+
+// listCursor reports the option list's state. Unlike the other list dialogs
+// the header is not a fixed height: the diff/command preview above the options
+// varies with the tool and scrolls independently, so the options' offset has
+// to be counted rather than hard-coded.
+func (d *PermissionDialog) listCursor() listCursor {
+	rows := 3 // title, blank, "Tool: ..."
+	if len(d.ContentLines) > 0 {
+		rows++ // blank line opening the content area
+		start, end := d.visibleContent()
+		if start > 0 {
+			rows++ // "↑ more above"
+		}
+		rows += end - start
+		if end < len(d.ContentLines) {
+			rows++ // "↓ N more lines"
+		}
+	}
+	rows++ // blank line between the content area and the options
+
+	return listCursor{
+		Total:      len(d.Options),
+		Selected:   d.Selected,
+		HeaderRows: rows,
+		// Always show every option; never window them.
+		Capacity: len(d.Options),
+	}
+}
+
+func (d *PermissionDialog) moveTo(idx int) {
+	d.Selected = clampIndex(idx, len(d.Options))
+}
+
 func (d *PermissionDialog) Render(m Model) string {
 	var b strings.Builder
 
@@ -100,12 +158,9 @@ func (d *PermissionDialog) Render(m Model) string {
 	if len(d.ContentLines) > 0 {
 		b.WriteString("\n")
 
-		// Calculate visible range
-		start := d.ScrollOffset
-		end := start + d.MaxVisible
-		if end > len(d.ContentLines) {
-			end = len(d.ContentLines)
-		}
+		// Calculate visible range. Shared with listCursor so the mouse
+		// hit-test counts the same number of header rows that are drawn.
+		start, end := d.visibleContent()
 
 		// Show scroll indicator if needed
 		if start > 0 {
@@ -130,13 +185,7 @@ func (d *PermissionDialog) Render(m Model) string {
 
 	// Options
 	for i, opt := range d.Options {
-		cursor := "  "
-		style := m.styles.OptionItem
-		if i == d.Selected {
-			cursor = "> "
-			style = m.styles.SelectedOpt
-		}
-		b.WriteString(style.Render(fmt.Sprintf("%s%s", cursor, opt.Label)))
+		b.WriteString(m.renderListRow(opt.Label, i == d.Selected))
 		b.WriteString("\n")
 	}
 

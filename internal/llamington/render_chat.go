@@ -296,12 +296,7 @@ func (m Model) overlayDialog(output, dialog string) string {
 	lines := strings.Split(dialog, "\n")
 	// The dialog box width is the widest line — using lines[0] alone breaks
 	// when the first line (e.g. a title) is narrower than the body.
-	dialogWidth := 0
-	for _, l := range lines {
-		if w := lipgloss.Width(l); w > dialogWidth {
-			dialogWidth = w
-		}
-	}
+	dialogWidth, _ := measureBlock(dialog)
 
 	outputLines := strings.Split(output, "\n")
 
@@ -312,15 +307,10 @@ func (m Model) overlayDialog(output, dialog string) string {
 	// m.height pushes a tall dialog (e.g. the system-prompt editor, which is
 	// only a couple of lines shorter than the terminal) down past the last
 	// drawn row, dropping its bottom border and hints off-screen.
-	frameH := len(outputLines)
-	startY := (frameH - len(lines)) / 2
-	if startY < 0 {
-		startY = 0
-	}
-	startX := (m.width - dialogWidth) / 2
-	if startX < 0 {
-		startX = 0
-	}
+	//
+	// The centring itself lives in dialogOriginFor so the mouse hit-test can
+	// resolve the same box position without a composed frame in hand.
+	startX, startY := dialogOriginFor(m.width, len(outputLines), dialogWidth, len(lines))
 
 	for i, line := range lines {
 		y := startY + i

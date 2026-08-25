@@ -142,18 +142,7 @@ func (d *WorkflowDialog) Update(m Model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			d.Selected++
 		}
 	case tea.KeyEnter:
-		if len(d.Summaries) > 0 {
-			id := d.Summaries[d.Selected].ID
-			inst, err := m.wfStore.Status(context.Background(), id)
-			if err == nil {
-				d.DetailID = id
-				d.Detail = inst
-				d.SelectedRow = len(inst.History) - 1 // start at the latest step
-				if d.SelectedRow < 0 {
-					d.SelectedRow = 0
-				}
-			}
-		}
+		return d.activate(m)
 	case tea.KeyEsc:
 		m.workflowDialog = nil
 	case tea.KeyRunes:
@@ -164,6 +153,44 @@ func (d *WorkflowDialog) Update(m Model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, m.listenForMessages()
+}
+
+// activate opens the selected instance's step-history detail view. Shared by
+// Enter and by a mouse click on the row.
+func (d *WorkflowDialog) activate(m Model) (tea.Model, tea.Cmd) {
+	if len(d.Summaries) > 0 {
+		id := d.Summaries[clampIndex(d.Selected, len(d.Summaries))].ID
+		inst, err := m.wfStore.Status(context.Background(), id)
+		if err == nil {
+			d.DetailID = id
+			d.Detail = inst
+			d.SelectedRow = len(inst.History) - 1 // start at the latest step
+			if d.SelectedRow < 0 {
+				d.SelectedRow = 0
+			}
+		}
+	}
+	return m, m.listenForMessages()
+}
+
+// listCursor reports the instance list's state. Header rows: title, blank.
+// Body rows add the trailing blank and hint row plus both scroll affordances.
+// The detail view has its own row cursor rather than this list, so it reports
+// Total 0 and the mouse handler leaves the dialog alone.
+func (d *WorkflowDialog) listCursor() listCursor {
+	if d.DetailID != "" {
+		return listCursor{}
+	}
+	return listCursor{
+		Total:      len(d.Summaries),
+		Selected:   d.Selected,
+		HeaderRows: 2,
+		BodyRows:   6,
+	}
+}
+
+func (d *WorkflowDialog) moveTo(idx int) {
+	d.Selected = clampIndex(idx, len(d.Summaries))
 }
 
 // updateDetail handles keys in the detail (step-history) view.
@@ -220,11 +247,11 @@ func (d *WorkflowDialog) renderList(m Model) string {
 	b.WriteString(m.styles.DialogTitle.Render(" Workflows "))
 	b.WriteString("\n\n")
 
-	// Body rows: title (1) + blank (1) + blank (1) + hints (1), plus a row
-	// each for the scroll affordances. Replaces a fixed 10-row cap whose
-	// window never scrolled, so instances past the tenth were selectable but
-	// never drawn.
-	w := windowFor(len(d.Summaries), d.Selected, m.dialogListCapacity(6))
+	// Replaces a fixed 10-row cap whose window never scrolled, so instances
+	// past the tenth were selectable but never drawn. The window comes from
+	// listCursor so the mouse hit-test resolves rows against exactly what is
+	// drawn here.
+	w := m.listWindowOf(d.listCursor())
 	b.WriteString(m.renderMoreAbove(w))
 
 	for i := w.Start; i < w.End; i++ {

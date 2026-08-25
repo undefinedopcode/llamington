@@ -24,16 +24,37 @@ func (d *ModelDialog) Update(m Model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			d.Selected++
 		}
 	case tea.KeyEnter:
-		selectedIndex := d.Selected
-		m.modelDialog = nil
-		// Only switch if different from current
-		if selectedIndex != m.config.SelectedIndex() {
-			return m, m.switchModel(selectedIndex)
-		}
+		return d.activate(m)
 	case tea.KeyEsc:
 		m.modelDialog = nil
 	}
 	return m, m.listenForMessages()
+}
+
+// activate switches to the selected model, or just closes the dialog when the
+// selection is already the active one. Shared by Enter and by a mouse click.
+func (d *ModelDialog) activate(m Model) (tea.Model, tea.Cmd) {
+	selectedIndex := clampIndex(d.Selected, len(d.Models))
+	m.modelDialog = nil
+	if len(d.Models) > 0 && selectedIndex != m.config.SelectedIndex() {
+		return m, m.switchModel(selectedIndex)
+	}
+	return m, m.listenForMessages()
+}
+
+// listCursor reports the picker's list state. Header rows: title, blank. Body
+// rows add the trailing blank and hint row plus both scroll affordances.
+func (d *ModelDialog) listCursor() listCursor {
+	return listCursor{
+		Total:      len(d.Models),
+		Selected:   d.Selected,
+		HeaderRows: 2,
+		BodyRows:   6,
+	}
+}
+
+func (d *ModelDialog) moveTo(idx int) {
+	d.Selected = clampIndex(idx, len(d.Models))
 }
 
 func (d *ModelDialog) Render(m Model) string {
@@ -44,11 +65,11 @@ func (d *ModelDialog) Render(m Model) string {
 
 	currentIndex := m.config.SelectedIndex()
 
-	// Body rows: title (1) + blank (1) + blank (1) + hints (1), plus a row
-	// each for the scroll affordances. Without a window a long model list
-	// (every Ollama model a user has pulled) overflowed the frame and
-	// overlayDialog dropped the rows past the bottom, hints included.
-	w := windowFor(len(d.Models), d.Selected, m.dialogListCapacity(6))
+	// Without a window a long model list (every Ollama model a user has
+	// pulled) overflowed the frame and overlayDialog dropped the rows past
+	// the bottom, hints included. The window comes from listCursor so the
+	// mouse hit-test resolves rows against exactly what is drawn here.
+	w := m.listWindowOf(d.listCursor())
 	b.WriteString(m.renderMoreAbove(w))
 
 	for i := w.Start; i < w.End; i++ {

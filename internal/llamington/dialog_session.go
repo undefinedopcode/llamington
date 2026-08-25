@@ -74,16 +74,38 @@ func (d *SessionDialog) Update(m Model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			d.Selected++
 		}
 	case tea.KeyEnter:
-		if len(d.Sessions) > 0 {
-			selected := d.Sessions[d.Selected]
-			m.sessionDialog = nil
-			return m, m.loadSession(selected.Path)
-		}
-		m.sessionDialog = nil
+		return d.activate(m)
 	case tea.KeyEsc:
 		m.sessionDialog = nil
 	}
 	return m, m.listenForMessages()
+}
+
+// activate resumes the selected session. Shared by Enter and by a mouse click
+// on the row.
+func (d *SessionDialog) activate(m Model) (tea.Model, tea.Cmd) {
+	if len(d.Sessions) == 0 {
+		m.sessionDialog = nil
+		return m, m.listenForMessages()
+	}
+	selected := d.Sessions[clampIndex(d.Selected, len(d.Sessions))]
+	m.sessionDialog = nil
+	return m, m.loadSession(selected.Path)
+}
+
+// listCursor reports the picker's list state. Header rows: title, blank. Body
+// rows add the trailing blank and hint row plus both scroll affordances.
+func (d *SessionDialog) listCursor() listCursor {
+	return listCursor{
+		Total:      len(d.Sessions),
+		Selected:   d.Selected,
+		HeaderRows: 2,
+		BodyRows:   6,
+	}
+}
+
+func (d *SessionDialog) moveTo(idx int) {
+	d.Selected = clampIndex(idx, len(d.Sessions))
 }
 
 // SessionLoadedMsg is sent when a session transcript is loaded.
@@ -109,10 +131,9 @@ func (d *SessionDialog) Render(m Model) string {
 	// Window the list around the cursor. The old render capped at a fixed 10
 	// with a static "... and N more" footer, so sessions past the tenth could
 	// be selected but never displayed — the cursor moved off the bottom of a
-	// window that never scrolled.
-	// Body rows: title (1) + blank (1) + blank (1) + hints (1), plus a row
-	// each for the scroll affordances.
-	w := windowFor(len(d.Sessions), d.Selected, m.dialogListCapacity(6))
+	// window that never scrolled. The window comes from listCursor so the
+	// mouse hit-test resolves rows against exactly what is drawn here.
+	w := m.listWindowOf(d.listCursor())
 	b.WriteString(m.renderMoreAbove(w))
 
 	for i := w.Start; i < w.End; i++ {

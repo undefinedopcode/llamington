@@ -776,6 +776,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.MouseMsg:
+		// A dialog is modal and owns the pointer while it is open. Dialogs
+		// that present a selectable list handle the event (hover, click,
+		// wheel); any other open dialog swallows it. Either way it must not
+		// reach the chat hit-testing below — before this, a click on a dialog
+		// fell through and copied the transcript message behind it.
+		if d := m.activeDialog(); d != nil {
+			if sl, ok := d.(selectList); ok {
+				return m.dialogMouse(sl, msg)
+			}
+			return m, m.listenForMessages()
+		}
+
 		// Only handle mouse release (click complete) to avoid double-toggle
 		if msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionRelease {
 			// Check if click is in the chat column: above the status bar and

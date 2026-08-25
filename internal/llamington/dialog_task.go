@@ -77,27 +77,13 @@ func (d *TaskDialog) Update(m Model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			d.Selected++
 		}
 	case tea.KeyEnter:
-		if len(d.Tasks) > 0 {
-			t := d.Tasks[d.Selected]
-			output, _, _, err := m.handlers.TaskLogs(t.TaskID)
-			if err == nil {
-				d.LogView = output
-				d.LogTaskID = t.TaskID
-			}
-		}
+		return d.activate(m)
 	case tea.KeyEsc:
 		m.taskDialog = nil
 	case tea.KeyRunes:
 		switch string(msg.Runes) {
 		case "l":
-			if len(d.Tasks) > 0 {
-				t := d.Tasks[d.Selected]
-				output, _, _, err := m.handlers.TaskLogs(t.TaskID)
-				if err == nil {
-					d.LogView = output
-					d.LogTaskID = t.TaskID
-				}
-			}
+			return d.activate(m)
 		case "s":
 			if len(d.Tasks) > 0 {
 				t := d.Tasks[d.Selected]
@@ -113,6 +99,40 @@ func (d *TaskDialog) Update(m Model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, m.listenForMessages()
+}
+
+// activate opens the selected task's log sub-view. Shared by Enter, by the "l"
+// shortcut, and by a mouse click on the row.
+func (d *TaskDialog) activate(m Model) (tea.Model, tea.Cmd) {
+	if len(d.Tasks) > 0 {
+		t := d.Tasks[clampIndex(d.Selected, len(d.Tasks))]
+		output, _, _, err := m.handlers.TaskLogs(t.TaskID)
+		if err == nil {
+			d.LogView = output
+			d.LogTaskID = t.TaskID
+		}
+	}
+	return m, m.listenForMessages()
+}
+
+// listCursor reports the picker's list state. Header rows: title, blank. Body
+// rows add the trailing blank and hint row plus both scroll affordances. The
+// log sub-view has no list, so it reports Total 0 and the mouse handler leaves
+// the dialog alone.
+func (d *TaskDialog) listCursor() listCursor {
+	if d.LogView != "" {
+		return listCursor{}
+	}
+	return listCursor{
+		Total:      len(d.Tasks),
+		Selected:   d.Selected,
+		HeaderRows: 2,
+		BodyRows:   6,
+	}
+}
+
+func (d *TaskDialog) moveTo(idx int) {
+	d.Selected = clampIndex(idx, len(d.Tasks))
 }
 
 // Render renders the task dialog popup.
@@ -148,11 +168,11 @@ func (d *TaskDialog) Render(m Model) string {
 	b.WriteString(m.styles.DialogTitle.Render(" Background Tasks "))
 	b.WriteString("\n\n")
 
-	// Body rows: title (1) + blank (1) + blank (1) + hints (1), plus a row
-	// each for the scroll affordances. Replaces a fixed 10-row cap whose
-	// window never scrolled, so tasks past the tenth were selectable but
-	// never drawn.
-	w := windowFor(len(d.Tasks), d.Selected, m.dialogListCapacity(6))
+	// Replaces a fixed 10-row cap whose window never scrolled, so tasks past
+	// the tenth were selectable but never drawn. The window comes from
+	// listCursor so the mouse hit-test resolves rows against exactly what is
+	// drawn here.
+	w := m.listWindowOf(d.listCursor())
 	b.WriteString(m.renderMoreAbove(w))
 
 	for i := w.Start; i < w.End; i++ {

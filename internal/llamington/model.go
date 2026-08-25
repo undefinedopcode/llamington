@@ -209,6 +209,12 @@ type Model struct {
 	// first WindowSizeMsg.
 	planViewport viewport.Model
 
+	// turnStart is when the in-flight turn began, or the zero time when no
+	// turn is running. Kept in step with pendingPrompt by syncTurnClock rather
+	// than set at each of the several places that start or end a turn, so a
+	// new path can't forget to wind or stop the clock.
+	turnStart time.Time
+
 	// Status line info
 	gitBranch        string
 	turnCount        int
@@ -1339,6 +1345,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.copyFlash = ""
 	}
 
+	// Keep the turn clock in step with pendingPrompt. Doing it here, once,
+	// covers every path that starts or ends a turn (send, cancel, done, error,
+	// custom commands) without each having to remember to wind or stop it.
+	m.syncTurnClock()
+
 	// Update textarea
 	if m.permDialog == nil {
 		var cmd tea.Cmd
@@ -1375,6 +1386,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	cmds = append(cmds, m.listenForMessages())
 
 	return m, tea.Batch(cmds...)
+}
+
+// syncTurnClock starts the turn clock when a turn begins and clears it when
+// one ends, deriving both from pendingPrompt.
+func (m *Model) syncTurnClock() {
+	if !m.pendingPrompt {
+		m.turnStart = time.Time{}
+		return
+	}
+	if m.turnStart.IsZero() {
+		m.turnStart = time.Now()
+	}
 }
 
 // toggleLastToolExpansion toggles the expanded state of the most recent tool call.

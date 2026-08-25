@@ -640,6 +640,9 @@ func (m Model) renderStatus() string {
 	var leftStr string
 	if m.pendingPrompt {
 		leftStr = m.spinner.View() + m.styles.StatusLabel.Render(m.thinkingLabel())
+		if p := m.turnProgress(); p != "" {
+			leftStr += m.styles.StatusInfo.Render(" " + p)
+		}
 	} else {
 		stateText := "Connected"
 		if !m.connected {
@@ -903,6 +906,44 @@ func (m Model) thinkingLabel() string {
 	default:
 		return "running " + strings.Join(running, ", ") + "…"
 	}
+}
+
+// turnProgress reports how long the in-flight turn has been running, and how
+// fast text is arriving, as a dim suffix to the status label. Without it a
+// slow local model is indistinguishable from a wedged one: the spinner turns
+// either way, and "is it stuck?" was a question the UI did not answer.
+//
+// The rate is an estimate and says so. It divides the characters streamed so
+// far by four, the usual rough characters-per-token ratio for English — the
+// same order of approximation as the "~N turns" and estimated context figures
+// already on this row. It only appears once a couple of seconds have passed,
+// because a rate computed over a fraction of a second is noise.
+func (m Model) turnProgress() string {
+	if m.turnStart.IsZero() {
+		return ""
+	}
+	elapsed := time.Since(m.turnStart)
+	if elapsed < 0 {
+		return ""
+	}
+
+	out := formatElapsed(elapsed)
+	if secs := elapsed.Seconds(); secs >= 2 && m.streamBuffer != nil {
+		if chars := m.streamBuffer.Len(); chars > 0 {
+			out += fmt.Sprintf(" · ~%.0f tok/s", float64(chars)/4/secs)
+		}
+	}
+	return out
+}
+
+// formatElapsed renders a turn duration compactly: whole seconds under a
+// minute, then minutes and seconds. Sub-second precision would just flicker.
+func formatElapsed(d time.Duration) string {
+	total := int(d.Seconds())
+	if total < 60 {
+		return fmt.Sprintf("%ds", total)
+	}
+	return fmt.Sprintf("%dm%02ds", total/60, total%60)
 }
 
 // renderContextBar draws a compact 8-cell usage bar for the context window,

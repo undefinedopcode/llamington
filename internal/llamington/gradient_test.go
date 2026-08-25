@@ -107,3 +107,56 @@ func TestStatusRowFitsTerminalWidth(t *testing.T) {
 		}
 	}
 }
+
+// TestToolHeaderFitsChatWidth is the same budget check for the tool header,
+// whose rule shares the gradient helper.
+func TestToolHeaderFitsChatWidth(t *testing.T) {
+	withTrueColor(t)
+
+	cases := []struct {
+		name string
+		tc   *ToolCallState
+	}{
+		{"bare", &ToolCallState{ID: "t1", Title: "Read", Status: "completed"}},
+		{"with summary", &ToolCallState{
+			ID: "t2", Title: "Bash", Status: "failed",
+			RawInput: `{"command":"go test ./... -run TestSomethingWithAVeryLongName"}`,
+		}},
+		{"long name", &ToolCallState{
+			ID: "t3", Title: "mcp__some_server__a_rather_long_tool_name", Status: "in_progress",
+		}},
+	}
+
+	// Narrow widths exercise the branches that drop the summary and then the
+	// gradient; the budget has to stay exact through both.
+	for _, width := range []int{20, 30, 40, 80, 120, 200} {
+		for _, tt := range cases {
+			m := newStreamingTestModel()
+			m.width = width
+
+			header := strings.Split(m.renderToolCall(tt.tc), "\n")[0]
+			if got := ansi.StringWidth(header); got > m.chatWidth() {
+				t.Errorf("width %d, %s: tool header is %d cells wide, chat column is %d",
+					width, tt.name, got, m.chatWidth())
+			}
+		}
+	}
+}
+
+// TestToolHeaderFitsBesidePlanPanel checks the header budget against the
+// narrowed chat column rather than the terminal, so a header can never run
+// under the plan panel.
+func TestToolHeaderFitsBesidePlanPanel(t *testing.T) {
+	withTrueColor(t)
+	m := planPanelTestModel()
+	if !m.planPanelVisible() {
+		t.Fatal("test setup: plan panel should be visible")
+	}
+
+	tc := &ToolCallState{ID: "t1", Title: "Read", Status: "completed"}
+	header := strings.Split(m.renderToolCall(tc), "\n")[0]
+
+	if got := ansi.StringWidth(header); got > m.chatWidth() {
+		t.Errorf("tool header is %d cells wide, chat column is %d", got, m.chatWidth())
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func (m Model) renderToolCall(tc *ToolCallState) string {
@@ -60,6 +61,16 @@ func (m Model) renderToolCall(tc *ToolCallState) string {
 	nameWidth := lipgloss.Width(nameStr)
 	gradient := "░▒▓█"
 
+	// A tool name can be longer than the whole chat column on a narrow
+	// terminal — an MCP tool's fully-qualified name easily runs past 20
+	// columns. Dropping the summary and the gradient does not help there,
+	// because the name alone is the overflow, so truncate it. ansi.Truncate is
+	// ANSI-aware, so this keeps the name's styling intact.
+	if maxName := m.chatWidth() - len(blockIndent) - 2; nameWidth > maxName && maxName > 1 {
+		nameStr = ansi.Truncate(nameStr, maxName, "…")
+		nameWidth = lipgloss.Width(nameStr)
+	}
+
 	summaryStr := ""
 	summaryWidth := 0
 	if summary != "" {
@@ -67,35 +78,44 @@ func (m Model) renderToolCall(tc *ToolCallState) string {
 		summaryWidth = lipgloss.Width(summaryStr)
 	}
 
-	// Calculate fill: ■(1) + space(1) + name + space(1) + fill + space(1) + summary + space(1) + gradient(4)
+	// Calculate fill: •(1) + space(1) + name + space(1) + fill + space(1) + summary + space(1) + gradient(4)
 	// The header spans the chat column (chatWidth()), not the full terminal:
 	// when the plan panel is expanded the fill line must stop at the panel's
 	// left margin instead of running underneath it. chatWidth() == m.width
 	// when the panel is hidden. The block's 2-col indent is part of the header
 	// width, so the fill line still runs to the right edge of the chat column.
+	//
+	// The segments actually emitted are
+	//   indent + bullet + " " + name [+ " " + fill] [+ " " + summary] [+ " " + gradient]
+	// so the space that PRECEDES the fill has to be reserved alongside the
+	// segments themselves. Leaving it out made every tool header render one
+	// column wider than the chat column. renderStatus already reserves it for
+	// exactly this reason; this is the same budget, counted the same way.
 	headerWidth := m.chatWidth()
-	usedWidth := len(blockIndent) + 2 + nameWidth // indent + "■ " + name
-	if summaryWidth > 0 {
-		usedWidth += 1 + summaryWidth // " " + summary
+	usedFor := func(summaryW, gradientW int) int {
+		used := len(blockIndent) + 2 + nameWidth // indent + "• " + name
+		used++                                   // the space that precedes the fill
+		if summaryW > 0 {
+			used += 1 + summaryW // " " + summary
+		}
+		if gradientW > 0 {
+			used += 1 + gradientW // " " + gradient
+		}
+		return used
 	}
-	usedWidth += 1 + 4 // " " + gradient
 
-	fillCount := headerWidth - usedWidth
+	const gradientWidth = 4 // "░▒▓█"
+	fillCount := headerWidth - usedFor(summaryWidth, gradientWidth)
 	// Narrow terminal: drop summary if fill < 3
 	if fillCount < 3 && summaryWidth > 0 {
 		summaryStr = ""
 		summaryWidth = 0
-		usedWidth = len(blockIndent) + 2 + nameWidth + 1 + 4
-		fillCount = headerWidth - usedWidth
+		fillCount = headerWidth - usedFor(0, gradientWidth)
 	}
 	// Still too narrow: drop gradient
 	if fillCount < 3 {
 		gradient = ""
-		usedWidth = len(blockIndent) + 2 + nameWidth
-		if summaryWidth > 0 {
-			usedWidth += 1 + summaryWidth
-		}
-		fillCount = headerWidth - usedWidth
+		fillCount = headerWidth - usedFor(summaryWidth, 0)
 	}
 	if fillCount < 0 {
 		fillCount = 0
@@ -1013,7 +1033,7 @@ func (m Model) renderSubagentDetails(tc *ToolCallState, indent string, wrapWidth
 
 	// --- Structured result from RawOutput ---
 	var res struct {
-		StopReason   string `json:"stopReason"`
+		StopReason    string `json:"stopReason"`
 		AssistantText string `json:"assistant_text"`
 		ToolCalls     []struct {
 			Name    string `json:"name"`

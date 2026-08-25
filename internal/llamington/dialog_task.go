@@ -148,12 +148,14 @@ func (d *TaskDialog) Render(m Model) string {
 	b.WriteString(m.styles.DialogTitle.Render(" Background Tasks "))
 	b.WriteString("\n\n")
 
-	maxItems := 10
-	if len(d.Tasks) < maxItems {
-		maxItems = len(d.Tasks)
-	}
+	// Body rows: title (1) + blank (1) + blank (1) + hints (1), plus a row
+	// each for the scroll affordances. Replaces a fixed 10-row cap whose
+	// window never scrolled, so tasks past the tenth were selectable but
+	// never drawn.
+	w := windowFor(len(d.Tasks), d.Selected, m.dialogListCapacity(6))
+	b.WriteString(m.renderMoreAbove(w))
 
-	for i := 0; i < maxItems; i++ {
+	for i := w.Start; i < w.End; i++ {
 		t := d.Tasks[i]
 
 		// Status icon
@@ -181,19 +183,13 @@ func (d *TaskDialog) Render(m Model) string {
 			line = line[:57] + "..."
 		}
 
-		if i == d.Selected {
-			b.WriteString(m.styles.SelectedOpt.Render("> " + line))
-		} else {
-			b.WriteString("  " + line)
-		}
+		b.WriteString(m.renderListRow(line, i == d.Selected))
 		b.WriteString("\n")
 	}
 
-	if len(d.Tasks) > maxItems {
-		b.WriteString(fmt.Sprintf("\n  ... and %d more", len(d.Tasks)-maxItems))
-	}
+	b.WriteString(m.renderMoreBelow(w))
 
-	b.WriteString("\n\n[↑/↓] Select  [Enter/l] Logs  [s] Stop  [r] Release  [Esc] Close")
+	b.WriteString("\n[↑/↓] Select  [Enter/l] Logs  [s] Stop  [r] Release  [Esc] Close")
 
 	return m.styles.DialogBox.Render(b.String())
 }

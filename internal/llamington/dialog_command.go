@@ -132,13 +132,18 @@ func (d *CommandDialog) Render(m Model) string {
 			}
 		}
 		padTo := maxWidth + 2 // gap before "- "
-		for i, cmd := range d.Filtered {
-			cursor := "  "
-			style := m.styles.OptionItem
-			if i == d.Selected {
-				cursor = "> "
-				style = m.styles.SelectedOpt
-			}
+
+		// Body rows: title (1) + blank (1) + filter (1) + blank (1) +
+		// blank (1) + hints (1), plus a row each for the scroll affordances.
+		// The full command set (agent + custom + client-side) runs to a few
+		// dozen entries, which without a window overflowed the frame — and
+		// overlayDialog drops what runs past the bottom, so the [Esc] hint
+		// went with it.
+		w := windowFor(len(d.Filtered), d.Selected, m.dialogListCapacity(8))
+		b.WriteString(m.renderMoreAbove(w))
+
+		for i := w.Start; i < w.End; i++ {
+			cmd := d.Filtered[i]
 
 			label := "/" + cmd.Name
 			if cmd.Args != "" {
@@ -151,9 +156,11 @@ func (d *CommandDialog) Render(m Model) string {
 				label += "- " + cmd.Description
 			}
 
-			b.WriteString(style.Render(fmt.Sprintf("%s%s", cursor, label)))
+			b.WriteString(m.renderListRow(label, i == d.Selected))
 			b.WriteString("\n")
 		}
+
+		b.WriteString(m.renderMoreBelow(w))
 	}
 
 	b.WriteString("\n[↑/↓] Select  [Enter] Run  [Tab] Insert  [Esc] Cancel")

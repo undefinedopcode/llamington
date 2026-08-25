@@ -220,12 +220,14 @@ func (d *WorkflowDialog) renderList(m Model) string {
 	b.WriteString(m.styles.DialogTitle.Render(" Workflows "))
 	b.WriteString("\n\n")
 
-	maxItems := 10
-	if len(d.Summaries) < maxItems {
-		maxItems = len(d.Summaries)
-	}
+	// Body rows: title (1) + blank (1) + blank (1) + hints (1), plus a row
+	// each for the scroll affordances. Replaces a fixed 10-row cap whose
+	// window never scrolled, so instances past the tenth were selectable but
+	// never drawn.
+	w := windowFor(len(d.Summaries), d.Selected, m.dialogListCapacity(6))
+	b.WriteString(m.renderMoreAbove(w))
 
-	for i := 0; i < maxItems; i++ {
+	for i := w.Start; i < w.End; i++ {
 		s := d.Summaries[i]
 		icon := workflowStatusIcon(s.Status)
 		age := time.Since(s.UpdatedAt).Truncate(time.Second)
@@ -234,19 +236,13 @@ func (d *WorkflowDialog) renderList(m Model) string {
 		if len(line) > 62 {
 			line = line[:59] + "..."
 		}
-		if i == d.Selected {
-			b.WriteString(m.styles.SelectedOpt.Render("> " + line))
-		} else {
-			b.WriteString("  " + line)
-		}
+		b.WriteString(m.renderListRow(line, i == d.Selected))
 		b.WriteString("\n")
 	}
 
-	if len(d.Summaries) > maxItems {
-		b.WriteString(fmt.Sprintf("\n  ... and %d more", len(d.Summaries)-maxItems))
-	}
+	b.WriteString(m.renderMoreBelow(w))
 
-	b.WriteString("\n\n[↑/↓] Select  [Enter] Detail  [r] Refresh  [Esc] Close")
+	b.WriteString("\n[↑/↓] Select  [Enter] Detail  [r] Refresh  [Esc] Close")
 	return m.styles.DialogBox.Render(b.String())
 }
 

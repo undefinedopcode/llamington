@@ -106,13 +106,16 @@ func (d *SessionDialog) Render(m Model) string {
 	b.WriteString(m.styles.DialogTitle.Render(" Resume Session "))
 	b.WriteString("\n\n")
 
-	// Show sessions (limit to fit screen)
-	maxItems := 10
-	if len(d.Sessions) < maxItems {
-		maxItems = len(d.Sessions)
-	}
+	// Window the list around the cursor. The old render capped at a fixed 10
+	// with a static "... and N more" footer, so sessions past the tenth could
+	// be selected but never displayed — the cursor moved off the bottom of a
+	// window that never scrolled.
+	// Body rows: title (1) + blank (1) + blank (1) + hints (1), plus a row
+	// each for the scroll affordances.
+	w := windowFor(len(d.Sessions), d.Selected, m.dialogListCapacity(6))
+	b.WriteString(m.renderMoreAbove(w))
 
-	for i := 0; i < maxItems; i++ {
+	for i := w.Start; i < w.End; i++ {
 		sess := d.Sessions[i]
 
 		// Format time
@@ -131,19 +134,13 @@ func (d *SessionDialog) Render(m Model) string {
 			line = line[:maxWidth-3] + "..."
 		}
 
-		if i == d.Selected {
-			b.WriteString(m.styles.SelectedOpt.Render("> " + line))
-		} else {
-			b.WriteString("  " + line)
-		}
+		b.WriteString(m.renderListRow(line, i == d.Selected))
 		b.WriteString("\n")
 	}
 
-	if len(d.Sessions) > maxItems {
-		b.WriteString(fmt.Sprintf("\n  ... and %d more", len(d.Sessions)-maxItems))
-	}
+	b.WriteString(m.renderMoreBelow(w))
 
-	b.WriteString("\n\n[↑/↓] Select  [Enter] Resume  [Esc] Cancel")
+	b.WriteString("\n[↑/↓] Select  [Enter] Resume  [Esc] Cancel")
 
 	return m.styles.DialogBox.Render(b.String())
 }

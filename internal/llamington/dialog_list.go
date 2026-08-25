@@ -1,0 +1,114 @@
+package llamington
+
+import (
+	"fmt"
+)
+
+// Scrolling for the selectable list dialogs (command picker, model picker,
+// session/task/workflow pickers).
+//
+// Every one of these dialogs renders a list of options with a moving cursor,
+// and before this each solved the "list is taller than the terminal" problem
+// differently — or not at all. The command and model pickers rendered every
+// entry, so a long list overflowed the frame and overlayDialog silently
+// dropped the rows past the bottom, including the [Esc] hint. The session
+// picker capped at a hard-coded 10 with a "... and N more" footer and a
+// window that never moved, which made session 11 and beyond genuinely
+// unreachable: the cursor could travel there, but the render always showed
+// the first ten.
+//
+// listWindow is the shared fix. It is deliberately pure — no model, no
+// styles, no terminal height — so the scrolling rule is testable on its own
+// and every dialog gets identical behaviour.
+
+// listWindow is the visible slice of a longer list, chosen so the selected
+// index stays on screen. Start/End are a half-open range into the list;
+// Above/Below are how many entries fall outside it, for the "↑ N more"
+// affordances.
+type listWindow struct {
+	Start int
+	End   int
+	Above int
+	Below int
+}
+
+// windowFor picks the visible range of a list of total items with the cursor
+// at selected, given room for maxVisible rows.
+//
+// The window scrolls only as far as it must: it holds still while the cursor
+// moves inside it, and shifts by the overshoot when the cursor steps past an
+// edge. That keeps the list from jumping under the user on every keypress,
+// which a recentre-on-selection rule would do.
+func windowFor(total, selected, maxVisible int) listWindow {
+	if maxVisible < 1 {
+		maxVisible = 1
+	}
+	if total <= maxVisible {
+		return listWindow{Start: 0, End: total}
+	}
+	if selected < 0 {
+		selected = 0
+	}
+	if selected >= total {
+		selected = total - 1
+	}
+
+	// Centre the cursor, then clamp to the ends of the list so the window is
+	// always exactly maxVisible rows and never runs off either edge.
+	start := selected - maxVisible/2
+	if start < 0 {
+		start = 0
+	}
+	if start > total-maxVisible {
+		start = total - maxVisible
+	}
+	end := start + maxVisible
+
+	return listWindow{Start: start, End: end, Above: start, Below: total - end}
+}
+
+// dialogChromeRows is the vertical space DialogBox itself consumes: a rounded
+// border top and bottom (2) plus Padding(1, 2)'s top and bottom rows (2).
+const dialogChromeRows = 4
+
+// dialogListCapacity returns how many list rows a dialog may render, given the
+// rows its own body content (title, filter line, blank spacers, key hints)
+// takes. A 2-row margin keeps the box off the very top and bottom of the
+// frame, and the result never drops below 3 so a cramped terminal still shows
+// a usable window rather than a single row.
+func (m Model) dialogListCapacity(bodyRows int) int {
+	avail := m.height - dialogChromeRows - bodyRows - 2
+	if avail < 3 {
+		avail = 3
+	}
+	return avail
+}
+
+// renderMoreAbove returns the "N more above" affordance for a scrolled list,
+// or "" when the window is already at the top. Styled as a tool summary so it
+// reads as chrome rather than as another selectable row.
+func (m Model) renderMoreAbove(w listWindow) string {
+	if w.Above == 0 {
+		return ""
+	}
+	return m.styles.ToolSummary.Render(fmt.Sprintf("  ↑ %d more", w.Above)) + "\n"
+}
+
+// renderMoreBelow is renderMoreAbove's counterpart for the bottom edge.
+func (m Model) renderMoreBelow(w listWindow) string {
+	if w.Below == 0 {
+		return ""
+	}
+	return m.styles.ToolSummary.Render(fmt.Sprintf("  ↓ %d more", w.Below)) + "\n"
+}
+
+// renderListRow draws one option row: a cursor gutter plus the label, painted
+// with SelectedOpt when it is the cursor row and OptionItem otherwise. Having
+// the five list dialogs share this means the cursor glyph and the selected
+// styling can't drift apart between them.
+func (m Model) renderListRow(label string, selected bool) string {
+	if selected {
+		return m.styles.SelectedOpt.Render("> " + label)
+	}
+	return m.styles.OptionItem.Render("  " + label)
+}

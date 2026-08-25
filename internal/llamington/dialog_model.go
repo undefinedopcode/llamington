@@ -43,13 +43,16 @@ func (d *ModelDialog) Render(m Model) string {
 	b.WriteString("\n\n")
 
 	currentIndex := m.config.SelectedIndex()
-	for i, model := range d.Models {
-		cursor := "  "
-		style := m.styles.OptionItem
-		if i == d.Selected {
-			cursor = "> "
-			style = m.styles.SelectedOpt
-		}
+
+	// Body rows: title (1) + blank (1) + blank (1) + hints (1), plus a row
+	// each for the scroll affordances. Without a window a long model list
+	// (every Ollama model a user has pulled) overflowed the frame and
+	// overlayDialog dropped the rows past the bottom, hints included.
+	w := windowFor(len(d.Models), d.Selected, m.dialogListCapacity(6))
+	b.WriteString(m.renderMoreAbove(w))
+
+	for i := w.Start; i < w.End; i++ {
+		model := d.Models[i]
 
 		label := model.Name
 		if model.Model != "" && model.Model != model.Name {
@@ -61,9 +64,11 @@ func (d *ModelDialog) Render(m Model) string {
 			label += " ●"
 		}
 
-		b.WriteString(style.Render(fmt.Sprintf("%s%s", cursor, label)))
+		b.WriteString(m.renderListRow(label, i == d.Selected))
 		b.WriteString("\n")
 	}
+
+	b.WriteString(m.renderMoreBelow(w))
 
 	b.WriteString("\n[Up/Down] Select  [Enter] Switch  [Esc] Cancel")
 

@@ -388,7 +388,7 @@ func (m Model) renderChat() string {
 			// Dynamic reasoning RAG context (blue border)
 			header := m.styles.ReasoningLabel.Render("RAG Context")
 			content := m.styles.ReasoningText.Render(wordwrap.String(msg.Content, wrapWidth-3)) // Account for border
-			msgStr = m.styles.ReasoningBorder.Render(header + "\n" + content) + "\n"
+			msgStr = m.styles.ReasoningBorder.Render(header+"\n"+content) + "\n"
 		case "image":
 			// Pasted/loaded image preview. The badge line labels the image
 			// (size + format); the Preview block is rendered verbatim because
@@ -1031,18 +1031,22 @@ func formatElapsed(d time.Duration) string {
 
 // renderContextBar draws a compact 8-cell usage bar for the context window,
 // color-shifting from the theme's cool accent (low) through warm (mid) to red
-// color-shifting from the theme's cool accent (low) through warm (mid) to red
 // (near-full). It replaces the old "ctx NN%" text with a glanceable meter that
 // fits the status line's one-line budget.
+//
+// The fill is drawn to eighth-of-a-cell precision using the partial block
+// glyphs. At whole-cell granularity eight cells means 12.5% steps, so the
+// meter sat motionless through most of a turn and then jumped — which reads
+// as a broken widget rather than a slow one. Eighths give it 64 positions in
+// the same eight columns, so it visibly creeps.
 func (m Model) renderContextBar() string {
 	const cells = 8
 	pct := float64(m.contextTokens) / float64(m.contextMaxTokens)
+	if pct < 0 {
+		pct = 0
+	}
 	if pct > 1 {
 		pct = 1
-	}
-	filled := int(pct * float64(cells))
-	if filled > cells {
-		filled = cells
 	}
 
 	// Color band: accent < 60%, warm < 85%, red at/above 85%.
@@ -1058,8 +1062,48 @@ func (m Model) renderContextBar() string {
 	}
 	barStyle := m.styles.StatusInfo.Foreground(lipgloss.Color(color))
 
-	bar := strings.Repeat("█", filled) + strings.Repeat("░", cells-filled)
-	return barStyle.Render("ctx " + bar)
+	return barStyle.Render("ctx " + meterBar(pct, cells))
+}
+
+// eighthBlocks are the left-aligned partial block glyphs, indexed by eighths
+// of a cell. Index 0 is unused (a zero-width fill draws nothing).
+var eighthBlocks = []string{"", "▏", "▎", "▍", "▌", "▋", "▊", "▉"}
+
+// meterBar renders a proportional fill across n cells, to eighth-of-a-cell
+// precision. The result is always exactly n cells wide: callers budget row
+// width against that, so a bar that came out short or long would push the
+// status row off its column.
+func meterBar(pct float64, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 1 {
+		pct = 1
+	}
+
+	eighths := int(pct * float64(n) * 8)
+	full := eighths / 8
+	rem := eighths % 8
+	if full > n {
+		full, rem = n, 0
+	}
+
+	var b strings.Builder
+	b.WriteString(strings.Repeat("█", full))
+	if full < n {
+		// The partial cell, then the unfilled remainder. A zero remainder has
+		// no glyph, so that cell falls through to the empty shade.
+		if rem > 0 {
+			b.WriteString(eighthBlocks[rem])
+			b.WriteString(strings.Repeat("░", n-full-1))
+		} else {
+			b.WriteString(strings.Repeat("░", n-full))
+		}
+	}
+	return b.String()
 }
 
 // getGitBranch returns the current git branch for the given directory,

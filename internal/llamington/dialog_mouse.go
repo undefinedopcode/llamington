@@ -82,19 +82,38 @@ func (m Model) frameHeight() int {
 	return chatH + 1 + lipgloss.Height(m.textarea.View())
 }
 
-// dialogOriginFor is the centring rule for an overlaid dialog: the top-left
+// dialogOriginFor is the placement rule for an overlaid dialog: the top-left
 // cell of the box within a frame of frameW × frameH. Pure so overlayDialog and
 // the mouse hit-test share one definition instead of two copies that can drift.
-func dialogOriginFor(frameW, frameH, dialogW, dialogH int) (x, y int) {
-	y = (frameH - dialogH) / 2
-	if y < 0 {
-		y = 0
+//
+// chatRows is where the chat area ends — the bottom anchor pins to that rather
+// than to the frame, whose last rows are the status line and the input box.
+func dialogOriginFor(frameW, frameH, chatRows, dialogW, dialogH int, a dialogAnchor) (x, y int) {
+	switch a {
+	case anchorBottomLeft:
+		x = 2 // a small left margin, so the box isn't flush against the edge
+		y = chatRows - dialogH
+	default:
+		x = (frameW - dialogW) / 2
+		y = (frameH - dialogH) / 2
 	}
-	x = (frameW - dialogW) / 2
 	if x < 0 {
 		x = 0
 	}
+	if y < 0 {
+		y = 0
+	}
 	return x, y
+}
+
+// chatRows is the number of frame rows the chat area occupies, above the
+// status line and input box.
+func (m Model) chatRows() int {
+	r := m.height - chatViewportHeightOff
+	if r < 1 {
+		r = 1
+	}
+	return r
 }
 
 // measureBlock returns the widest visible line width and the line count of a
@@ -111,9 +130,9 @@ func measureBlock(s string) (width, height int) {
 
 // dialogOrigin returns where the given rendered dialog's box sits in the
 // composed frame.
-func (m Model) dialogOrigin(rendered string) (x, y int) {
+func (m Model) dialogOrigin(d Dialog, rendered string) (x, y int) {
 	w, h := measureBlock(rendered)
-	return dialogOriginFor(m.width, m.frameHeight(), w, h)
+	return dialogOriginFor(m.width, m.frameHeight(), m.chatRows(), w, h, dialogAnchorOf(d))
 }
 
 // listRowAt maps a screen row to a list index for the given dialog, or -1 when
@@ -124,7 +143,7 @@ func (m Model) listRowAt(d selectList, screenY int) int {
 		return -1
 	}
 	w := m.listWindowOf(c)
-	_, boxY := m.dialogOrigin(d.Render(m))
+	_, boxY := m.dialogOrigin(d, d.Render(m))
 
 	first := boxY + dialogContentTop + c.HeaderRows
 	if w.Above > 0 {

@@ -22,6 +22,33 @@ type Dialog interface {
 	Render(m Model) string
 }
 
+// dialogAnchor is where a dialog wants to sit in the frame.
+type dialogAnchor int
+
+const (
+	// anchorCenter is the default: centred in the frame.
+	anchorCenter dialogAnchor = iota
+	// anchorBottomLeft pins the dialog to the bottom-left of the chat area,
+	// the way a find bar sits in less, vim or a browser. A dialog that scrolls
+	// the transcript to what it finds must not be centred over the result.
+	anchorBottomLeft
+)
+
+// anchoredDialog is implemented by dialogs that want somewhere other than the
+// middle of the screen. Dialogs that don't implement it are centred.
+type anchoredDialog interface {
+	Dialog
+	anchor() dialogAnchor
+}
+
+// dialogAnchorOf reports where a dialog wants to be placed.
+func dialogAnchorOf(d Dialog) dialogAnchor {
+	if a, ok := d.(anchoredDialog); ok {
+		return a.anchor()
+	}
+	return anchorCenter
+}
+
 // activeDialog returns the single currently-open dialog, or nil when none is
 // showing. The precedence order matches the historical dispatch order in
 // Update and View so behaviour is unchanged.

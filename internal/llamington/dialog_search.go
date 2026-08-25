@@ -73,21 +73,13 @@ func (d *SearchDialog) Update(m Model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case tea.KeyEsc:
 		m.searchDialog = nil
 		return m, m.listenForMessages()
-	case tea.KeyEnter:
-		query := d.Input.Value()
-		// Re-run search only when the query changed since the last run.
-		if query != d.LastQuery {
-			d.Matches = m.runSearch(query)
-			d.Cursor = 0
-			d.LastQuery = query
-		} else if len(d.Matches) > 0 {
-			d.Cursor = (d.Cursor + 1) % len(d.Matches)
-		}
-		if len(d.Matches) == 0 {
-			return m, m.listenForMessages()
-		}
-		m.jumpToMatch(d.Matches[d.Cursor])
-		return m, m.listenForMessages()
+	case tea.KeyEnter, tea.KeyDown:
+		return d.step(m, +1)
+	case tea.KeyUp:
+		// Walking back through matches. Without this, overshooting the one you
+		// wanted meant cycling forward through every remaining hit to get back
+		// to it.
+		return d.step(m, -1)
 	case tea.KeyCtrlC:
 		// Clear the input rather than cancel the prompt (search is its own mode).
 		d.Input.SetValue("")
@@ -107,6 +99,32 @@ func (d *SearchDialog) Update(m Model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmd, m.listenForMessages())
 }
 
+// anchor pins the find bar to the bottom-left of the chat area. Centred — as
+// every dialog was — it sat directly over the region jumpToMatch had just
+// scrolled to, hiding the match it had found.
+func (d *SearchDialog) anchor() dialogAnchor {
+	return anchorBottomLeft
+}
+
+// step moves to the next (+1) or previous (-1) match, re-running the search
+// first if the query has changed, and scrolls the transcript to it. The cursor
+// wraps at both ends.
+func (d *SearchDialog) step(m Model, delta int) (tea.Model, tea.Cmd) {
+	query := d.Input.Value()
+	if query != d.LastQuery {
+		d.Matches = m.runSearch(query)
+		d.Cursor = 0
+		d.LastQuery = query
+	} else if len(d.Matches) > 0 {
+		d.Cursor = (d.Cursor + delta + len(d.Matches)) % len(d.Matches)
+	}
+	if len(d.Matches) == 0 {
+		return m, m.listenForMessages()
+	}
+	m.jumpToMatch(d.Matches[d.Cursor])
+	return m, m.listenForMessages()
+}
+
 func (d *SearchDialog) Render(m Model) string {
 	var b strings.Builder
 	b.WriteString(m.styles.DialogTitle.Render(" Search Transcript "))
@@ -116,13 +134,13 @@ func (d *SearchDialog) Render(m Model) string {
 
 	switch {
 	case d.Input.Value() == "":
-		b.WriteString(m.styles.OptionItem.Render("Type to search, Enter to jump to next match"))
+		b.WriteString(m.styles.OptionItem.Render("Type to search, ↑/↓ to walk matches, Esc to close"))
 	case len(d.Matches) == 0:
 		b.WriteString(m.styles.OptionItem.Render("No matches"))
 	default:
 		which := d.Cursor + 1
 		b.WriteString(m.styles.OptionItem.Render(
-			fmt.Sprintf("%d/%d matches — Enter for next, Esc to close", which, len(d.Matches))))
+			fmt.Sprintf("%d/%d matches — ↑/↓ to walk, Esc to close", which, len(d.Matches))))
 	}
 
 	return m.styles.DialogBox.Render(b.String())

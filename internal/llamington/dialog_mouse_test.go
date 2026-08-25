@@ -32,14 +32,37 @@ func TestFrameHeightMatchesView(t *testing.T) {
 }
 
 func TestDialogOriginForCentres(t *testing.T) {
-	x, y := dialogOriginFor(80, 20, 40, 10)
+	x, y := dialogOriginFor(80, 20, 18, 40, 10, anchorCenter)
 	if x != 20 || y != 5 {
 		t.Errorf("origin = (%d,%d), want (20,5)", x, y)
 	}
 	// Oversized dialogs clamp to the top-left rather than going negative.
-	x, y = dialogOriginFor(40, 10, 80, 20)
+	x, y = dialogOriginFor(40, 10, 8, 80, 20, anchorCenter)
 	if x != 0 || y != 0 {
 		t.Errorf("oversized dialog origin = (%d,%d), want (0,0)", x, y)
+	}
+}
+
+// TestDialogOriginBottomLeft checks the find bar's anchor pins to the bottom
+// of the CHAT area, not the frame — the frame's last rows are the status line
+// and the input box, and anchoring there would paint over them.
+func TestDialogOriginBottomLeft(t *testing.T) {
+	const frameH, chatRows, dialogH = 22, 18, 6
+	x, y := dialogOriginFor(80, frameH, chatRows, 40, dialogH, anchorBottomLeft)
+	if y != chatRows-dialogH {
+		t.Errorf("y = %d, want %d (bottom of the chat area)", y, chatRows-dialogH)
+	}
+	if y+dialogH > chatRows {
+		t.Errorf("dialog bottom at %d runs past the chat area at %d", y+dialogH, chatRows)
+	}
+	if x != 2 {
+		t.Errorf("x = %d, want a small left margin", x)
+	}
+
+	// A dialog taller than the chat area clamps to the top rather than going
+	// negative.
+	if _, y := dialogOriginFor(80, frameH, 4, 40, 20, anchorBottomLeft); y != 0 {
+		t.Errorf("oversized bottom-anchored dialog y = %d, want 0", y)
 	}
 }
 
@@ -68,7 +91,7 @@ func TestPermissionDialogClickSelectsOption(t *testing.T) {
 	m := permissionTestModel()
 	d := m.permDialog
 
-	_, boxY := m.dialogOrigin(d.Render(m))
+	_, boxY := m.dialogOrigin(d, d.Render(m))
 	c := d.listCursor()
 	firstRow := boxY + dialogContentTop + c.HeaderRows
 
@@ -92,7 +115,7 @@ func TestPermissionDialogHoverMovesCursor(t *testing.T) {
 	m := permissionTestModel()
 	d := m.permDialog
 
-	_, boxY := m.dialogOrigin(d.Render(m))
+	_, boxY := m.dialogOrigin(d, d.Render(m))
 	firstRow := boxY + dialogContentTop + d.listCursor().HeaderRows
 
 	mm, _ := m.Update(tea.MouseMsg{
@@ -144,7 +167,7 @@ func TestCommandPickerClickRuns(t *testing.T) {
 	m.cmdDialog.Filtered = m.cmdDialog.Commands
 	d := m.cmdDialog
 
-	_, boxY := m.dialogOrigin(d.Render(m))
+	_, boxY := m.dialogOrigin(d, d.Render(m))
 	firstRow := boxY + dialogContentTop + d.listCursor().HeaderRows
 
 	// Click "beta", which takes a required argument: activate() inserts it

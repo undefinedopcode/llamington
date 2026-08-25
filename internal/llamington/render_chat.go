@@ -221,7 +221,7 @@ func (m Model) View() string {
 
 	// Overlay the single active dialog, if any.
 	if d := m.activeDialog(); d != nil {
-		out = m.overlayDialog(out, d.Render(m))
+		out = m.overlayDialog(out, d.Render(m), dialogAnchorOf(d))
 	}
 
 	// Overlay the collapsed plan tab (a thin right-edge strip) when a plan is
@@ -296,7 +296,7 @@ func (m Model) joinSideBySide(left, right string, leftWidth, rightWidth int) str
 // Each overlaid row is rebuilt as: originalLeft (startX cells) + dialogLine +
 // originalRight (everything past startX+dialogWidth). The slicing is
 // ANSI-aware via x/ansi so styled chat text keeps its escape codes intact.
-func (m Model) overlayDialog(output, dialog string) string {
+func (m Model) overlayDialog(output, dialog string, anchor dialogAnchor) string {
 	lines := strings.Split(dialog, "\n")
 	// The dialog box width is the widest line — using lines[0] alone breaks
 	// when the first line (e.g. a title) is narrower than the body.
@@ -314,7 +314,7 @@ func (m Model) overlayDialog(output, dialog string) string {
 	//
 	// The centring itself lives in dialogOriginFor so the mouse hit-test can
 	// resolve the same box position without a composed frame in hand.
-	startX, startY := dialogOriginFor(m.width, len(outputLines), dialogWidth, len(lines))
+	startX, startY := dialogOriginFor(m.width, len(outputLines), m.chatRows(), dialogWidth, len(lines), anchor)
 
 	for i, line := range lines {
 		y := startY + i

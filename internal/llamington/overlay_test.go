@@ -28,7 +28,7 @@ func TestOverlayDialogPreservesSides(t *testing.T) {
 		strings.Repeat("X", 20)
 
 	m := Model{width: termW, height: termH}
-	got := m.overlayDialog(output, dialog)
+	got := m.overlayDialog(output, dialog, anchorCenter)
 	rows := strings.Split(got, "\n")
 
 	// The dialog is centered: startY = (24-3)/2 = 10 (rows 10,11,12).
@@ -80,7 +80,7 @@ func TestOverlayDialogPreservesStyledContent(t *testing.T) {
 
 	dialog := strings.Repeat("Z", 10) + "\n" + strings.Repeat("Z", 10)
 	m := Model{width: termW, height: termH}
-	got := m.overlayDialog(output, dialog)
+	got := m.overlayDialog(output, dialog, anchorCenter)
 	rows := strings.Split(got, "\n")
 
 	startY := (termH - 2) / 2

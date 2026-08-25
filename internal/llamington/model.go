@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/glamour"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
 	"github.com/undefinedopcode/ollama-acp/internal/bridge"
@@ -1350,7 +1351,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		m.spinner, cmd = m.spinner.Update(msg)
 		cmds = append(cmds, cmd)
-		// Spinner shows in status line — no chat re-render needed
+		// The status row is no longer the spinner's only home: an in-flight
+		// tool block spins its own bullet, so the transcript has to be
+		// re-rendered for the frame to advance. Guarded on there actually
+		// being a running tool, so an idle session isn't rebuilding the whole
+		// chat four times a second for nothing.
+		if m.hasRunningTools() {
+			m.setChatContentFollow(m.renderChat())
+		}
 
 	case CopyFlashMsg:
 		// Clipboard write completed (in the goroutine spawned by the click
@@ -1432,6 +1440,24 @@ func (m *Model) runStatusAction(a statusAction) (tea.Cmd, bool) {
 		return nil, true
 	}
 	return nil, false
+}
+
+// hasRunningTools reports whether any tool call is still pending or running.
+func (m Model) hasRunningTools() bool {
+	for _, tc := range m.toolCalls {
+		if tc.Status == "pending" || tc.Status == "in_progress" {
+			return true
+		}
+	}
+	return false
+}
+
+// spinnerGlyph returns the spinner's current frame with its styling and
+// padding removed, so a caller can paint it in a color of its own. Reading it
+// off the one shared spinner keeps every animated glyph in the UI on the same
+// frame instead of drifting against each other.
+func (m Model) spinnerGlyph() string {
+	return strings.TrimSpace(ansi.Strip(m.spinner.View()))
 }
 
 // syncTurnClock starts the turn clock when a turn begins and clears it when

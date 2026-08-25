@@ -48,7 +48,18 @@ func (m Model) renderToolCall(tc *ToolCallState) string {
 	// this tool end up".
 	hovered := tc.ID != "" && tc.ID == m.hoveredToolID
 	nameStyle := m.styles.ToolName
+
+	// A running tool spins its bullet. Before this a queued, running and
+	// finished-gray tool were the same static "•", so the transcript gave no
+	// sign of which block was the one currently doing something.
 	bullet := "•"
+	if tc.Status == "pending" || tc.Status == "in_progress" {
+		if g := m.spinnerGlyph(); g != "" {
+			bullet = g
+		}
+	}
+	// Hover wins over the spinner: the pointer is deliberate, and the bullet's
+	// color still carries the status either way.
 	if hovered {
 		nameStyle = m.styles.ToolNameHover
 		bullet = "▸"

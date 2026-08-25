@@ -778,9 +778,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMsg:
 		// Only handle mouse release (click complete) to avoid double-toggle
 		if msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionRelease {
-			// Check if click is in viewport area (not status bar or input)
-			viewportHeight := m.height - 6 // Same as viewport creation
-			if msg.Y < viewportHeight {
+			// Check if click is in the chat column: above the status bar and
+			// input, and left of the plan panel. The X bound matters when the
+			// plan panel is laid out side by side — without it a click on a
+			// plan step falls through to the chat hit-test and copies whatever
+			// message happens to occupy that row. The wheel handler below
+			// already draws the same boundary at chatWidth()+1 (chat + gutter).
+			viewportHeight := m.height - chatViewportHeightOff
+			if msg.Y < viewportHeight && msg.X < m.chatWidth() {
 				// Tool blocks take precedence: a click on a tool header toggles
 				// its expansion and is not also treated as copy-to-clipboard.
 				if m.handleToolClick(msg.Y) {

@@ -812,6 +812,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		// Only handle mouse release (click complete) to avoid double-toggle
 		if msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionRelease {
+			// The status row sits one line below the chat area. Its chips
+			// (model name, task count, running workflows, the scroll
+			// indicator) each label something you would then want to open, so
+			// clicking one opens it.
+			if msg.Y == m.height-chatViewportHeightOff {
+				if cmd, handled := m.runStatusAction(m.statusLayoutOf().ActionAt(msg.X)); handled {
+					if cmd != nil {
+						cmds = append(cmds, cmd)
+					}
+					return m, tea.Batch(cmds...)
+				}
+			}
+
 			// Check if click is in the chat column: above the status bar and
 			// input, and left of the plan panel. The X bound matters when the
 			// plan panel is laid out side by side — without it a click on a
@@ -1386,6 +1399,32 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	cmds = append(cmds, m.listenForMessages())
 
 	return m, tea.Batch(cmds...)
+}
+
+// runStatusAction performs a status-row chip's action, reporting whether the
+// chip had one. Each action is the same entry point its keyboard or slash
+// command uses, so a click can't drift from the other route to the same place.
+func (m *Model) runStatusAction(a statusAction) (tea.Cmd, bool) {
+	switch a {
+	case statusActionModel:
+		// Same guard as Ctrl+O: no switching mid-turn, and nothing to show
+		// without configured models.
+		if !m.pendingPrompt && len(m.config.Models) > 0 {
+			m.modelDialog = &ModelDialog{
+				Models:   m.config.Models,
+				Selected: m.config.SelectedIndex(),
+			}
+		}
+		return m.listenForMessages(), true
+	case statusActionTasks:
+		return m.showTaskDialog(), true
+	case statusActionWorkflows:
+		return m.showWorkflowDialog(), true
+	case statusActionScrollBottom:
+		m.viewport.GotoBottom()
+		return nil, true
+	}
+	return nil, false
 }
 
 // syncTurnClock starts the turn clock when a turn begins and clears it when

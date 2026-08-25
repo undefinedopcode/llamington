@@ -625,23 +625,81 @@ func (m Model) renderBanner() string {
 	return boxStyle.Render(content.String())
 }
 
-func (m Model) renderStatus() string {
+// statusAction is what clicking a status-row chip does. The row already
+// carries the model name, a task count and a running-workflow count — each of
+// which is the label of a thing you would then want to open — but they read as
+// decoration because nothing happened when you pointed at them.
+type statusAction int
+
+const (
+	statusActionNone statusAction = iota
+	statusActionModel
+	statusActionTasks
+	statusActionWorkflows
+	statusActionScrollBottom
+)
+
+// statusPart is one chip on the right-hand side of the status row.
+type statusPart struct {
+	Text   string // already styled
+	Width  int    // visible width
+	Action statusAction
+}
+
+// statusSep is what separates the right-hand chips.
+const statusSep = " | "
+
+// statusLayout is the fully resolved status row: what goes where, and how wide
+// each piece is. Rendering and click hit-testing both work from one of these,
+// so the chip a click lands on is by construction the chip that was drawn
+// under the pointer.
+type statusLayout struct {
+	Left      string
+	LeftWidth int
+	Parts     []statusPart
+	FillCount int
+	Gradient  string
+	Accent    lipgloss.Style
+	AccentHex string
+}
+
+// PartsStart is the column the first right-hand chip begins at.
+func (l statusLayout) PartsStart() int {
+	return l.LeftWidth + 1 + l.FillCount + 1
+}
+
+// ActionAt resolves the chip covering column x, or statusActionNone.
+func (l statusLayout) ActionAt(x int) statusAction {
+	col := l.PartsStart()
+	for _, p := range l.Parts {
+		if x >= col && x < col+p.Width {
+			return p.Action
+		}
+		col += p.Width + len(statusSep)
+	}
+	return statusActionNone
+}
+
+// statusLayoutOf resolves the status row's contents and widths.
+func (m Model) statusLayoutOf() statusLayout {
 	// Choose accent: blue when connected, red when disconnected. The raw hex
 	// is tracked alongside the style for the gradient rule, which interpolates
 	// a color per cell rather than wrapping a string in a style.
-	accentStyle := m.styles.StatusAccent
-	accentHex := m.styles.Palette.Accent
+	l := statusLayout{
+		Accent:    m.styles.StatusAccent,
+		AccentHex: m.styles.Palette.Accent,
+		Gradient:  "░▒▓█",
+	}
 	if !m.connected {
-		accentStyle = m.styles.ErrorStyle
-		accentHex = m.styles.Palette.Red
+		l.Accent = m.styles.ErrorStyle
+		l.AccentHex = m.styles.Palette.Red
 	}
 
 	// Left side: ⬢ Connected/Disconnected or spinner + thinking
-	var leftStr string
 	if m.pendingPrompt {
-		leftStr = m.spinner.View() + m.styles.StatusLabel.Render(m.thinkingLabel())
+		l.Left = m.spinner.View() + m.styles.StatusLabel.Render(m.thinkingLabel())
 		if p := m.turnProgress(); p != "" {
-			leftStr += m.styles.StatusInfo.Render(" " + p)
+			l.Left += m.styles.StatusInfo.Render(" " + p)
 		}
 	} else {
 		stateText := "Connected"
@@ -654,37 +712,47 @@ func (m Model) renderStatus() string {
 		if m.connected && strings.HasPrefix(m.textarea.Value(), "!") {
 			stateText = "Shell mode"
 		}
-		leftStr = accentStyle.Render("⬢") + " " + m.styles.StatusLabel.Render(stateText)
+		l.Left = l.Accent.Render("⬢") + " " + m.styles.StatusLabel.Render(stateText)
 	}
-	leftWidth := lipgloss.Width(leftStr)
+	l.LeftWidth = lipgloss.Width(l.Left)
 
-	// Right info parts (only when connected)
-	gradient := "░▒▓█"
-	var rightParts []string
+	add := func(text string, action statusAction) {
+		l.Parts = append(l.Parts, statusPart{
+			Text:   m.styles.StatusInfo.Render(text),
+			Width:  lipgloss.Width(text),
+			Action: action,
+		})
+	}
+
 	// Scroll position indicator: only when the viewport is scrolled away
 	// from the bottom (the resting position), so it doesn't add noise while
 	// following the live transcript. Shows the scrolled percentage so you can
-	// tell how far back you are.
+	// tell how far back you are. Clicking it returns to the bottom.
 	if m.viewport.TotalLineCount() > m.viewport.VisibleLineCount() && !m.viewport.AtBottom() {
 		pct := int(m.viewport.ScrollPercent() * 100)
-		rightParts = append(rightParts, fmt.Sprintf("↑ %d%%", pct))
+		add(fmt.Sprintf("↑ %d%%", pct), statusActionScrollBottom)
 	}
 	if m.connected {
-		activeModel := m.displayModelName()
-		if activeModel != "" {
-			rightParts = append(rightParts, activeModel)
+		if activeModel := m.displayModelName(); activeModel != "" {
+			add(activeModel, statusActionModel)
 		}
 		if m.gitBranch != "" {
-			rightParts = append(rightParts, m.gitBranch)
+			add(m.gitBranch, statusActionNone)
 		}
 		if m.contextMaxTokens > 0 && m.contextTokens > 0 {
-			rightParts = append(rightParts, m.renderContextBar())
+			// Already styled by renderContextBar, which color-bands the meter.
+			bar := m.renderContextBar()
+			l.Parts = append(l.Parts, statusPart{
+				Text:   bar,
+				Width:  lipgloss.Width(bar),
+				Action: statusActionNone,
+			})
 		}
 		if m.turnCount > 0 {
-			rightParts = append(rightParts, fmt.Sprintf("~%d turns", m.turnCount))
+			add(fmt.Sprintf("~%d turns", m.turnCount), statusActionNone)
 		}
 		if taskCount := m.handlers.TaskCount(); taskCount > 0 {
-			rightParts = append(rightParts, fmt.Sprintf("%d tasks", taskCount))
+			add(fmt.Sprintf("%d tasks", taskCount), statusActionTasks)
 		}
 		// Running workflow instances — same ambient-background signal as the
 		// task count. List() is an in-memory map read under a mutex (Phase 1),
@@ -699,17 +767,10 @@ func (m Model) renderStatus() string {
 					}
 				}
 				if wfRunning > 0 {
-					rightParts = append(rightParts, fmt.Sprintf("⚙ %d wf", wfRunning))
+					add(fmt.Sprintf("⚙ %d wf", wfRunning), statusActionWorkflows)
 				}
 			}
 		}
-	}
-
-	rightStr := ""
-	rightWidth := 0
-	if len(rightParts) > 0 {
-		rightStr = m.styles.StatusInfo.Render(strings.Join(rightParts, " | "))
-		rightWidth = lipgloss.Width(rightStr)
 	}
 
 	// Width budget for the row. The segments actually emitted below are
@@ -718,8 +779,18 @@ func (m Model) renderStatus() string {
 	// themselves — leaving it out made the row render one column wider than the
 	// terminal, which the surface paint then padded and wrapped.
 	const gradientWidth = 4 // "░▒▓█"
+	partsWidth := func() int {
+		if len(l.Parts) == 0 {
+			return 0
+		}
+		w := len(statusSep) * (len(l.Parts) - 1)
+		for _, p := range l.Parts {
+			w += p.Width
+		}
+		return w
+	}
 	fillFor := func(infoWidth, gradWidth int) int {
-		used := leftWidth + 1 // the space that precedes the fill
+		used := l.LeftWidth + 1 // the space that precedes the fill
 		if infoWidth > 0 {
 			used += 1 + infoWidth
 		}
@@ -729,35 +800,43 @@ func (m Model) renderStatus() string {
 		return m.width - used
 	}
 
-	fillCount := fillFor(rightWidth, gradientWidth)
+	l.FillCount = fillFor(partsWidth(), gradientWidth)
 	// Narrow terminal: drop right info if fill < 3
-	if fillCount < 3 && rightWidth > 0 {
-		rightStr = ""
-		rightWidth = 0
-		fillCount = fillFor(rightWidth, gradientWidth)
+	if l.FillCount < 3 && len(l.Parts) > 0 {
+		l.Parts = nil
+		l.FillCount = fillFor(0, gradientWidth)
 	}
 	// Still too narrow: drop gradient
-	if fillCount < 3 {
-		gradient = ""
-		fillCount = fillFor(rightWidth, 0)
+	if l.FillCount < 3 {
+		l.Gradient = ""
+		l.FillCount = fillFor(partsWidth(), 0)
 	}
-	if fillCount < 0 {
-		fillCount = 0
+	if l.FillCount < 0 {
+		l.FillCount = 0
 	}
+	return l
+}
+
+func (m Model) renderStatus() string {
+	l := m.statusLayoutOf()
 
 	var b strings.Builder
-	b.WriteString(leftStr)
-	if fillCount > 0 {
+	b.WriteString(l.Left)
+	if l.FillCount > 0 {
 		b.WriteString(" ")
-		b.WriteString(m.styles.fillRun(fillCount, accentHex))
+		b.WriteString(m.styles.fillRun(l.FillCount, l.AccentHex))
 	}
-	if rightStr != "" {
-		b.WriteString(" ")
-		b.WriteString(rightStr)
+	for i, p := range l.Parts {
+		if i == 0 {
+			b.WriteString(" ")
+		} else {
+			b.WriteString(m.styles.StatusInfo.Render(statusSep))
+		}
+		b.WriteString(p.Text)
 	}
-	if gradient != "" {
+	if l.Gradient != "" {
 		b.WriteString(" ")
-		b.WriteString(accentStyle.Render(gradient))
+		b.WriteString(l.Accent.Render(l.Gradient))
 	}
 
 	return b.String()

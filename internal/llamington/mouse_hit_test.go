@@ -1,6 +1,7 @@
 package llamington
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -85,5 +86,54 @@ func TestClickInChatColumnStillHits(t *testing.T) {
 
 	if !m.messages[len(m.messages)-1].ToolCall.Expanded {
 		t.Error("click in the chat column did not toggle the tool block")
+	}
+}
+
+// TestHoverUnderlinesToolHeader checks the hover affordance: moving the
+// pointer over a tool block marks it hovered, and the rendered header swaps
+// its status bullet for a disclosure chevron.
+func TestHoverUnderlinesToolHeader(t *testing.T) {
+	m := newStreamingTestModel()
+	m.messages = append(m.messages, ChatMessage{
+		Role:      "tool",
+		Timestamp: time.Now(),
+		ToolCall:  &ToolCallState{ID: "t1", Title: "Read", Status: "completed"},
+	})
+	m.viewport.SetContent(m.renderChat())
+	tc := m.messages[len(m.messages)-1].ToolCall
+
+	if strings.Contains(m.renderToolCall(tc), "▸") {
+		t.Fatal("test setup: unhovered header already shows the hover chevron")
+	}
+
+	mm, _ := m.Update(tea.MouseMsg{X: 2, Y: tc.RenderY, Action: tea.MouseActionMotion})
+	m = mm.(Model)
+
+	if m.hoveredToolID != "t1" {
+		t.Fatalf("hoveredToolID = %q after hovering the tool, want %q", m.hoveredToolID, "t1")
+	}
+	if !strings.Contains(m.renderToolCall(tc), "▸") {
+		t.Error("hovered tool header did not show the disclosure chevron")
+	}
+}
+
+// TestHoverClearsOutsideChat checks the pointer leaving the chat column drops
+// the hover, rather than leaving the last header stuck underlined.
+func TestHoverClearsOutsideChat(t *testing.T) {
+	m := planPanelTestModel()
+	tc := m.messages[len(m.messages)-1].ToolCall
+
+	mm, _ := m.Update(tea.MouseMsg{X: 2, Y: tc.RenderY, Action: tea.MouseActionMotion})
+	m = mm.(Model)
+	if m.hoveredToolID == "" {
+		t.Fatal("test setup: pointer over the tool block did not set a hover")
+	}
+
+	// Move onto the plan panel.
+	mm, _ = m.Update(tea.MouseMsg{X: m.chatWidth() + 2, Y: tc.RenderY, Action: tea.MouseActionMotion})
+	m = mm.(Model)
+
+	if m.hoveredToolID != "" {
+		t.Errorf("hoveredToolID = %q with the pointer on the plan panel, want empty", m.hoveredToolID)
 	}
 }

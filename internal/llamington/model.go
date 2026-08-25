@@ -147,6 +147,15 @@ type Model struct {
 	// click-to-copy; cleared by a CopyFlashClearMsg tick.
 	copyFlash string
 
+	// hoveredToolID is the tool call currently under the mouse pointer, or ""
+	// when the pointer is off the transcript. Tool headers are clickable
+	// (click toggles expansion) but nothing said so; underlining the hovered
+	// header makes the affordance visible. Tracked as an ID rather than an
+	// index so it survives the transcript growing underneath the pointer, and
+	// the chat is only re-rendered when the value actually changes — motion
+	// events arrive per cell, and re-rendering on each would be wasteful.
+	hoveredToolID string
+
 	// Slash commands from agent
 	commands []acp.SlashCommand
 
@@ -788,6 +797,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.listenForMessages()
 		}
 
+		// Track which tool header the pointer is over so its name can be
+		// underlined. Done before the click handling below so a click also
+		// leaves the hover state correct.
+		if m.updateHover(msg) {
+			m.setChatContentFollow(m.renderChat())
+		}
+
 		// Only handle mouse release (click complete) to avoid double-toggle
 		if msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionRelease {
 			// Check if click is in the chat column: above the status bar and
@@ -1397,30 +1413,62 @@ func (m *Model) toggleAllToolExpansion() {
 	}
 }
 
-// handleToolClick checks if a click hit a tool call and toggles it.
-func (m *Model) handleToolClick(screenY int) bool {
+// toolAt resolves the tool call whose rendered block covers the given screen
+// row, or nil when the row is not inside one.
+//
+// Search runs in reverse order (most recent first). RenderY/RenderHeight are
+// exact — measured from the builder's newline counts in renderChat — so the
+// match is against the precise block range, with no generous fudge factor.
+// An earlier +2 fudge let adjacent tool boxes overlap and made clicks toggle
+// the wrong tool.
+func (m *Model) toolAt(screenY int) *ToolCallState {
 	// screenY maps directly to a viewport line; add the scroll offset to get
 	// the corresponding line in the rendered chat content.
 	contentY := screenY + m.viewport.YOffset
 
-	// Search in reverse order (most recent first). RenderY/RenderHeight are now
-	// exact (measured from the builder's newline counts in renderChat), so we
-	// match against the precise block range — no generous +2 fudge, which
-	// previously let adjacent tool boxes overlap and made clicks toggle the
-	// wrong tool.
 	for i := len(m.messages) - 1; i >= 0; i-- {
 		if m.messages[i].Role == "tool" && m.messages[i].ToolCall != nil {
 			tc := m.messages[i].ToolCall
 			startY := tc.RenderY
 			endY := tc.RenderY + tc.RenderHeight // exclusive upper bound
 			if contentY >= startY && contentY < endY {
-				tc.Expanded = !tc.Expanded
-				tc.UserToggled = true
-				return true
+				return tc
 			}
 		}
 	}
-	return false
+	return nil
+}
+
+// handleToolClick checks if a click hit a tool call and toggles it.
+func (m *Model) handleToolClick(screenY int) bool {
+	tc := m.toolAt(screenY)
+	if tc == nil {
+		return false
+	}
+	tc.Expanded = !tc.Expanded
+	tc.UserToggled = true
+	return true
+}
+
+// updateHover records which tool block the pointer is over and reports whether
+// that changed, so the caller re-renders only on a transition rather than on
+// every one of the per-cell motion events tea.WithMouseCellMotion delivers.
+//
+// A pointer outside the chat column — over the plan panel, the status row or
+// the input box — clears the hover rather than leaving the last header stuck
+// underlined.
+func (m *Model) updateHover(msg tea.MouseMsg) bool {
+	id := ""
+	if msg.Y < m.height-chatViewportHeightOff && msg.X < m.chatWidth() {
+		if tc := m.toolAt(msg.Y); tc != nil {
+			id = tc.ID
+		}
+	}
+	if id == m.hoveredToolID {
+		return false
+	}
+	m.hoveredToolID = id
+	return true
 }
 
 // handleMessageClick resolves which (non-tool, non-banner) message a click

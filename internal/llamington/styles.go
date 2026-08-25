@@ -353,6 +353,7 @@ type Styles struct {
 
 	// Tool calls - horizontal accent line style
 	ToolName               lipgloss.Style // Bright/bold tool name (all statuses)
+	ToolNameHover          lipgloss.Style // Tool name under the mouse pointer
 	ToolAccentGray         lipgloss.Style // Gray accent for pending/running
 	ToolAccentGreen        lipgloss.Style // Green accent for completed
 	ToolAccentRed          lipgloss.Style // Red accent for failed
@@ -474,7 +475,13 @@ func BuildStyles(t Theme) Styles {
 			Padding(0, 1),
 		ReasoningText: fg(t.Accent),
 
-		ToolName:        fg(t.Fg).Bold(true),
+		ToolName: fg(t.Fg).Bold(true),
+		// Hovering a tool header underlines its name. Nothing else in the
+		// transcript signalled that these headers are clickable, so the
+		// click-to-expand affordance was invisible unless you already knew
+		// about it. Underline rather than a color change: the header's colors
+		// already carry the tool's status and must keep meaning that.
+		ToolNameHover:   fg(t.Fg).Bold(true).Underline(true),
 		ToolAccentGray:  fg(t.Subtle),
 		ToolAccentGreen: fg(t.Green),
 		ToolAccentRed:   fg(t.Red),

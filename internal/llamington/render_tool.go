@@ -36,7 +36,24 @@ func (m Model) renderToolCall(tc *ToolCallState) string {
 	// The whole block is indented two columns so tool cards sit nested under
 	// the assistant turn that produced them, rather than flush at the left edge.
 	blockIndent := "  "
-	nameStr := m.styles.ToolName.Render(shortName)
+
+	// Under the mouse pointer the header advertises that it is clickable: the
+	// name is underlined and the status bullet becomes a disclosure chevron
+	// pointing the way a click will move it. The bullet keeps its status color
+	// either way — the glyph says "clickable", the color still says "how did
+	// this tool end up".
+	hovered := tc.ID != "" && tc.ID == m.hoveredToolID
+	nameStyle := m.styles.ToolName
+	bullet := "•"
+	if hovered {
+		nameStyle = m.styles.ToolNameHover
+		bullet = "▸"
+		if tc.Expanded {
+			bullet = "▾"
+		}
+	}
+
+	nameStr := nameStyle.Render(shortName)
 	nameWidth := lipgloss.Width(nameStr)
 	gradient := "░▒▓█"
 
@@ -83,7 +100,7 @@ func (m Model) renderToolCall(tc *ToolCallState) string {
 
 	var header strings.Builder
 	header.WriteString(blockIndent)
-	header.WriteString(accentStyle.Render("•"))
+	header.WriteString(accentStyle.Render(bullet))
 	header.WriteString(" ")
 	header.WriteString(nameStr)
 	if fillCount > 0 {

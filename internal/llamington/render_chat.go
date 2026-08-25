@@ -626,10 +626,14 @@ func (m Model) renderBanner() string {
 }
 
 func (m Model) renderStatus() string {
-	// Choose accent: blue when connected, red when disconnected
+	// Choose accent: blue when connected, red when disconnected. The raw hex
+	// is tracked alongside the style for the gradient rule, which interpolates
+	// a color per cell rather than wrapping a string in a style.
 	accentStyle := m.styles.StatusAccent
+	accentHex := m.styles.Palette.Accent
 	if !m.connected {
 		accentStyle = m.styles.ErrorStyle
+		accentHex = m.styles.Palette.Red
 	}
 
 	// Left side: ⬢ Connected/Disconnected or spinner + thinking
@@ -742,7 +746,7 @@ func (m Model) renderStatus() string {
 	b.WriteString(leftStr)
 	if fillCount > 0 {
 		b.WriteString(" ")
-		b.WriteString(accentStyle.Render(strings.Repeat("┄", fillCount)))
+		b.WriteString(m.styles.fillRun(fillCount, accentHex))
 	}
 	if rightStr != "" {
 		b.WriteString(" ")
@@ -918,7 +922,7 @@ func (m Model) renderContextBar() string {
 	}
 
 	// Color band: accent < 60%, warm < 85%, red at/above 85%.
-	t := themeFor(m.themeName)
+	t := m.styles.Palette
 	var color string
 	switch {
 	case pct >= 0.85:

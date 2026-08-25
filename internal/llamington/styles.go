@@ -2,6 +2,7 @@ package llamington
 
 import (
 	"fmt"
+	"strings"
 
 	chromastyles "github.com/alecthomas/chroma/v2/styles"
 	"github.com/charmbracelet/lipgloss"
@@ -332,6 +333,12 @@ type Surface struct {
 // so consumers across the package can read named roles without knowing the
 // palette. Every field is produced by BuildStyles.
 type Styles struct {
+	// Palette is the theme this style set was derived from. Renderers that
+	// need raw hex rather than a lipgloss.Style — the gradient fills, the
+	// context meter — read it from here instead of calling themeFor again,
+	// which could hand back a different theme than the styles came from.
+	Palette Theme
+
 	// App-wide default colors. View() paints them over every line of the
 	// composed frame (see surface.go), so a theme's Bg/Fg are what the terminal
 	// actually shows wherever content doesn't set its own — which is what makes
@@ -413,15 +420,15 @@ type Styles struct {
 	// is a thin vertical strip shown when the body is hidden. Step-status icons
 	// reuse the same semantic colors as the tool blocks so the transcript and
 	// the panel agree.
-	PlanBox      lipgloss.Style // rounded border around the panel body
-	PlanTitle    lipgloss.Style // panel title line
-	PlanProgress lipgloss.Style // progress bar fill + "done/total" label
+	PlanBox         lipgloss.Style // rounded border around the panel body
+	PlanTitle       lipgloss.Style // panel title line
+	PlanProgress    lipgloss.Style // progress bar fill + "done/total" label
 	PlanStepDone    lipgloss.Style // completed/skipped step title (muted)
 	PlanStepActive  lipgloss.Style // in-progress step title (warm, bold)
 	PlanStepPending lipgloss.Style // pending step title (foreground)
 	PlanDesc        lipgloss.Style // step description (muted, dim)
-	PlanTab      lipgloss.Style // collapsed tab: icon + done/total
-	PlanTabLabel lipgloss.Style // collapsed tab "Plan" label
+	PlanTab         lipgloss.Style // collapsed tab: icon + done/total
+	PlanTabLabel    lipgloss.Style // collapsed tab "Plan" label
 }
 
 // fg is a small constructor for a foreground-only style. It lives in styles.go
@@ -440,6 +447,7 @@ func BuildStyles(t Theme) Styles {
 
 	s := Styles{
 		ChromaStyle: chroma,
+		Palette:     t,
 
 		// The whole app paints these so a light theme is actually light
 		// (THEME-7). Styled roles on top keep their own palette colors; this is
@@ -553,8 +561,8 @@ func BuildStyles(t Theme) Styles {
 		PlanBox: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
 			BorderForeground(lipgloss.Color(t.Purple)),
-		PlanTitle:    fg(t.Fg).Bold(true),
-		PlanProgress: fg(t.Accent),
+		PlanTitle:       fg(t.Fg).Bold(true),
+		PlanProgress:    fg(t.Accent),
 		PlanStepDone:    fg(t.Muted),
 		PlanStepActive:  fg(t.Warm).Bold(true),
 		PlanStepPending: fg(t.Fg),
@@ -566,6 +574,65 @@ func BuildStyles(t Theme) Styles {
 		PlanTabLabel: fg(t.Muted),
 	}
 	return s
+}
+
+// --- gradient fills ---------------------------------------------------------
+
+// gradientRun renders n cells of ch fading from one hex color to another.
+//
+// The status row and every tool header draw a rule between their label and
+// their right-hand info, and a flat single-color run of it reads as filler.
+// Fading the rule out as it travels away from the label makes it read as
+// deliberate instead, and lets it hand off cleanly to the "░▒▓█" block that
+// terminates the row.
+//
+// The run is emitted as raw SGR sequences with a single trailing reset rather
+// than as n lipgloss styles. A per-cell lipgloss style would close with a
+// reset after every character, and paintFrame re-asserts the whole surface
+// after each full reset — so a 60-cell rule would carry 60 copies of the
+// surface escape. Consecutive identical sequences are collapsed, which is what
+// makes this degrade sensibly on a 16- or 256-color terminal: neighbouring
+// steps quantise to the same color and emit nothing extra.
+//
+// Returns an unstyled run when the terminal profile has no color to give.
+func gradientRun(ch string, n int, from, to string) string {
+	if n <= 0 {
+		return ""
+	}
+	if hexToAnsiForeground(from) == "" {
+		return strings.Repeat(ch, n)
+	}
+
+	var b strings.Builder
+	prev := ""
+	for i := 0; i < n; i++ {
+		t := 0.0
+		if n > 1 {
+			t = float64(i) / float64(n-1)
+		}
+		// blend(a, b, t) is a*t + b*(1-t), so this walks from `from` at i=0
+		// to `to` at i=n-1.
+		seq := hexToAnsiForeground(blend(to, from, t))
+		if seq != prev {
+			b.WriteString(seq)
+			prev = seq
+		}
+		b.WriteString(ch)
+	}
+	b.WriteString("\x1b[0m")
+	return b.String()
+}
+
+// fillFadeWeight is how much of the source color survives at the far end of a
+// gradient rule: the run fades to a 30/70 mix of the accent and the theme
+// background. Fading the whole way to the background would make the rule
+// vanish mid-row and read as a rendering fault rather than as a taper.
+const fillFadeWeight = 0.30
+
+// fillRun draws a header rule of n cells in the given accent, fading away from
+// the label it follows.
+func (s Styles) fillRun(n int, accent string) string {
+	return gradientRun("┄", n, accent, blend(accent, s.Palette.Bg, fillFadeWeight))
 }
 
 // --- color math helpers -----------------------------------------------------

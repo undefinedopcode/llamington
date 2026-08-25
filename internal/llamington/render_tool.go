@@ -11,21 +11,24 @@ import (
 )
 
 func (m Model) renderToolCall(tc *ToolCallState) string {
-	// Select accent style by status
+	// Select accent style by status. The raw hex is tracked alongside the
+	// style because the header rule is a per-cell gradient, which needs a
+	// color to interpolate rather than a style to wrap a string in.
 	var accentStyle lipgloss.Style
+	var accentHex string
 	switch tc.Status {
 	case "completed":
-		accentStyle = m.styles.ToolAccentGreen
+		accentStyle, accentHex = m.styles.ToolAccentGreen, m.styles.Palette.Green
 	case "failed":
-		accentStyle = m.styles.ToolAccentRed
+		accentStyle, accentHex = m.styles.ToolAccentRed, m.styles.Palette.Red
 	default: // pending, in_progress
-		accentStyle = m.styles.ToolAccentGray
+		accentStyle, accentHex = m.styles.ToolAccentGray, m.styles.Palette.Subtle
 	}
 
 	// Override accent for non-zero exit codes (handles both JSON and text formats)
 	if tc.RawOutput != "" {
 		if ec := extractExitCode(tc.RawOutput); ec != "" && ec != "0" {
-			accentStyle = m.styles.ToolAccentRed
+			accentStyle, accentHex = m.styles.ToolAccentRed, m.styles.Palette.Red
 		}
 	}
 
@@ -105,7 +108,7 @@ func (m Model) renderToolCall(tc *ToolCallState) string {
 	header.WriteString(nameStr)
 	if fillCount > 0 {
 		header.WriteString(" ")
-		header.WriteString(accentStyle.Render(strings.Repeat("┄", fillCount)))
+		header.WriteString(m.styles.fillRun(fillCount, accentHex))
 	}
 	if summaryStr != "" {
 		header.WriteString(" ")

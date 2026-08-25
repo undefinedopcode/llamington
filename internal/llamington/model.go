@@ -79,6 +79,16 @@ type ToolCallState struct {
 	// once the turn moves on) never touches a user-toggled tool, so a manual
 	// choice always wins over the heuristic defaults.
 	UserToggled bool
+	// StartedAt is when this tool call first appeared, and Duration how long
+	// it took to reach a terminal status. Every update rebuilds the state
+	// struct, so StartedAt is carried across updates the way Expanded is;
+	// Duration is stamped once, on the transition to completed or failed, so
+	// it stops counting rather than growing for the rest of the session.
+	// Both are zero for tools restored from a transcript, which have no
+	// timing to recover — those simply show no badge.
+	StartedAt time.Time
+	Duration  time.Duration
+
 	// For mouse click detection
 	RenderY      int // Y position in chat content
 	RenderHeight int // Height of rendered box
@@ -1784,9 +1794,16 @@ func (m *Model) handleSessionUpdate(update acp.SessionUpdate) bool {
 		// Preserve existing expanded state if updating
 		var expanded bool
 		var userToggled bool
+		startedAt := time.Now()
 		if existing, ok := m.toolCalls[update.ToolCallID]; ok {
 			expanded = existing.Expanded
 			userToggled = existing.UserToggled
+			// Carry the clock across updates: this struct is rebuilt on every
+			// one, so a start time set here would otherwise reset each time
+			// and the duration would only ever measure the last transition.
+			if !existing.StartedAt.IsZero() {
+				startedAt = existing.StartedAt
+			}
 		}
 
 		tc := &ToolCallState{
@@ -1796,6 +1813,7 @@ func (m *Model) handleSessionUpdate(update acp.SessionUpdate) bool {
 			Status:      string(update.Status),
 			Expanded:    expanded,
 			UserToggled: userToggled,
+			StartedAt:   startedAt,
 		}
 		if update.RawInput != nil {
 			tc.RawInput = string(update.RawInput)
@@ -1823,6 +1841,13 @@ func (m *Model) handleSessionUpdate(update acp.SessionUpdate) bool {
 		}
 
 		m.toolCalls[update.ToolCallID] = tc
+
+		// Stamp the duration once, on the transition to a terminal status, so
+		// the badge freezes at how long the tool took instead of counting up
+		// for the rest of the session.
+		if update.Status == acp.ToolStatusCompleted || update.Status == acp.ToolStatusFailed {
+			tc.Duration = time.Since(tc.StartedAt)
+		}
 
 		// Add tool message if completed or failed
 		if update.Status == acp.ToolStatusCompleted || update.Status == acp.ToolStatusFailed {

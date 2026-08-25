@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -89,6 +90,17 @@ func (m Model) renderToolCall(tc *ToolCallState) string {
 		summaryWidth = lipgloss.Width(summaryStr)
 	}
 
+	// How long the tool took, for the ones slow enough that it is worth
+	// knowing. Every read and glob carrying a "3ms" would be noise; a badge
+	// that only appears past the threshold turns the header into a scan for
+	// what actually cost time.
+	durStr := ""
+	durWidth := 0
+	if d := formatToolDuration(tc.Duration); d != "" {
+		durStr = m.styles.ToolSummary.Render(d)
+		durWidth = lipgloss.Width(durStr)
+	}
+
 	// Calculate fill: •(1) + space(1) + name + space(1) + fill + space(1) + summary + space(1) + gradient(4)
 	// The header spans the chat column (chatWidth()), not the full terminal:
 	// when the plan panel is expanded the fill line must stop at the panel's
@@ -103,11 +115,14 @@ func (m Model) renderToolCall(tc *ToolCallState) string {
 	// column wider than the chat column. renderStatus already reserves it for
 	// exactly this reason; this is the same budget, counted the same way.
 	headerWidth := m.chatWidth()
-	usedFor := func(summaryW, gradientW int) int {
+	usedFor := func(summaryW, durW, gradientW int) int {
 		used := len(blockIndent) + 2 + nameWidth // indent + "• " + name
 		used++                                   // the space that precedes the fill
 		if summaryW > 0 {
 			used += 1 + summaryW // " " + summary
+		}
+		if durW > 0 {
+			used += 1 + durW // " " + duration
 		}
 		if gradientW > 0 {
 			used += 1 + gradientW // " " + gradient
@@ -116,17 +131,24 @@ func (m Model) renderToolCall(tc *ToolCallState) string {
 	}
 
 	const gradientWidth = 4 // "░▒▓█"
-	fillCount := headerWidth - usedFor(summaryWidth, gradientWidth)
+	fillCount := headerWidth - usedFor(summaryWidth, durWidth, gradientWidth)
 	// Narrow terminal: drop summary if fill < 3
 	if fillCount < 3 && summaryWidth > 0 {
 		summaryStr = ""
 		summaryWidth = 0
-		fillCount = headerWidth - usedFor(0, gradientWidth)
+		fillCount = headerWidth - usedFor(0, durWidth, gradientWidth)
+	}
+	// Narrower still: drop the duration badge before the gradient, which is
+	// the row's terminator and reads as broken when it goes missing.
+	if fillCount < 3 && durWidth > 0 {
+		durStr = ""
+		durWidth = 0
+		fillCount = headerWidth - usedFor(summaryWidth, 0, gradientWidth)
 	}
 	// Still too narrow: drop gradient
 	if fillCount < 3 {
 		gradient = ""
-		fillCount = headerWidth - usedFor(summaryWidth, 0)
+		fillCount = headerWidth - usedFor(summaryWidth, durWidth, 0)
 	}
 	if fillCount < 0 {
 		fillCount = 0
@@ -145,6 +167,10 @@ func (m Model) renderToolCall(tc *ToolCallState) string {
 		header.WriteString(" ")
 		header.WriteString(summaryStr)
 	}
+	if durStr != "" {
+		header.WriteString(" ")
+		header.WriteString(durStr)
+	}
 	if gradient != "" {
 		header.WriteString(" ")
 		header.WriteString(accentStyle.Render(gradient))
@@ -160,6 +186,25 @@ func (m Model) renderToolCall(tc *ToolCallState) string {
 	}
 
 	return content.String()
+}
+
+// toolDurationFloor is how long a tool has to take before its header carries a
+// duration badge. Below it the number is noise — a read or a glob finishing in
+// single-digit milliseconds tells you nothing you wanted to know — and above
+// it the badge is exactly the thing you are scanning the transcript for.
+const toolDurationFloor = 500 * time.Millisecond
+
+// formatToolDuration renders a tool's elapsed time for its header badge, or ""
+// when the tool was fast enough not to warrant one (or was restored from a
+// transcript and has no timing at all).
+func formatToolDuration(d time.Duration) string {
+	if d < toolDurationFloor {
+		return ""
+	}
+	if d < time.Minute {
+		return fmt.Sprintf("%.1fs", d.Seconds())
+	}
+	return formatElapsed(d)
 }
 
 // toolExpandDefault classifies how a tool call should be expanded by default

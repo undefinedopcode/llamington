@@ -55,6 +55,13 @@ type ChatMessage struct {
 	mdRendered   string
 	mdCacheKey   string // content + "|" + width + "|" + theme
 	mdCacheValid bool
+
+	// codeBlocks maps the fenced code blocks in this message to line ranges
+	// within its rendered output, so a click inside one copies just the code
+	// rather than the whole message. Computed with the markdown render and
+	// cached with it, since locating the blocks means scanning the rendered
+	// lines and both share the same invalidation.
+	codeBlocks []codeBlock
 }
 
 // ToolCallState tracks a tool call's status.
@@ -1554,7 +1561,16 @@ func (m *Model) handleMessageClick(screenY int) tea.Cmd {
 		startY := msg.RenderY
 		endY := msg.RenderY + msg.RenderHeight // exclusive
 		if contentY >= startY && contentY < endY {
-			text := messagePlainText(msg)
+			// A click inside a fenced code block copies just the code. In a
+			// coding TUI that is nearly always what was wanted, and the whole
+			// message — prose and all — is what you had to paste and then
+			// edit down before.
+			text := msg.codeBlockAt(contentY - startY)
+			what := "code"
+			if text == "" {
+				text = messagePlainText(msg)
+				what = "message"
+			}
 			if text == "" {
 				return nil
 			}
@@ -1563,7 +1579,7 @@ func (m *Model) handleMessageClick(screenY int) tea.Cmd {
 				if err := clipboard.WriteAll(captured); err != nil {
 					return CopyFlashMsg{Text: "Copy failed: " + err.Error()}
 				}
-				return CopyFlashMsg{Text: fmt.Sprintf("✓ Copied %d chars", len([]rune(captured)))}
+				return CopyFlashMsg{Text: fmt.Sprintf("✓ Copied %s (%d chars)", what, len([]rune(captured)))}
 			}
 		}
 	}

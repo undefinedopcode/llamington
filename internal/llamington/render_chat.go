@@ -164,6 +164,10 @@ func (m Model) renderMarkdownCached(msg *ChatMessage) string {
 		return msg.mdRendered
 	}
 	msg.mdRendered = m.renderMarkdown(msg.Content)
+	// Locate the fenced blocks in the output while it is in hand: the scan
+	// needs the rendered lines, and it shares this cache's invalidation
+	// exactly (content, width and theme all move the blocks).
+	msg.codeBlocks = findCodeBlocks(msg.Content, msg.mdRendered)
 	msg.mdCacheKey = key
 	msg.mdCacheValid = true
 	return msg.mdRendered

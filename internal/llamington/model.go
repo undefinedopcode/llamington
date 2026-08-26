@@ -152,6 +152,9 @@ type Model struct {
 	// Transcript search dialog (nil if not showing)
 	searchDialog *SearchDialog
 
+	// Keyboard/mouse cheatsheet (nil if not showing)
+	helpDialog *HelpDialog
+
 	// Path to ollama-acp binary for model switching
 	acpPath string
 
@@ -701,6 +704,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					Selected: m.config.SelectedIndex(),
 				}
 			}
+		case tea.KeyF1:
+			m.showHelpDialog()
+			return m, m.listenForMessages()
 		case tea.KeyCtrlF:
 			// Open transcript search. Available even during a pending prompt so
 			// you can look back while the model is working; the dialog owns keys.
@@ -804,6 +810,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Check if "/" is typed at the start of empty input to show command picker
 			if len(msg.Runes) == 1 && msg.Runes[0] == '/' && m.textarea.Value() == "" && !m.pendingPrompt {
 				m.showCommandDialog()
+				return m, m.listenForMessages()
+			}
+			// "?" on an empty prompt opens the cheatsheet, mirroring the "/"
+			// picker. Gated on an empty input so a message that merely starts
+			// with a question mark still types normally.
+			if len(msg.Runes) == 1 && msg.Runes[0] == '?' && m.textarea.Value() == "" {
+				m.showHelpDialog()
 				return m, m.listenForMessages()
 			}
 		}
@@ -920,6 +933,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				acp.SlashCommand{
 					Name:        "plan",
 					Description: "Toggle the plan panel",
+				},
+				acp.SlashCommand{
+					Name:        "help",
+					Description: "Show keys, gestures and commands",
 				},
 			)
 		}
@@ -1318,6 +1335,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.commands = append(m.commands,
 			acp.SlashCommand{Name: "theme", Description: "Change UI theme", Args: "<name>"},
 			acp.SlashCommand{Name: "exit", Description: "Quit llamington"},
+			acp.SlashCommand{Name: "help", Description: "Show keys, gestures and commands"},
 			acp.SlashCommand{Name: "prompt", Description: "Edit system prompt"},
 			acp.SlashCommand{Name: "resume", Description: "Resume a previous session"},
 			acp.SlashCommand{Name: "tasks", Description: "Show background tasks"},

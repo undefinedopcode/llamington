@@ -26,92 +26,11 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 		return true, *m, tea.Quit
 
 	case "/help":
-		// Build help text from all commands
-		var helpText strings.Builder
-		helpText.WriteString("Available commands:\n")
-		// First pass: find max command+args width for alignment
-		maxWidth := 0
-		for _, c := range m.commands {
-			w := len(c.Name) + 3 // "  /" prefix
-			if c.Args != "" {
-				w += 1 + len(c.Args)
-			}
-			if w > maxWidth {
-				maxWidth = w
-			}
-		}
-		padTo := maxWidth + 2 // gap before "- "
-		for _, c := range m.commands {
-			line := fmt.Sprintf("  /%s", c.Name)
-			if c.Args != "" {
-				line += " " + c.Args
-			}
-			if c.Description != "" {
-				for len(line) < padTo {
-					line += " "
-				}
-				line += "- " + c.Description
-			}
-			helpText.WriteString(line + "\n")
-		}
-		// Shell mode isn't a slash command; document it separately.
-		helpText.WriteString("  !<command>      - Run a shell command locally; output is captured and sent to the model as context\n")
-		m.messages = append(m.messages, ChatMessage{
-			Role:      "command",
-			Content:   strings.TrimSuffix(helpText.String(), "\n"),
-			Timestamp: time.Now(),
-		})
-		m.viewport.SetContent(m.renderChat())
-		m.viewport.GotoBottom()
-		return true, *m, m.listenForMessages()
-
-	case "/prompt":
-		// Fetch current prompt and show editor
-		return true, *m, m.showPromptEditor()
-
-	case "/resume":
-		// Show session resume picker
-		return true, *m, m.showSessionDialog()
-
-	case "/tasks":
-		// Show the background tasks dialog.
-		return true, *m, m.showTaskDialog()
-
-	case "/workflows", "/wf":
-		// Show the workflow instances dialog (running + recent).
-		return true, *m, m.showWorkflowDialog()
-
-	case "/permissions", "/perms":
-		m.handlePermissionsCommand(parts)
-		m.viewport.SetContent(m.renderChat())
-		m.viewport.GotoBottom()
-		return true, *m, m.listenForMessages()
-
-	case "/plan":
-		// Toggle the right-hand plan panel between expanded and collapsed. A
-		// no-op with a hint when no plan is active (the agent hasn't created
-		// one yet, or it was cleared). Ctrl+P is the keyboard equivalent.
-		if m.plan == nil {
-			m.messages = append(m.messages, ChatMessage{
-				Role:      "command",
-				Content:   "No active plan. The plan panel appears once the agent creates a plan.",
-				Timestamp: time.Now(),
-			})
-		} else {
-			m.planCollapsed = !m.planCollapsed
-			m.applyPlanPanelResize()
-			state := "expanded"
-			if m.planCollapsed {
-				state = "collapsed"
-			}
-			m.messages = append(m.messages, ChatMessage{
-				Role:      "command",
-				Content:   fmt.Sprintf("Plan panel %s. (Ctrl+P toggles.)", state),
-				Timestamp: time.Now(),
-			})
-		}
-		m.viewport.SetContent(m.renderChat())
-		m.viewport.GotoBottom()
+		// Open the cheatsheet rather than printing a command list into the
+		// transcript: the slash commands were only ever part of what there is
+		// to know, and a scrollback dump is not somewhere you can look
+		// something up mid-turn.
+		m.showHelpDialog()
 		return true, *m, m.listenForMessages()
 
 	case "/theme":

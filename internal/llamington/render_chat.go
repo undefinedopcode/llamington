@@ -354,12 +354,20 @@ func (m Model) renderChat() string {
 		wrapWidth = 20
 	}
 
+	// Running count of newlines written to b so far. renderChat used to call
+	// strings.Count(b.String(), "\n") for every message to find each block's
+	// line offset — that rescan re-copies and re-scans the whole transcript
+	// once per message, making the whole render O(n²) (and with the render
+	// re-run at 4 fps during tool activity, a long session ground to a crawl).
+	// Keeping a counter in step with every write (msgStr, tool blocks, the
+	// "\n\n" separators) gives the same offsets in O(total output).
+	lineCount := 0
 	for i := range m.messages {
 		msg := &m.messages[i]
-		// True line offset of this message block within the rendered chat
-		// string, measured from the builder's actual newline count. Used for
-		// click-to-copy hit-testing; can never drift from the real layout.
-		startY := strings.Count(b.String(), "\n")
+		// True line offset of this block's line within the rendered chat
+		// string. Used for click-to-copy hit-testing; stays in lock-step with
+		// the actual newlines emitted, so it can never drift from the layout.
+		startY := lineCount
 
 		// Non-tool messages are assembled into msgStr and written below; tool
 		// blocks write themselves so they can record their own hit-box. Neither
@@ -371,7 +379,7 @@ func (m Model) renderChat() string {
 		case "banner":
 			msgStr = m.renderBanner()
 		case "user":
-			// The solid left border and padding consume columns, so wrap the
+			// The solid left border and indent consume columns, so wrap the
 			// content tighter. The block is stretched to the full chat width
 			// (cw) so the border and tint run edge to edge even for short
 			// messages, and it sits flush against the left edge (no label).
@@ -401,18 +409,20 @@ func (m Model) renderChat() string {
 			}
 		case "tool":
 			if msg.ToolCall != nil {
-				// The tool block's own hit-box (click to expand/collapse),
-				// measured from the builder's actual newline count so it can
-				// never drift from the real layout.
-				msg.ToolCall.RenderY = strings.Count(b.String(), "\n")
+				// The tool block's own line-height (click to expand/collapse),
+				// measured from the running newline count so it can never drift
+				// from the real layout.
+				msg.ToolCall.RenderY = lineCount
 				rendered := m.renderToolCall(msg.ToolCall)
 				b.WriteString(rendered)
 				msg.ToolCall.RenderHeight = strings.Count(rendered, "\n") + 1
+				lineCount += strings.Count(rendered, "\n")
 			}
 		}
 
 		if msg.Role != "tool" {
 			b.WriteString(msgStr)
+			lineCount += strings.Count(msgStr, "\n")
 		}
 
 		// Record the message-level hit-box for click-to-copy. It spans from
@@ -422,7 +432,7 @@ func (m Model) renderChat() string {
 		// blocks own their own hit-box (handled in handleToolClick), so we
 		// exclude them here to avoid a single click both toggling a tool and
 		// copying its parent message.
-		endY := strings.Count(b.String(), "\n")
+		endY := lineCount
 		if msg.Role != "tool" && msg.Role != "banner" {
 			msg.RenderY = startY
 			// A block of N lines contains N-1 newlines, so the raw difference
@@ -437,6 +447,7 @@ func (m Model) renderChat() string {
 			}
 		}
 		b.WriteString("\n\n")
+		lineCount += 2
 	}
 
 	return b.String()

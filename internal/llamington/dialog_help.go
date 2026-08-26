@@ -55,6 +55,7 @@ var helpSections = []helpSection{
 		{"Click a task or wf count", "Open that list"},
 		{"Click the plan tab", "Show or hide the plan panel"},
 		{"Wheel", "Scroll the chat, or the plan panel when over it"},
+		{"/mouse", "Turn reporting off to select text natively (Shift+drag also works)"},
 	}},
 	{"Session", []helpEntry{
 		{"Ctrl+O", "Switch model"},

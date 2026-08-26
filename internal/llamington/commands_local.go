@@ -33,6 +33,28 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 		m.showHelpDialog()
 		return true, *m, m.listenForMessages()
 
+	case "/mouse":
+		// Mouse reporting powers click-to-copy, tool toggling and hover, but
+		// while it is on the terminal routes drags to us rather than making a
+		// native selection — so copying text out to another program means
+		// holding Shift, which not every terminal supports. Toggling it off
+		// hands selection back.
+		m.mouseEnabled = !m.mouseEnabled
+		toggle := tea.Cmd(tea.DisableMouse)
+		note := "Mouse reporting off. Drag to select text natively; /mouse again to re-enable."
+		if m.mouseEnabled {
+			toggle = tea.EnableMouseCellMotion
+			note = "Mouse reporting on. Click to copy, click tool headers to expand."
+		}
+		m.messages = append(m.messages, ChatMessage{
+			Role:      "command",
+			Content:   note,
+			Timestamp: time.Now(),
+		})
+		m.viewport.SetContent(m.renderChat())
+		m.viewport.GotoBottom()
+		return true, *m, tea.Batch(toggle, m.listenForMessages())
+
 	case "/theme":
 		if len(parts) < 2 {
 			// Show available themes

@@ -183,6 +183,15 @@ type Model struct {
 	// Current theme name
 	themeName string
 
+	// mouseEnabled tracks whether mouse reporting is on. It is on at startup
+	// (main passes tea.WithMouseCellMotion), which is what powers click-to-
+	// copy, tool toggling and hover — but it also means the terminal hands
+	// every drag to the program instead of making a native selection, so
+	// selecting text to copy elsewhere requires holding Shift, and not every
+	// terminal offers that. /mouse turns reporting off so ordinary selection
+	// works, and back on again.
+	mouseEnabled bool
+
 	// Input history
 	history *History
 
@@ -442,6 +451,7 @@ func NewModel(client *Client, handlers *Handlers, wfStore bridge.WorkflowStore, 
 		history:          history,
 		customCommands:   customCommands,
 		listening:        &atomic.Bool{},
+		mouseEnabled:     true, // main starts the program with mouse reporting on
 		planWidth:        planPanelWidth,
 		planPanelEnabled: true,
 		streamFlushedIdx: -1,
@@ -956,6 +966,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					Name:        "help",
 					Description: "Show keys, gestures and commands",
 				},
+				acp.SlashCommand{
+					Name:        "mouse",
+					Description: "Toggle mouse reporting (off restores native text selection)",
+				},
 			)
 		}
 		m.viewport.SetContent(m.renderChat())
@@ -1354,6 +1368,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			acp.SlashCommand{Name: "theme", Description: "Change UI theme", Args: "<name>"},
 			acp.SlashCommand{Name: "exit", Description: "Quit llamington"},
 			acp.SlashCommand{Name: "help", Description: "Show keys, gestures and commands"},
+			acp.SlashCommand{Name: "mouse", Description: "Toggle mouse reporting (off restores native text selection)"},
 			acp.SlashCommand{Name: "prompt", Description: "Edit system prompt"},
 			acp.SlashCommand{Name: "resume", Description: "Resume a previous session"},
 			acp.SlashCommand{Name: "tasks", Description: "Show background tasks"},

@@ -41,6 +41,7 @@ var helpSections = []helpSection{
 	{"Reading the transcript", []helpEntry{
 		{"PgUp / PgDn", "Scroll a page"},
 		{"Ctrl+U / Ctrl+D", "Scroll half a page"},
+		{"Ctrl+↑ / Ctrl+↓", "Jump to the previous or next message"},
 		{"Home / End", "Jump to the top or bottom"},
 		{"Ctrl+F", "Search the transcript; ↑/↓ walk the matches"},
 		{"Tab", "Expand or collapse the last tool block"},

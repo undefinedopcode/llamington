@@ -777,6 +777,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 			}
+		case tea.KeyCtrlUp:
+			// Jump to the previous message boundary. Line and page scrolling
+			// land wherever the arithmetic puts them, which in a transcript of
+			// tool blocks and long replies means hunting for where the thing
+			// you wanted actually starts.
+			m.scrollToAdjacentMessage(-1)
+			return m, nil
+		case tea.KeyCtrlDown:
+			m.scrollToAdjacentMessage(+1)
+			return m, nil
 		case tea.KeyPgUp:
 			// PgUp/PgDn scroll the chat viewport and are not bound by the
 			// bubbles textarea, so they work regardless of whether the input
@@ -1468,6 +1478,57 @@ func (m *Model) runStatusAction(a statusAction) (tea.Cmd, bool) {
 		return nil, true
 	}
 	return nil, false
+}
+
+// messageStarts returns the rendered line offset of every block in the
+// transcript, in order. Tool blocks record their own RenderY (they are
+// hit-tested separately for click-to-expand), so both kinds are collected.
+func (m Model) messageStarts() []int {
+	starts := make([]int, 0, len(m.messages))
+	for i := range m.messages {
+		msg := &m.messages[i]
+		if msg.Role == "tool" {
+			if msg.ToolCall != nil && msg.ToolCall.RenderHeight > 0 {
+				starts = append(starts, msg.ToolCall.RenderY)
+			}
+			continue
+		}
+		if msg.RenderHeight > 0 {
+			starts = append(starts, msg.RenderY)
+		}
+	}
+	sort.Ints(starts)
+	return starts
+}
+
+// scrollToAdjacentMessage moves the viewport to the start of the previous
+// (dir < 0) or next (dir > 0) block. At the ends it stops rather than wrapping:
+// wrapping from the top of a long transcript to the bottom is disorienting when
+// the gesture is "go up one more".
+func (m *Model) scrollToAdjacentMessage(dir int) {
+	starts := m.messageStarts()
+	if len(starts) == 0 {
+		return
+	}
+	cur := m.viewport.YOffset
+
+	if dir < 0 {
+		for i := len(starts) - 1; i >= 0; i-- {
+			if starts[i] < cur {
+				m.viewport.SetYOffset(starts[i])
+				return
+			}
+		}
+		m.viewport.GotoTop()
+		return
+	}
+	for _, s := range starts {
+		if s > cur {
+			m.viewport.SetYOffset(s)
+			return
+		}
+	}
+	m.viewport.GotoBottom()
 }
 
 // hasRunningTools reports whether any tool call is still pending or running.

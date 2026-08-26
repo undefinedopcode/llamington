@@ -425,7 +425,16 @@ func (m Model) renderChat() string {
 		endY := strings.Count(b.String(), "\n")
 		if msg.Role != "tool" && msg.Role != "banner" {
 			msg.RenderY = startY
+			// A block of N lines contains N-1 newlines, so the raw difference
+			// is one short — which left a one-line message with height 0 and
+			// therefore no hit-box at all, and clipped the last line off every
+			// other message. Roles that append their own trailing newline
+			// (command, error, reasoning, image) already count correctly;
+			// adding one for them would claim the blank separator row below.
 			msg.RenderHeight = endY - startY
+			if !strings.HasSuffix(msgStr, "\n") {
+				msg.RenderHeight++
+			}
 		}
 		b.WriteString("\n\n")
 	}

@@ -175,6 +175,38 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 		return true, *m, m.listenForMessages()
 
 	default:
+		// Client-side commands that don't map to the /exit /help /mouse /theme
+		// /image cases above. These are advertised in the command picker and the
+		// help dialog, so they must dispatch here rather than falling through to
+		// the server (which has no case for them and would reply "Unknown
+		// command"). Each helper already knows how to handle its own empty /
+		// unavailable states, so we just route to it.
+		switch cmd {
+		case "/tasks":
+			return true, *m, m.showTaskDialog()
+		case "/workflows":
+			return true, *m, m.showWorkflowDialog()
+		case "/resume", "/sessions":
+			return true, *m, m.showSessionDialog()
+		case "/permissions":
+			m.handlePermissionsCommand(parts)
+			m.viewport.SetContent(m.renderChat())
+			m.viewport.GotoBottom()
+			return true, *m, m.listenForMessages()
+		case "/prompt":
+			return true, *m, m.showPromptEditor()
+		case "/plan":
+			// Mirror the Ctrl+P toggle. It is a no-op when the feature is
+			// disabled or no plan is active.
+			if m.planPanelEnabled && m.plan != nil {
+				m.planCollapsed = !m.planCollapsed
+				m.applyPlanPanelResize()
+				m.viewport.SetContent(m.renderChat())
+				m.viewport.GotoBottom()
+			}
+			return true, *m, m.listenForMessages()
+		}
+
 		// Check if it matches a custom command
 		cmdName := strings.TrimPrefix(cmd, "/")
 		for _, cc := range m.customCommands {
@@ -206,8 +238,50 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 				}
 			}
 		}
+
+		// A "/" prefix means the user intended a command, but we (and the
+		// server) have no case for it. Reject it here, locally, with the command
+		// list, rather than sending the raw "/name" to the server for an
+		// "Unknown command" round-trip. Valid server-side commands (/clear,
+		// /model, /rag, ...) are advertised in m.commands from the server's
+		// initialize response, so a name that isn't there is genuinely unknown.
+		if known := m.knownCommand(cmdName); !known {
+			m.messages = append(m.messages, ChatMessage{
+				Role:      "command",
+				Content:   fmt.Sprintf("Unknown command: %s\nType /help for available commands.", cmd),
+				Timestamp: time.Now(),
+			})
+			m.viewport.SetContent(m.renderChat())
+			m.viewport.GotoBottom()
+			return true, *m, m.listenForMessages()
+		}
 		return false, *m, nil
 	}
+}
+
+// knownCommand reports whether a command name (without the leading "/") is
+// advertised in the picker — either a client-side one we dispatch here, or a
+// server-side one the agent advertised via the initialize response. Names not
+// in this set are treated as unknown so they're rejected locally instead of
+// being sent to the server.
+func (m *Model) knownCommand(name string) bool {
+	// Client-side commands, whether or not the server is reachable yet.
+	switch name {
+	case "exit", "quit", "help", "mouse", "theme", "image", "tasks", "workflows",
+		"resume", "sessions", "permissions", "prompt", "plan":
+		return true
+	}
+	for _, c := range m.commands {
+		if c.Name == name {
+			return true
+		}
+	}
+	for _, cc := range m.customCommands {
+		if cc.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // handlePermissionsCommand handles "/permissions" (list) and

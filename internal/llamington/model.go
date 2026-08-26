@@ -1155,6 +1155,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case ErrorMsg:
 		m.pendingPrompt = false
 		m.lastError = msg.Err.Error()
+		// Auto-clear the toast so it doesn't linger over the transcript; the
+		// full error is appended as a transcript message below, so nothing is
+		// lost when it disappears.
+		cmds = append(cmds, m.scheduleErrorToastClear())
 		// The turn ended (in error): sweep tool entries stuck in a non-terminal
 		// status so they don't linger in the "running ..." label.
 		m.closeStaleToolCalls()
@@ -1401,6 +1405,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case ModelSwitchErrorMsg:
 		m.lastError = msg.Err.Error()
+		cmds = append(cmds, m.scheduleErrorToastClear())
 		m.messages = append(m.messages, ChatMessage{
 			Role:      "system",
 			Content:   "Model switch failed: " + msg.Err.Error(),
@@ -1432,6 +1437,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Clear the transient confirmation. Don't overwrite a newer flash
 		// that may have arrived since this tick was scheduled.
 		m.copyFlash = ""
+
+	case ErrorToastClearMsg:
+		// Clear the transient error toast. Don't overwrite a newer error
+		// that may have arrived since this tick was scheduled.
+		m.lastError = ""
 	}
 
 	// Keep the turn clock in step with pendingPrompt. Doing it here, once,
@@ -1777,6 +1787,22 @@ func (m Model) displayModelName() string {
 
 // copyFlashDuration is how long the "✓ Copied" confirmation stays on screen.
 const copyFlashDuration = 1500 * time.Millisecond
+
+// errorToastDuration is how long the error toast stays on screen before it
+// auto-clears. Long enough to read, short enough not to permanently cover the
+// transcript it overlays. The full error is also written into the transcript as
+// an error message, so clearing the transient toast loses nothing.
+const errorToastDuration = 10 * time.Second
+
+// scheduleErrorToastClear returns a command that fires an ErrorToastClearMsg
+// after errorToastDuration, clearing the error toast (lastError) from the
+// status area. Scheduled whenever lastError is set, mirroring the copy-flash
+// auto-clear so an error never lingers over the transcript forever.
+func (m Model) scheduleErrorToastClear() tea.Cmd {
+	return tea.Tick(errorToastDuration, func(time.Time) tea.Msg {
+		return ErrorToastClearMsg{}
+	})
+}
 
 // switchModel creates a command to switch to a different model. It builds a
 // fresh client for the current mode (in-process rebuild of the engine, or a

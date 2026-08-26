@@ -95,6 +95,11 @@ type CopyFlashMsg struct {
 // CopyFlashClearMsg clears a transient copy confirmation.
 type CopyFlashClearMsg struct{}
 
+// ErrorToastClearMsg clears the transient error toast (lastError) after it has
+// been on screen long enough to be read, so it doesn't linger over the
+// transcript forever. Mirrors CopyFlashClearMsg.
+type ErrorToastClearMsg struct{}
+
 // ShellCommandDoneMsg is emitted when a `!command` (shell mode) the user typed
 // in the prompt finishes. Output is the combined stdout+stderr; Err is the
 // exit error (nil on success). The TUI renders this locally and then sends a

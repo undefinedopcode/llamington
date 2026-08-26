@@ -516,7 +516,7 @@ func (m Model) formatConnectionError(err error) string {
 		b.WriteString("  • Check that your model provider is running\n")
 		b.WriteString("  • For Ollama: run 'ollama serve' or check if Ollama app is running\n")
 		b.WriteString("  • For LM Studio/OpenAI: verify the server is started\n")
-		b.WriteString("  • Check your ~/.llamington/settings.json for correct providerUrl\n")
+		b.WriteString("  • Check ~/.llamington/config.json for the provider's URL\n")
 	} else if strings.Contains(errStr, "timeout") {
 		b.WriteString("Suggestions:\n")
 		b.WriteString("  • The model provider may be slow to respond\n")
@@ -526,9 +526,9 @@ func (m Model) formatConnectionError(err error) string {
 		b.WriteString("Suggestions:\n")
 		b.WriteString("  • The model may not be installed\n")
 		b.WriteString("  • For Ollama: run 'ollama pull <model-name>'\n")
-		b.WriteString("  • Check model name in ~/.llamington/settings.json\n")
+		b.WriteString("  • Check the model name in ~/.llamington/config.json\n")
 	} else {
-		b.WriteString("Check ~/.llamington/settings.json for configuration issues.\n")
+		b.WriteString("Check ~/.llamington/config.json for configuration issues.\n")
 	}
 
 	b.WriteString("\nPress /exit to quit.")

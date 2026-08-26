@@ -187,7 +187,7 @@ func (m *Model) imageMessage(img PendingImage, lead string) ChatMessage {
 		maxRows = 18
 	}
 	// Width budget: the chat wrap width minus a couple of columns of margin so
-	// the preview doesn't butt against the right edge / plan panel.
+	// the preview doesn't butt against the right edge.
 	maxW := m.width - 4
 	if maxW < 20 {
 		maxW = 20

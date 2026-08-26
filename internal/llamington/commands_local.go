@@ -196,13 +196,14 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 		case "/prompt":
 			return true, *m, m.showPromptEditor()
 		case "/plan":
-			// Mirror the Ctrl+P toggle. It is a no-op when the feature is
-			// disabled or no plan is active.
-			if m.planPanelEnabled && m.plan != nil {
-				m.planCollapsed = !m.planCollapsed
-				m.applyPlanPanelResize()
-				m.viewport.SetContent(m.renderChat())
-				m.viewport.GotoBottom()
+			// Mirror the Ctrl+P toggle: open (or close) the plan dialog. A
+			// no-op when no plan is active.
+			if m.plan != nil {
+				if m.planDialog == nil {
+					m.planDialog = &PlanDialog{ScrollOffset: 0}
+				} else {
+					m.planDialog = nil
+				}
 			}
 			return true, *m, m.listenForMessages()
 		}

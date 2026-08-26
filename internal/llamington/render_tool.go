@@ -102,10 +102,9 @@ func (m Model) renderToolCall(tc *ToolCallState) string {
 	}
 
 	// Calculate fill: •(1) + space(1) + name + space(1) + fill + space(1) + summary + space(1) + gradient(4)
-	// The header spans the chat column (chatWidth()), not the full terminal:
-	// when the plan panel is expanded the fill line must stop at the panel's
-	// left margin instead of running underneath it. chatWidth() == m.width
-	// when the panel is hidden. The block's 2-col indent is part of the header
+	// The header spans the chat column (chatWidth()), which is the full terminal
+	// width (the plan lives in a dialog and never narrows the chat). The block's
+	// 2-col indent is part of the header
 	// width, so the fill line still runs to the right edge of the chat column.
 	//
 	// The segments actually emitted are

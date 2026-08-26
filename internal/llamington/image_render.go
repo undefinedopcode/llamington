@@ -21,7 +21,7 @@ import (
 
 // imagePreviewMaxWidth caps the preview width so it never spans the whole
 // terminal: a couple of columns of margin keep it from butting against the
-// right edge and the plan panel.
+// right edge.
 const imagePreviewMaxWidth = 80
 
 // renderImagePreview converts raw image bytes into a colored Unicode preview

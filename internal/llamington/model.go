@@ -214,30 +214,13 @@ type Model struct {
 	pendingImages []PendingImage
 
 	// Active plan, mirrored from the agent's plan_update notifications so the
-	// TUI can render a right-hand plan panel like the webui's PlanPanel. nil
-	// means no plan has been created (or it was cleared) — the panel is hidden.
+	// TUI can show a progress chip in the status line and a full plan dialog on
+	// demand. nil means no plan has been created (or it was cleared).
 	plan *acp.PlanUpdate
-	// planCollapsed hides the panel body, leaving only the right-edge tab with
-	// a done/total count visible (mirrors the webui's .plan-panel.collapsed).
-	planCollapsed bool
-	// planPanelEnabled gates the entire plan-panel feature (the side-by-side
-	// panel and the collapsed tab). It was disabled while the layout was
-	// buggy — the chat kept wrapping at the full terminal width and rendered
-	// underneath the panel. That is fixed (markdown/tool renderers now wrap at
-	// chatWidth(), applyPlanPanelResize invalidates the width-keyed caches,
-	// and joinSideBySide hard-clips at the panel's left margin), so the panel
-	// is on by default. The plan state is tracked in m.plan regardless, so
-	// toggling this never loses plan data.
-	planPanelEnabled bool
-	// planWidth is the panel body width in columns. Fixed rather than
-	// percentage-of-width so the step list wraps predictably across resizes.
-	planWidth int
-	// planViewport scrolls the plan panel body. The panel is laid out
-	// side-by-side with the chat (not overlaid), so it gets the same row budget
-	// as the chat viewport and scrolls independently when the step list is
-	// taller than the available height. Zero-valued (uninitialized) until the
-	// first WindowSizeMsg.
-	planViewport viewport.Model
+	// planDialog, when non-nil, is the open plan dialog (a centered overlay
+	// showing the full step list). Opened by Ctrl+P or by clicking the plan
+	// chip in the status row.
+	planDialog *PlanDialog
 
 	// turnStart is when the in-flight turn began, or the zero time when no
 	// turn is running. Kept in step with pendingPrompt by syncTurnClock rather
@@ -311,81 +294,19 @@ type Model struct {
 	resumePath string
 }
 
-// planPanelWidth is the fixed width of the right-hand plan panel body, in
-// columns. Wide enough for a one-line step title plus the status icon and
-// 2-colour border, narrow enough to leave the chat readable on an 80-col
-// terminal. The collapsed tab is drawn separately and does not consume this
-// width.
-const planPanelWidth = 32
-
 // chatViewportHeight is the row budget the chat viewport gets (terminal height
-// minus the status row + input box). The plan panel shares this budget so the
-// two sit side-by-side at the same height.
+// minus the status row + input box).
 const chatViewportHeightOff = 6
 
-// planPanelVisible reports whether the expanded plan panel currently claims
-// layout width (i.e. a plan is active, not collapsed, and the feature is
-// enabled). The collapsed tab is an overlay and does not narrow the chat.
-func (m Model) planPanelVisible() bool {
-	return m.planPanelEnabled && m.plan != nil && !m.planCollapsed
-}
-
-// planAllocation returns the columns the plan panel claims from the terminal
-// width when laid out side-by-side with the chat: the panel body width plus a
-// 1-column gap, or 0 when the panel is not visible. It never exceeds half the
-// terminal so the chat stays at least as wide as the panel.
-func (m Model) planAllocation() int {
-	if !m.planPanelVisible() {
-		return 0
-	}
-	gap := 1 // visual gutter between chat and panel
-	alloc := m.planWidth + gap
-	half := m.width / 2
-	if alloc > half {
-		alloc = half
-	}
-	return alloc
-}
-
-// chatWidth returns the width the chat viewport should be laid out at: the full
-// terminal width minus the plan panel allocation when the panel is visible.
+// chatWidth returns the width the chat viewport is laid out at. With the plan
+// moved to a dialog, the chat always spans the full terminal width — the plan
+// never compresses it.
 func (m Model) chatWidth() int {
-	w := m.width - m.planAllocation()
+	w := m.width
 	if w < 20 {
 		w = 20
 	}
 	return w
-}
-
-// applyPlanPanelResize re-lays-out the chat and plan viewports after the plan
-// panel appears, disappears, or toggles between expanded and collapsed. The
-// chat viewport must be rebuilt at the new chatWidth() (narrower when the
-// panel is visible) so wrapping follows the rendered width; the plan viewport
-// is sized to the panel body width at the chat height and fed the current
-// plan content. Callers re-render the chat afterwards. A no-op before the
-// first WindowSizeMsg (m.width == 0).
-//
-// This is a width change for everything in the chat column, so it must do the
-// same invalidation WindowSizeMsg does: rebuild the glamour renderer at the
-// new chatWidth(), drop per-message markdown caches (their key includes
-// chatWidth, but clearing releases the stale rendered strings), and mark the
-// cached streaming prefix stale. Skipping these was the original plan-panel
-// bug: the panel claimed columns but committed markdown stayed wrapped at the
-// old width and rendered underneath it.
-func (m *Model) applyPlanPanelResize() {
-	if m.width == 0 {
-		return
-	}
-	chatH := m.height - chatViewportHeightOff
-	if chatH < 1 {
-		chatH = 1
-	}
-	m.viewport = viewport.New(m.chatWidth(), chatH)
-	m.planViewport = viewport.New(m.planWidth, chatH)
-	m.updateMarkdownRenderer()
-	m.invalidateMarkdownCaches()
-	m.streamStaticValid = false
-	m.refreshPlanViewport()
 }
 
 // streamRenderIntervalFast is used while tokens arrive in a burst; the slow
@@ -452,8 +373,6 @@ func NewModel(client *Client, handlers *Handlers, wfStore bridge.WorkflowStore, 
 		customCommands:   customCommands,
 		listening:        &atomic.Bool{},
 		mouseEnabled:     true, // main starts the program with mouse reporting on
-		planWidth:        planPanelWidth,
-		planPanelEnabled: true,
 		streamFlushedIdx: -1,
 	}
 	// Install styles, spinner, textarea styling and the markdown renderer for
@@ -724,16 +643,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.searchDialog = newSearchDialog()
 			}
 		case tea.KeyCtrlP:
-			// Toggle the right-hand plan panel between expanded and collapsed.
-			// Available any time a plan is active and the feature is enabled; a
-			// no-op otherwise. Toggling changes the chat width (the panel
-			// claims columns when expanded), so re-lay-out the viewports and
-			// re-render the chat.
-			if m.planPanelEnabled && m.plan != nil {
-				m.planCollapsed = !m.planCollapsed
-				m.applyPlanPanelResize()
-				m.viewport.SetContent(m.renderChat())
-				m.viewport.GotoBottom()
+			// Toggle the plan dialog: a centered overlay showing the full step
+			// list. The plan never compresses the chat; Ctrl+P summons the
+			// detail on demand (same as clicking the plan chip in the status
+			// row). A no-op when no plan is active.
+			if m.plan != nil {
+				if m.planDialog == nil {
+					m.planDialog = &PlanDialog{ScrollOffset: 0}
+				} else {
+					m.planDialog = nil
+				}
 			}
 			return m, nil
 		case tea.KeyEnter:
@@ -863,18 +782,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		// Only handle mouse release (click complete) to avoid double-toggle
 		if msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionRelease {
-			// The plan panel: its collapsed tab is a right-edge strip that
-			// looks like a button, and the expanded panel's title row is the
-			// natural place to put it away again. Both were Ctrl+P only.
-			if msg.Y < m.height-chatViewportHeightOff && m.handlePlanClick(msg.X, msg.Y) {
-				m.viewport.SetContent(m.renderChat())
-				return m, m.listenForMessages()
-			}
-
 			// The status row sits one line below the chat area. Its chips
-			// (model name, task count, running workflows, the scroll
-			// indicator) each label something you would then want to open, so
-			// clicking one opens it.
+			// (model name, task count, running workflows, the plan chip, the
+			// scroll indicator) each label something you would then want to
+			// open, so clicking one opens it.
 			if msg.Y == m.height-chatViewportHeightOff {
 				if cmd, handled := m.runStatusAction(m.statusLayoutOf().ActionAt(msg.X)); handled {
 					if cmd != nil {
@@ -885,13 +796,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 			// Check if click is in the chat column: above the status bar and
-			// input, and left of the plan panel. The X bound matters when the
-			// plan panel is laid out side by side — without it a click on a
-			// plan step falls through to the chat hit-test and copies whatever
-			// message happens to occupy that row. The wheel handler below
-			// already draws the same boundary at chatWidth()+1 (chat + gutter).
+			// input. The chat spans the full terminal width.
 			viewportHeight := m.height - chatViewportHeightOff
-			if msg.Y < viewportHeight && msg.X < m.chatWidth() {
+			if msg.Y < viewportHeight {
 				// Tool blocks take precedence: a click on a tool header toggles
 				// its expansion and is not also treated as copy-to-clipboard.
 				if m.handleToolClick(msg.Y) {
@@ -908,21 +815,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 		}
-		// Handle scroll wheel. When the plan panel is expanded and the cursor is
-		// over the panel region, scroll the plan viewport; otherwise scroll the
-		// chat. The panel region starts at chatWidth()+1 (chat + 1-col gutter).
+		// Scroll wheel scrolls the chat (the plan dialog, when open, owns its
+		// own scrolling and is closed by the modal key handling above).
 		if msg.Button == tea.MouseButtonWheelUp {
-			if m.planPanelVisible() && msg.X >= m.chatWidth()+1 {
-				m.planViewport.LineUp(3)
-			} else {
-				m.viewport.LineUp(3)
-			}
+			m.viewport.LineUp(3)
 		} else if msg.Button == tea.MouseButtonWheelDown {
-			if m.planPanelVisible() && msg.X >= m.chatWidth()+1 {
-				m.planViewport.LineDown(3)
-			} else {
-				m.viewport.LineDown(3)
-			}
+			m.viewport.LineDown(3)
 		}
 
 	case tea.WindowSizeMsg:
@@ -933,7 +831,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			chatH = 1
 		}
 		m.viewport = viewport.New(m.chatWidth(), chatH)
-		m.planViewport = viewport.New(m.planWidth, chatH)
 		m.textarea.SetWidth(msg.Width - 2)
 		m.updateMarkdownRenderer()
 		// Width changed: the cached streaming prefix was wrapped to the old
@@ -960,7 +857,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				},
 				acp.SlashCommand{
 					Name:        "plan",
-					Description: "Toggle the plan panel",
+					Description: "Open the plan dialog",
 				},
 				acp.SlashCommand{
 					Name:        "help",
@@ -1506,6 +1403,12 @@ func (m *Model) runStatusAction(a statusAction) (tea.Cmd, bool) {
 		return m.showTaskDialog(), true
 	case statusActionWorkflows:
 		return m.showWorkflowDialog(), true
+	case statusActionPlan:
+		// Same toggle as Ctrl+P / /plan: open the plan dialog if a plan exists.
+		if m.plan != nil && m.planDialog == nil {
+			m.planDialog = &PlanDialog{ScrollOffset: 0}
+		}
+		return m.listenForMessages(), true
 	case statusActionScrollBottom:
 		m.viewport.GotoBottom()
 		return nil, true
@@ -1671,9 +1574,8 @@ func (m *Model) handleToolClick(screenY int) bool {
 // that changed, so the caller re-renders only on a transition rather than on
 // every one of the per-cell motion events tea.WithMouseCellMotion delivers.
 //
-// A pointer outside the chat column — over the plan panel, the status row or
-// the input box — clears the hover rather than leaving the last header stuck
-// underlined.
+// A pointer outside the chat column — on the status row or the input box —
+// clears the hover rather than leaving the last header stuck underlined.
 func (m *Model) updateHover(msg tea.MouseMsg) bool {
 	id := ""
 	if msg.Y < m.height-chatViewportHeightOff && msg.X < m.chatWidth() {
@@ -2120,34 +2022,21 @@ func (m *Model) handleSessionUpdate(update acp.SessionUpdate) bool {
 
 	case acp.UpdateTypePlanUpdate:
 		// plan_update carries the agent's live plan state so a UI can render it
-		// without parsing tool-output text. The TUI keeps a copy and draws a
-		// right-hand panel in View() each frame (like the status line, the
-		// transcript itself is untouched). Content is the acp.PlanUpdate
-		// struct, but json.Unmarshal lands it as map[string]any, so decode it
-		// explicitly to recover the typed steps.
-		//
-		// When the panel's visibility changes (plan appears or is cleared) the
-		// chat viewport must be rebuilt at the new chatWidth() — the panel
-		// claims columns when visible — and the chat re-rendered, mirroring the
-		// Ctrl+P toggle. Without this the chat viewport keeps its old full-width
-		// content and the side-by-side join in View() overflows the frame,
-		// pushing the panel off the right edge. A mere step-status update (panel
-		// already visible) only refreshes the plan viewport so the user's chat
-		// scroll position is preserved.
-		wasVisible := m.planPanelVisible()
+		// without parsing tool-output text. The TUI keeps a copy for the
+		// status-row progress chip and the plan dialog. Content is the
+		// acp.PlanUpdate struct, but json.Unmarshal lands it as map[string]any,
+		// so decode it explicitly to recover the typed steps.
 		if pu, ok := decodePlanUpdate(update.Content); ok {
 			m.plan = &pu
+			// The plan dialog is read on demand; nothing here needs a rebuild.
+			// The status chip updates on the next render, and the transcript is
+			// untouched.
 		} else {
 			// An empty/cleared plan (Title == "" and no steps) signals the plan
-			// was cleared; drop the panel entirely.
+			// was cleared; drop it entirely, and close the dialog if it was
+			// showing the now-gone plan.
 			m.plan = nil
-		}
-		if m.planPanelVisible() != wasVisible {
-			m.applyPlanPanelResize()
-			m.viewport.SetContent(m.renderChat())
-			m.viewport.GotoBottom()
-		} else {
-			m.refreshPlanViewport()
+			m.planDialog = nil
 		}
 		return false
 	}

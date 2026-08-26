@@ -34,14 +34,9 @@ func (m *Model) updateMarkdownRenderer() {
 	// break early and leaving a visible gap on the right — the spurious
 	// wrapping users reported.
 	//
-	// The budget is based on chatWidth(), not the full terminal width: when
-	// the plan panel is expanded it claims columns on the right, and markdown
-	// wrapped to the full width would run under the panel (the joinSideBySide
-	// rows would misalign and the text would be clipped). chatWidth() equals
-	// m.width when the panel is hidden, so the panel-off behaviour is
-	// unchanged. The floor matches renderChat's wrapWidth floor (20) rather
-	// than 40, because with the panel visible on a narrow terminal the chat
-	// column can legitimately be narrower than 44.
+	// The budget is based on chatWidth(), which is the full terminal width
+	// (the plan lives in a dialog and never narrows the chat). The floor
+	// matches renderChat's wrapWidth floor (20).
 	width := m.chatWidth() - 2 - 2
 	if width < 20 {
 		width = 20
@@ -175,9 +170,8 @@ func (m Model) renderMarkdownCached(msg *ChatMessage) string {
 
 // mdCacheKey is the composite of inputs that affect glamour output for a
 // message: the content itself, the chat column width (which sets the wrap
-// width in updateMarkdownRenderer — chatWidth(), not the raw terminal width,
-// so toggling the plan panel invalidates cached renders), and the active
-// theme name (which sets colors).
+// width in updateMarkdownRenderer), and the active theme name (which sets
+// colors).
 func (m Model) mdCacheKey(content string) string {
 	return fmt.Sprintf("%s|%d|%s", content, m.chatWidth(), m.themeName)
 }
@@ -190,16 +184,9 @@ func (m Model) View() string {
 
 	var b strings.Builder
 
-	// Main chat area. When the plan panel is expanded it is laid out side by
-	// side with the chat (the chat viewport is already sized to chatWidth()),
-	// so the two share the chat-area rows rather than the panel overlaying the
-	// chat. The collapsed tab is still an overlay (a thin right-edge strip)
-	// because it doesn't claim layout width.
-	if m.planPanelVisible() {
-		b.WriteString(m.joinSideBySide(m.viewport.View(), m.planViewport.View(), m.chatWidth(), m.planWidth))
-	} else {
-		b.WriteString(m.viewport.View())
-	}
+	// Main chat area. The chat always spans the full terminal width — the plan
+	// lives in a dialog, so it never compresses the chat column.
+	b.WriteString(m.viewport.View())
 	b.WriteString("\n")
 
 	// Status line
@@ -224,69 +211,12 @@ func (m Model) View() string {
 		out = m.overlayDialog(out, d.Render(m), dialogAnchorOf(d))
 	}
 
-	// Overlay the collapsed plan tab (a thin right-edge strip) when a plan is
-	// active but collapsed. The expanded panel is laid out side by side above
-	// and does not go through the overlay path. Gated by planPanelEnabled so the
-	// tab never appears while the feature is off.
-	if m.planPanelEnabled && m.plan != nil && m.planCollapsed {
-		if tab := m.renderPlanTab(); tab != "" {
-			out = m.overlayPanelRight(out, tab)
-		}
-	}
-
 	// Paint the theme background last, over the whole composed frame. Doing it
 	// here — rather than per component — is what makes the surface even: every
 	// row of the frame, including tool blocks, block separators, viewport
 	// scroll padding, the input box and the rows below it, gets the same
 	// background out to the right edge. See surface.go.
 	return paintFrame(out, m.styles.Surface, m.width, m.height)
-}
-
-// joinSideBySide lays out two rendered blocks horizontally: the left block
-// padded to leftWidth, a 1-column gutter, then the right block padded to
-// rightWidth. The blocks are joined row-by-row; if one is shorter than the
-// other its missing rows are blank-padded so every output row spans
-// leftWidth+1+rightWidth columns. Used to sit the plan panel beside the chat
-// viewport at the same height, instead of overlaying the panel on the chat.
-func (m Model) joinSideBySide(left, right string, leftWidth, rightWidth int) string {
-	leftLines := strings.Split(left, "\n")
-	rightLines := strings.Split(right, "\n")
-	gutter := " "
-	rows := len(leftLines)
-	if len(rightLines) > rows {
-		rows = len(rightLines)
-	}
-	out := make([]string, rows)
-	for i := 0; i < rows; i++ {
-		var l, r string
-		if i < len(leftLines) {
-			l = leftLines[i]
-		}
-		if i < len(rightLines) {
-			r = rightLines[i]
-		}
-		// Hard-clip each side to its allotted width (ANSI-aware) before
-		// padding. Renderers are supposed to wrap chat content at chatWidth(),
-		// but any line that slips through wider (a long unbreakable token, an
-		// unwrapped preview, a renderer that missed the chatWidth memo) would
-		// otherwise push this row's panel segment out of column and let chat
-		// text run under the panel. Clipping guarantees the panel's left
-		// margin is inviolable no matter what the chat emits.
-		if lipgloss.Width(l) > leftWidth {
-			l = ansi.Truncate(l, leftWidth, "")
-		}
-		if lipgloss.Width(r) > rightWidth {
-			r = ansi.Truncate(r, rightWidth, "")
-		}
-		// Right-pad each side to its allotted width so the gutter and the
-		// opposite block align even when a line is short. lipgloss.Width
-		// measures visible width.
-		lw := lipgloss.Width(l)
-		rw := lipgloss.Width(r)
-		out[i] = l + strings.Repeat(" ", max(0, leftWidth-lw)) + gutter +
-			r + strings.Repeat(" ", max(0, rightWidth-rw))
-	}
-	return strings.Join(out, "\n")
 }
 
 // overlayDialog centers a dialog on top of the output, preserving the chat
@@ -345,9 +275,8 @@ func (m Model) renderChat() string {
 	var b strings.Builder
 
 	// Reserve some space for borders/padding. The chat viewport is laid out at
-	// chatWidth() (which already subtracts the plan panel allocation when the
-	// panel is visible), so wrapping follows the actual rendered width rather
-	// than the full terminal width.
+	// chatWidth(), which is the full terminal width (the plan lives in a dialog
+	// and never narrows the chat), so wrapping follows the rendered width.
 	cw := m.chatWidth()
 	wrapWidth := cw - 4
 	if wrapWidth < 20 {
@@ -637,8 +566,7 @@ func (m Model) renderBanner() string {
 	content.WriteString(tipStyle)
 	content.WriteString("\n")
 
-	// Calculate box width from the chat column so the banner doesn't run under
-	// the plan panel if a re-render happens while the panel is expanded.
+	// Calculate box width from the chat column (the full terminal width).
 	boxWidth := m.chatWidth() - 4
 	if boxWidth < 40 {
 		boxWidth = 40
@@ -660,6 +588,7 @@ const (
 	statusActionModel
 	statusActionTasks
 	statusActionWorkflows
+	statusActionPlan
 	statusActionScrollBottom
 )
 
@@ -796,6 +725,14 @@ func (m Model) statusLayoutOf() statusLayout {
 			}
 		}
 	}
+	// Plan progress chip: shows done/total, click opens the plan dialog. It is
+	// shown even while disconnected because the plan state lives in the
+	// transcript mirror, not the connection.
+	if m.plan != nil {
+		if chip := planChip(m.plan); chip != "" {
+			add(chip, statusActionPlan)
+		}
+	}
 
 	// Width budget for the row. The segments actually emitted below are
 	//   left [+ " " + fill] [+ " " + info] [+ " " + gradient]
@@ -884,76 +821,7 @@ func (m Model) renderToast() string {
 	return strings.Join(lines, "\n")
 }
 
-// overlayPanelRight splices a panel string onto the right edge of the output,
-// occupying the panel's width across the full frame height. It is the
-// right-edge counterpart of overlayDialog: each row is rebuilt as
-// originalLeft (everything up to the panel's left edge) + panelLine + (if the
-// panel is narrower than the terminal) whatever original content sat beyond
-// the panel's right edge. The slicing is ANSI-aware via x/ansi so styled chat
-// text keeps its escape codes.
-//
-// The panel is bottom-aligned when shorter than the frame (the tab and the
-// plan body both sit toward the lower portion of the screen, like the webui's
-// bottom-anchored drawer), and each panel line is right-padded to the panel
-// width so the left portion always aligns even when a line is narrow.
-func (m Model) overlayPanelRight(output, panel string) string {
-	panelLines := strings.Split(panel, "\n")
-	panelWidth := 0
-	for _, l := range panelLines {
-		if w := lipgloss.Width(l); w > panelWidth {
-			panelWidth = w
-		}
-	}
-	if panelWidth <= 0 || panelWidth >= m.width {
-		// Panel wider than the terminal: nothing useful to overlay.
-		return output
-	}
-
-	outputLines := strings.Split(output, "\n")
-	n := len(outputLines)
-	pn := len(panelLines)
-
-	// Bottom-align the panel within the CHAT AREA, not the whole frame: the
-	// frame's last rows are the status line and the input box, and a
-	// frame-bottom anchor would paint the tab over the input area. The chat
-	// viewport occupies the first (height - chatViewportHeightOff) rows, so
-	// the tab's last line sits on the chat area's last row instead.
-	// Centering would push a short tab to the middle of the screen, which
-	// reads as a stray glyph rather than a drawer.
-	chatRows := m.height - chatViewportHeightOff
-	if chatRows > n {
-		chatRows = n
-	}
-	startY := chatRows - pn
-	if startY < 0 {
-		startY = 0
-	}
-	// The panel's left edge, measured from the left of the frame.
-	startX := m.width - panelWidth
-	if startX < 0 {
-		startX = 0
-	}
-
-	for i, line := range panelLines {
-		y := startY + i
-		if y < 0 || y >= n {
-			continue
-		}
-		orig := outputLines[y]
-		lineWidth := lipgloss.Width(line)
-
-		// Left portion: original row up to the panel's left edge.
-		leftPart := ansi.Truncate(orig, startX, "")
-
-		// Right portion: original content past the panel's right edge, if any.
-		// Pad the panel line to panelWidth so the right portion aligns.
-		paddedLine := line + strings.Repeat(" ", max(0, panelWidth-lineWidth))
-		rightPart := ansi.TruncateLeft(orig, startX+panelWidth, "")
-
-		outputLines[y] = leftPart + paddedLine + rightPart
-	}
-	return strings.Join(outputLines, "\n")
-}
+// overlayToast places a toast string at the bottom-left of the chat viewport
 
 // overlayToast places a toast string at the bottom-left of the chat viewport
 // area, preserving the original content on the right of each toast line (the

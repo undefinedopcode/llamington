@@ -143,15 +143,12 @@ func TestToolHeaderFitsChatWidth(t *testing.T) {
 	}
 }
 
-// TestToolHeaderFitsBesidePlanPanel checks the header budget against the
-// narrowed chat column rather than the terminal, so a header can never run
-// under the plan panel.
-func TestToolHeaderFitsBesidePlanPanel(t *testing.T) {
+// TestToolHeaderFitsChatColumn checks the header budget against the chat column
+// (the full terminal width now that the plan lives in a dialog and never
+// narrows the chat), so a header can never overflow the frame.
+func TestToolHeaderFitsChatColumn(t *testing.T) {
 	withTrueColor(t)
 	m := planPanelTestModel()
-	if !m.planPanelVisible() {
-		t.Fatal("test setup: plan panel should be visible")
-	}
 
 	tc := &ToolCallState{ID: "t1", Title: "Read", Status: "completed"}
 	header := strings.Split(m.renderToolCall(tc), "\n")[0]

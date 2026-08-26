@@ -5,6 +5,9 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/reflow/wordwrap"
 )
 
 // The keyboard and mouse cheatsheet.
@@ -97,39 +100,93 @@ func (d *HelpDialog) lines(m Model, width int) []string {
 			helpSection{"Commands", d.Commands})
 	}
 
-	// One key column across every section, so the descriptions line up down
-	// the whole sheet rather than per group.
-	keyWidth := 0
-	for _, sec := range sections {
-		for _, e := range sec.Entries {
-			if len(e.Keys) > keyWidth {
-				keyWidth = len(e.Keys)
-			}
-		}
-	}
-
+	// The key column is measured per section rather than once across the whole
+	// sheet. Sharing one column sounds tidier, but the Commands section's
+	// entries ("/add-tool <name>") are far longer than any gesture label, so a
+	// single column let them dictate the indent for "Enter" and "Tab" too and
+	// pushed every description on the sheet toward the right edge.
+	//
+	// Widths are display columns, not bytes: "Ctrl+↑ / Ctrl+↓" is 19 bytes but
+	// occupies 15 cells, and measuring it with len() used to reserve four
+	// columns that nothing was ever drawn into.
 	var out []string
 	for i, sec := range sections {
 		if i > 0 {
 			out = append(out, "")
 		}
 		out = append(out, m.styles.ToolName.Render(sec.Title))
+
+		keyWidth := 0
 		for _, e := range sec.Entries {
-			row := fmt.Sprintf("  %-*s  %s", keyWidth, e.Keys, e.What)
-			if w := width; w > 0 && len(row) > w {
-				row = row[:w]
+			if w := lipgloss.Width(e.Keys); w > keyWidth {
+				keyWidth = w
 			}
-			out = append(out, m.styles.ToolSummary.Render(row))
+		}
+
+		for _, e := range sec.Entries {
+			for _, l := range helpRows(m, e, keyWidth, width) {
+				out = append(out, m.styles.ToolSummary.Render(l))
+			}
 		}
 	}
 	return out
 }
 
+// helpRows lays one entry out as a key column and a description, wrapping the
+// description onto continuation lines indented under itself.
+//
+// The description used to be hard-truncated to the box width, which is what
+// made the sheet close to useless: "Insert a newline (Shift+Enter is
+// unreliable across terminals)" is the entire reason that binding needs
+// explaining, and it was cut to "Insert a newl". Worse, the cut was a byte
+// slice over a string containing multi-byte runes, so a description trimmed
+// mid-rune rendered as a replacement character.
+func helpRows(m Model, e helpEntry, keyWidth, width int) []string {
+	const gutter = 2 // leading indent, matching the section headings
+	const gap = 2    // between the key column and the description
+
+	pad := func(s string, to int) string {
+		if n := to - lipgloss.Width(s); n > 0 {
+			return s + strings.Repeat(" ", n)
+		}
+		return s
+	}
+
+	indent := strings.Repeat(" ", gutter)
+	key := indent + pad(e.Keys, keyWidth) + strings.Repeat(" ", gap)
+
+	descWidth := width - lipgloss.Width(key)
+	// A terminal narrow enough to leave no usable description column falls
+	// back to a single truncated line; wrapping into two or three cells would
+	// be less readable than an ellipsis.
+	if width <= 0 || descWidth < 12 {
+		row := key + e.What
+		if width > 0 && lipgloss.Width(row) > width {
+			row = ansi.Truncate(row, width, "…")
+		}
+		return []string{row}
+	}
+
+	var rows []string
+	hang := strings.Repeat(" ", lipgloss.Width(key))
+	for i, l := range strings.Split(wordwrap.String(e.What, descWidth), "\n") {
+		if i == 0 {
+			rows = append(rows, key+l)
+			continue
+		}
+		rows = append(rows, hang+l)
+	}
+	return rows
+}
+
 // Update handles scrolling and closing.
 func (d *HelpDialog) Update(m Model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// The window height the render will use, so a page step matches a screen.
+	// The width has to match Render's too: descriptions wrap, so a different
+	// width yields a different line count and the end of the sheet would sit
+	// past the scroll limit, unreachable.
 	page := m.dialogListCapacity(6)
-	maxScroll := len(d.lines(m, 0)) - page
+	maxScroll := len(d.lines(m, m.dialogContentWidthCapped(dialogReferenceCap))) - page
 	if maxScroll < 0 {
 		maxScroll = 0
 	}
@@ -173,7 +230,7 @@ func (d *HelpDialog) Update(m Model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (d *HelpDialog) Render(m Model) string {
-	cw := m.dialogContentWidth()
+	cw := m.dialogContentWidthCapped(dialogReferenceCap)
 	all := d.lines(m, cw)
 
 	// Body rows: title, blank, blank, hints, plus a row each for the scroll
@@ -209,5 +266,5 @@ func (d *HelpDialog) Render(m Model) string {
 	}
 
 	b.WriteString("\n" + m.styles.ToolSummary.Render("[↑/↓] Scroll  [Esc] Close"))
-	return m.styles.DialogBox.Width(m.dialogBoxWidth()).Render(b.String())
+	return m.styles.DialogBox.Width(m.dialogBoxWidthCapped(dialogReferenceCap)).Render(b.String())
 }

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
 )
@@ -128,7 +129,9 @@ func (m *Model) filterCommands() {
 
 func (d *CommandDialog) Render(m Model) string {
 	var b strings.Builder
-	cw := m.dialogContentWidth()
+	// Each row is a command paired with a sentence describing it, so this
+	// picker is sized as a reference dialog rather than as a bare list.
+	cw := m.dialogContentWidthCapped(dialogReferenceCap)
 
 	b.WriteString(m.styles.DialogTitle.Render(" Commands "))
 	b.WriteString("\n\n")
@@ -145,16 +148,26 @@ func (d *CommandDialog) Render(m Model) string {
 		b.WriteString(m.styles.SystemMessage.Render("  No matching commands"))
 		b.WriteString("\n")
 	} else {
-		// First pass: find max command+args width for alignment
+		// First pass: find max command+args width for alignment.
+		//
+		// Bounded, because the column is shared: one verbose entry (an agent
+		// command with a long argument spec) used to set the indent for all of
+		// them, so every description started far to the right and was
+		// ellipsised by renderListRow. Past the bound the name simply runs
+		// into its own description rather than taxing the other rows.
+		const maxNameCol = 28
 		maxWidth := 0
 		for _, cmd := range d.Filtered {
-			w := len(cmd.Name) + 1 // "/" prefix
+			w := lipgloss.Width("/" + cmd.Name)
 			if cmd.Args != "" {
-				w += 1 + len(cmd.Args)
+				w += 1 + lipgloss.Width(cmd.Args)
 			}
 			if w > maxWidth {
 				maxWidth = w
 			}
+		}
+		if maxWidth > maxNameCol {
+			maxWidth = maxNameCol
 		}
 		padTo := maxWidth + 2 // gap before "- "
 
@@ -174,7 +187,7 @@ func (d *CommandDialog) Render(m Model) string {
 				label += " " + cmd.Args
 			}
 			if cmd.Description != "" {
-				for len(label) < padTo {
+				for lipgloss.Width(label) < padTo {
 					label += " "
 				}
 				label += "- " + cmd.Description
@@ -189,5 +202,5 @@ func (d *CommandDialog) Render(m Model) string {
 
 	b.WriteString("\n[↑/↓] Select  [Enter] Run  [Tab] Insert  [Esc] Cancel")
 
-	return m.styles.DialogBox.Width(m.dialogBoxWidth()).Render(b.String())
+	return m.styles.DialogBox.Width(m.dialogBoxWidthCapped(dialogReferenceCap)).Render(b.String())
 }

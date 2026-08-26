@@ -91,9 +91,28 @@ const dialogPadX = 2
 // Capped so a wide terminal does not produce an absurdly wide picker, and
 // floored so a narrow one still has a usable text column.
 func (m Model) dialogBoxWidth() int {
+	return m.dialogBoxWidthCapped(dialogPickerCap)
+}
+
+// dialogPickerCap is the width ceiling for the pickers you move between
+// (model, command, session, task, workflow). They hold a single column of
+// short labels, so extra width only spreads them thin.
+const dialogPickerCap = 76
+
+// dialogReferenceCap is the ceiling for two-column reference dialogs — the
+// cheatsheet, and anything else pairing a key with a sentence explaining it.
+// The gesture labels alone run to ~24 columns, so at dialogPickerCap the
+// description column is left with under half the box and every sentence is
+// cut off mid-word. This fits the longest description without wrapping while
+// still leaving a wide terminal some margin.
+const dialogReferenceCap = 100
+
+// dialogBoxWidthCapped is dialogBoxWidth with an explicit ceiling, for dialogs
+// whose content genuinely needs a wider column than the pickers.
+func (m Model) dialogBoxWidthCapped(cap int) int {
 	w := m.width - 8
-	if w > 76 {
-		w = 76
+	if w > cap {
+		w = cap
 	}
 	if w < 40 {
 		w = 40
@@ -104,6 +123,12 @@ func (m Model) dialogBoxWidth() int {
 // dialogContentWidth is the usable text column inside a list dialog's box.
 func (m Model) dialogContentWidth() int {
 	return m.dialogBoxWidth() - 2*dialogPadX
+}
+
+// dialogContentWidthCapped is dialogContentWidth for a dialog using a
+// non-default width ceiling.
+func (m Model) dialogContentWidthCapped(cap int) int {
+	return m.dialogBoxWidthCapped(cap) - 2*dialogPadX
 }
 
 // dialogListCapacity returns how many list rows a dialog may render, given the

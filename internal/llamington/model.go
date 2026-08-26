@@ -853,6 +853,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		// Only handle mouse release (click complete) to avoid double-toggle
 		if msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionRelease {
+			// The plan panel: its collapsed tab is a right-edge strip that
+			// looks like a button, and the expanded panel's title row is the
+			// natural place to put it away again. Both were Ctrl+P only.
+			if msg.Y < m.height-chatViewportHeightOff && m.handlePlanClick(msg.X, msg.Y) {
+				m.viewport.SetContent(m.renderChat())
+				return m, m.listenForMessages()
+			}
+
 			// The status row sits one line below the chat area. Its chips
 			// (model name, task count, running workflows, the scroll
 			// indicator) each label something you would then want to open, so

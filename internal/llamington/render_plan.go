@@ -15,9 +15,9 @@ import (
 // marks for completed (✓), in-progress (→), pending (○) and skipped (–).
 var planStepIcon = map[string]string{
 	"completed":   "✓",
-	"in_progress":  "→",
+	"in_progress": "→",
 	"pending":     "○",
-	"skipped":      "–",
+	"skipped":     "–",
 }
 
 // planDone reports whether a step counts toward the progress numerator.
@@ -200,6 +200,74 @@ func (m Model) renderPlanTab() string {
 		m.styles.PlanTabLabel.Render("Plan"),
 		m.styles.PlanProgress.Render(fmt.Sprintf("%d/%d", done, total)),
 	}, "\n")
+}
+
+// planTabRect returns the screen rectangle the collapsed tab occupies, or
+// ok == false when no tab is drawn. The geometry mirrors overlayPanelRight
+// exactly — bottom-aligned within the chat area, flush to the right edge —
+// because a tab you can see but not click is worse than no tab at all.
+func (m Model) planTabRect() (x0, y0, x1, y1 int, ok bool) {
+	if !m.planPanelEnabled || m.plan == nil || !m.planCollapsed {
+		return 0, 0, 0, 0, false
+	}
+	tab := m.renderPlanTab()
+	if tab == "" {
+		return 0, 0, 0, 0, false
+	}
+	w, h := measureBlock(tab)
+	if w <= 0 || w >= m.width {
+		return 0, 0, 0, 0, false
+	}
+
+	chatRows := m.chatRows()
+	y0 = chatRows - h
+	if y0 < 0 {
+		y0 = 0
+	}
+	x0 = m.width - w
+	if x0 < 0 {
+		x0 = 0
+	}
+	return x0, y0, m.width, y0 + h, true
+}
+
+// planTitleRow returns the screen row of the expanded panel's title line, or
+// ok == false when the panel is not showing one. Clicking it collapses the
+// panel — the same toggle Ctrl+P performs, put where the pointer already is.
+func (m Model) planTitleRow() (y int, ok bool) {
+	if !m.planPanelVisible() {
+		return 0, false
+	}
+	// The panel is laid out side by side from the top of the chat area, and
+	// its first content row is the title (renderPlanPanel writes it first).
+	// planViewport scrolls, so the title is only on screen when unscrolled.
+	if m.planViewport.YOffset != 0 {
+		return 0, false
+	}
+	return 0, true
+}
+
+// handlePlanClick routes a click at (x, y) to the plan panel, reporting
+// whether it was consumed. Collapsed, the tab expands the panel; expanded,
+// the title row collapses it. Both are the toggle Ctrl+P performs — the
+// keybinding was previously the only way to reach it, and the tab in
+// particular looks like a button.
+func (m *Model) handlePlanClick(x, y int) bool {
+	if x0, y0, x1, y1, ok := m.planTabRect(); ok {
+		if x >= x0 && x < x1 && y >= y0 && y < y1 {
+			m.planCollapsed = false
+			m.applyPlanPanelResize()
+			return true
+		}
+	}
+	if titleY, ok := m.planTitleRow(); ok {
+		if y == titleY && x >= m.chatWidth()+1 {
+			m.planCollapsed = true
+			m.applyPlanPanelResize()
+			return true
+		}
+	}
+	return false
 }
 
 // truncateRunesEllipsis returns s truncated to at most n visible runes,

@@ -53,6 +53,7 @@ var helpSections = []helpSection{
 		{"Click a message", "Copy the whole message"},
 		{"Click the model name", "Switch model"},
 		{"Click a task or wf count", "Open that list"},
+		{"Click the plan tab", "Show or hide the plan panel"},
 		{"Wheel", "Scroll the chat, or the plan panel when over it"},
 	}},
 	{"Session", []helpEntry{

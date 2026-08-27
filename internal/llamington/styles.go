@@ -318,7 +318,10 @@ func turboTheme() Theme {
 // background with pastel accents — the only light theme here that isn't a
 // neutral gray. The slots map to the theme's workbench and token colors:
 //
-//	Bg      editor.background — cream rather than white, which is the theme
+//	Bg      editor.background, warmed toward peach: the VS Code original
+//	        (#fff9f5) is only a few percent off white, and a terminal cell
+//	        painted with it reads as plain white next to the surrounding
+//	        chrome, so the tint is deepened until the warmth is visible
 //	Fg      editor.foreground
 //	Muted   the comment brown, also roughly sideBar.foreground
 //	Subtle  editorLineNumber.foreground — the palest thing the theme still
@@ -340,7 +343,7 @@ func turboTheme() Theme {
 func gelatoTheme() Theme {
 	return Theme{
 		Name: "gelato", IsLight: true, ChromaStyle: chromaGelato,
-		Bg: "#fff9f5", Fg: "#2b2b2b", Muted: "#9d8b81", Subtle: "#c8b8af",
+		Bg: "#ffefe3", Fg: "#2b2b2b", Muted: "#9d8b81", Subtle: "#c8b8af",
 		Accent: "#5370d9", Warm: "#e8834a", Green: "#3fbf99", Red: "#d94f70",
 		Purple: "#ad6fcf", Selection: "#d94f70",
 	}

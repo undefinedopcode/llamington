@@ -346,6 +346,15 @@ type Styles struct {
 	// the text that happens to be styled.
 	Surface Surface
 
+	// DialogSurface is the same pair for content drawn inside a dialog box,
+	// whose background is tinted toward the dialog border rather than left at
+	// the app surface. DialogBox carries it as a lipgloss background, which is
+	// enough for content that sets no colors of its own — but a lipgloss style
+	// can only wrap a string, so content that emits its own resets (the
+	// artifact reader's glamour output) punches back to the app surface
+	// mid-box. Such a renderer paints with this instead (see paintLine).
+	DialogSurface Surface
+
 	// Chat area
 	UserLabel      lipgloss.Style
 	UserMessage    lipgloss.Style
@@ -439,6 +448,7 @@ func fg(hex string) lipgloss.Style {
 // copy-paste drift the old per-theme constants suffered from.
 func BuildStyles(t Theme) Styles {
 	chroma := chromaStyleName(t.ChromaStyle, t.IsLight)
+	dialogBg := blend(t.Purple, t.Bg, dialogTintWeight)
 
 	s := Styles{
 		ChromaStyle: chroma,
@@ -447,7 +457,8 @@ func BuildStyles(t Theme) Styles {
 		// The whole app paints these so a light theme is actually light
 		// (THEME-7). Styled roles on top keep their own palette colors; this is
 		// only what shows through where they don't.
-		Surface: Surface{Fg: t.Fg, Bg: t.Bg},
+		Surface:       Surface{Fg: t.Fg, Bg: t.Bg},
+		DialogSurface: Surface{Fg: t.Fg, Bg: dialogBg},
 
 		UserLabel: fg(t.Accent).Bold(true),
 		// User messages get a solid left border (like the input box's thick
@@ -506,7 +517,7 @@ func BuildStyles(t Theme) Styles {
 		DialogBox: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
 			BorderForeground(lipgloss.Color(t.Purple)).
-			Background(lipgloss.Color(blend(t.Purple, t.Bg, dialogTintWeight))).
+			Background(lipgloss.Color(dialogBg)).
 			Padding(1, 2),
 		DialogTitle: lipgloss.NewStyle().
 			Background(lipgloss.Color(t.Purple)).

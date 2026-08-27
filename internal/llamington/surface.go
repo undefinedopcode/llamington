@@ -49,7 +49,7 @@ import (
 // rows the viewport gets is a separate question from whether the theme covers
 // the screen.
 func paintFrame(frame string, s Surface, width, height int) string {
-	sgr := hexToAnsiBackground(s.Bg) + hexToAnsiForeground(s.Fg)
+	sgr := s.sgr()
 	if sgr == "" {
 		return frame
 	}
@@ -71,12 +71,29 @@ func paintFrame(frame string, s Surface, width, height int) string {
 	return b.String()
 }
 
-// paintLine paints a single already-rendered line: the surface colors first,
-// re-asserted after every ANSI reset, and a closing reset so the line never
-// leaves a color open for whatever the terminal draws next.
-func paintLine(line, sgr string) string {
+// sgr is the surface's escape sequences, background then foreground. Empty
+// when neither color is usable — an unparseable hex, or a terminal profile
+// with no color — which callers take as "don't paint".
+func (s Surface) sgr() string {
+	return hexToAnsiBackground(s.Bg) + hexToAnsiForeground(s.Fg)
+}
+
+// paintLine paints a single already-rendered line onto a surface: the surface
+// colors first, re-asserted after every ANSI reset, and a closing reset so the
+// line never leaves a color open for whatever the terminal draws next. The line
+// is right-padded to width first (width <= 0 pads nothing) so the background
+// reaches the far edge rather than stopping at the last glyph.
+//
+// This is what content nested on a non-default background uses: the frame
+// painter only knows the app surface, so a dialog's tinted content has to
+// assert its own or every reset inside it falls back through to the app.
+func paintLine(line string, s Surface, width int) string {
+	sgr := s.sgr()
+	if sgr == "" {
+		return line
+	}
 	var b strings.Builder
-	writePaintedLine(&b, line, sgr, 0)
+	writePaintedLine(&b, line, sgr, width)
 	return b.String()
 }
 

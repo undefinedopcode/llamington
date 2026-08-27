@@ -535,8 +535,14 @@ func (d *ArtifactDialog) renderReader(m Model) string {
 		b.WriteString(m.styles.ToolSummary.Render(fmt.Sprintf("  ↑ %d more", start)))
 		b.WriteString("\n")
 	}
+	// The document is the one thing in the box that colors itself: glamour
+	// emits a reset per styled token, and the frame painter re-asserts the app
+	// surface after each one, so an unpainted reader reads as a rectangle of
+	// untinted background inside a tinted dialog. Painting each line onto the
+	// dialog surface — padded to the text column so short lines still fill it —
+	// keeps the tint continuous behind the prose.
 	for _, line := range d.Lines[start:end] {
-		b.WriteString(line)
+		b.WriteString(paintLine(line, m.styles.DialogSurface, width))
 		b.WriteString("\n")
 	}
 	if below := len(d.Lines) - end; below > 0 {

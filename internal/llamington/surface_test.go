@@ -32,6 +32,7 @@ func truecolor(t *testing.T) {
 // full ANSI reset so mid-line resets don't punch holes back to the terminal's
 // own colors. The line must also end with a clean reset.
 func TestPaintLine(t *testing.T) {
+	truecolor(t)
 	cases := []struct {
 		name string
 		line string
@@ -85,7 +86,7 @@ func TestPaintLine(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := paintLine(c.line, sgrWhite); got != c.want {
+			if got := paintLine(c.line, testSurface, 0); got != c.want {
 				t.Errorf("paintLine(%q) = %q, want %q", c.line, got, c.want)
 			}
 		})

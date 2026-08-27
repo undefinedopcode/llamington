@@ -8,6 +8,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/undefinedopcode/ollama-acp/internal/artifacts"
 )
@@ -303,6 +304,78 @@ func TestArtifactActivateRendersDocument(t *testing.T) {
 	if !strings.Contains(strings.Join(d.Lines, "\n"), "Here") {
 		t.Errorf("rendered document is missing its heading:\n%s", strings.Join(d.Lines, "\n"))
 	}
+}
+
+// TestArtifactReaderPaintsDialogTint pins that the document sits on the dialog
+// box's tinted background rather than on the app surface. glamour resets after
+// every styled token, and the frame painter re-asserts the app surface at each
+// one, so an unpainted reader shows as an untinted rectangle inside a tinted
+// box. Asserting per cell rather than on a substring is what catches a hole
+// that only opens after a mid-line reset.
+func TestArtifactReaderPaintsDialogTint(t *testing.T) {
+	truecolor(t)
+
+	m := testModel(t, Stores{Artifacts: sampleStore("")})
+	m.showArtifactDialog()
+	d := m.artifactDialog
+	if d == nil {
+		t.Fatal("dialog did not open")
+	}
+	d.activate(m)
+	if len(d.Lines) == 0 {
+		t.Fatalf("document rendered to nothing (err=%q)", d.LoadErr)
+	}
+
+	tint := sgrParams(hexToAnsiBackground(m.styles.DialogSurface.Bg))
+	frame := paintFrame(d.Render(m), m.styles.Surface, m.width, m.height)
+
+	// "body" is the sample document's prose, so the line carrying it is one
+	// glamour rendered. Only the box interior is tinted — the rounded border
+	// itself is drawn on the app surface — so the check runs between the two
+	// border glyphs, which line up with the cell indices because cellColors
+	// reports one cell per rune.
+	var checked int
+	for _, line := range strings.Split(frame, "\n") {
+		plain := []rune(ansi.Strip(line))
+		if !strings.Contains(string(plain), "body") {
+			continue
+		}
+		left, right := runeIndex(plain, '│'), lastRuneIndex(plain, '│')
+		if left < 0 || right <= left {
+			t.Fatalf("document line has no box borders to bound the interior: %q", string(plain))
+		}
+		checked++
+		for i, c := range cellColors(line) {
+			if i <= left || i >= right {
+				continue
+			}
+			if c.bg != tint {
+				t.Fatalf("cell %d of the document line has background %q, want the dialog tint %q\nline: %q",
+					i, c.bg, tint, line)
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no document line found in the frame")
+	}
+}
+
+func runeIndex(rs []rune, want rune) int {
+	for i, r := range rs {
+		if r == want {
+			return i
+		}
+	}
+	return -1
+}
+
+func lastRuneIndex(rs []rune, want rune) int {
+	for i := len(rs) - 1; i >= 0; i-- {
+		if rs[i] == want {
+			return i
+		}
+	}
+	return -1
 }
 
 // TestArtifactActivateReadError pins that a document that cannot be read

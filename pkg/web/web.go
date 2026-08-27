@@ -19,6 +19,7 @@ import (
 	"github.com/JohannesKaufmann/html-to-markdown/v2/converter"
 	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/base"
 	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/commonmark"
+	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/table"
 	"github.com/PuerkitoBio/goquery"
 )
 
@@ -560,11 +561,25 @@ func SearchToMarkdown(results *SearchResults) string {
 
 // ConvertHTMLToMarkdown converts HTML string to Markdown.
 func ConvertHTMLToMarkdown(html string) (string, error) {
-	// Create a converter with plugins
+	// Create a converter with plugins.
+	//
+	// The table plugin is separate from commonmark (a GFM extension, not core
+	// Markdown) and must be registered explicitly. Without it every <table> is
+	// flattened into a single run-on paragraph of cell text — unreadable, and
+	// common enough in real documentation pages to matter.
+	//
+	// The sibling strikethrough plugin is deliberately NOT registered. It
+	// renders <del> as ~~text~~, but to do so it escapes every tilde in the
+	// document: "~1 day" becomes "\~1 day" and "~/.llamington" becomes
+	// "\~/.llamington". Tildes in prose (approximations, home-directory
+	// paths) are far more common in the pages this converts than <del> is,
+	// so the escaping costs more than the feature is worth. Without the
+	// plugin, struck-through text still converts — just unmarked.
 	conv := converter.NewConverter(
 		converter.WithPlugins(
 			base.NewBasePlugin(),
 			commonmark.NewCommonmarkPlugin(),
+			table.NewTablePlugin(),
 		),
 	)
 
@@ -580,7 +595,16 @@ func ConvertHTMLToMarkdown(html string) (string, error) {
 	return markdown, nil
 }
 
-// cleanMarkdown removes excessive whitespace from markdown
+// cleanMarkdown removes excessive whitespace from markdown: it collapses runs
+// of blank lines to one and strips trailing whitespace, leaving the leading
+// whitespace of each line alone.
+//
+// Leading whitespace is load-bearing in Markdown and must survive: it is the
+// indentation of code inside a fenced block and the nesting of a sub-list.
+// This function used to TrimSpace every line, which flattened both — 58% of
+// the code lines in the local artifact corpus lost their indentation, and a
+// fetched Python or YAML page came back syntactically wrong. Only trailing
+// whitespace is safe to remove.
 func cleanMarkdown(markdown string) string {
 	// Split into lines
 	lines := strings.Split(markdown, "\n")
@@ -589,11 +613,12 @@ func cleanMarkdown(markdown string) string {
 	var lastEmpty bool
 
 	for _, line := range lines {
-		// Trim whitespace
-		trimmed := strings.TrimSpace(line)
+		// Trailing whitespace only — see the note above on why leading
+		// whitespace is preserved.
+		trimmed := strings.TrimRight(line, " \t\r")
 
 		// Skip empty lines but only add one consecutive empty line
-		if trimmed == "" {
+		if strings.TrimSpace(trimmed) == "" {
 			if !lastEmpty {
 				result = append(result, "")
 				lastEmpty = true

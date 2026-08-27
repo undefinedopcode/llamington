@@ -291,3 +291,81 @@ func TestCacheTTLRace(t *testing.T) {
 	// Restore default TTL for other tests.
 	SetCacheTTL(DefaultCacheTTL)
 }
+
+// TestConvertHTMLToMarkdownTable pins the GFM table plugin. Without it every
+// <table> is flattened into one run-on paragraph of cell text, which is how
+// web_fetch used to mangle any documentation page containing a table.
+func TestConvertHTMLToMarkdownTable(t *testing.T) {
+	html := `<table>
+<thead><tr><th>Flag</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td>-v</td><td>verbose</td></tr>
+<tr><td>-q</td><td>quiet</td></tr>
+</tbody></table>`
+
+	md, err := ConvertHTMLToMarkdown(html)
+	if err != nil {
+		t.Fatalf("convert: %v", err)
+	}
+	for _, want := range []string{"| Flag", "| Meaning", "| -v", "verbose", "| -q", "quiet"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("converted table missing %q\ngot:\n%s", want, md)
+		}
+	}
+	// A header separator row is what makes it a table rather than a list of
+	// pipe-prefixed lines.
+	if !strings.Contains(md, "---") {
+		t.Errorf("converted table has no header separator row\ngot:\n%s", md)
+	}
+}
+
+// TestConvertHTMLToMarkdownPreservesIndentation pins the cleanMarkdown fix.
+// Leading whitespace carries meaning in Markdown — code indentation inside a
+// fence, nesting in a sub-list — and TrimSpace-ing every line destroyed both.
+// A fetched Python page came back syntactically wrong.
+func TestConvertHTMLToMarkdownPreservesIndentation(t *testing.T) {
+	html := `<pre><code>def f(x):
+    if x:
+        return 1
+    return 0
+</code></pre>`
+
+	md, err := ConvertHTMLToMarkdown(html)
+	if err != nil {
+		t.Fatalf("convert: %v", err)
+	}
+	for _, want := range []string{"    if x:", "        return 1", "    return 0"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("indentation lost: missing %q\ngot:\n%s", want, md)
+		}
+	}
+}
+
+// TestCleanMarkdownWhitespace covers what cleanMarkdown must still do: strip
+// trailing whitespace, collapse blank runs to one, and trim the ends.
+func TestCleanMarkdownWhitespace(t *testing.T) {
+	in := "\n\n# Title   \n\n\n\nbody\t\n    indented\n\n\n"
+	want := "# Title\n\nbody\n    indented"
+	if got := cleanMarkdown(in); got != want {
+		t.Errorf("cleanMarkdown() =\n%q\nwant\n%q", got, want)
+	}
+}
+
+// TestConvertHTMLToMarkdownDoesNotEscapeTildes pins the decision to leave the
+// strikethrough plugin out: it escapes every tilde in the document, which
+// mangles the far more common uses — approximations ("~5ms") and home-relative
+// paths ("~/.llamington").
+func TestConvertHTMLToMarkdownDoesNotEscapeTildes(t *testing.T) {
+	md, err := ConvertHTMLToMarkdown(`<p>Takes ~5ms; config lives in ~/.llamington/config.json</p>`)
+	if err != nil {
+		t.Fatalf("convert: %v", err)
+	}
+	if strings.Contains(md, `\~`) {
+		t.Errorf("tildes were escaped: %q", md)
+	}
+	for _, want := range []string{"~5ms", "~/.llamington/config.json"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("missing %q in %q", want, md)
+		}
+	}
+}

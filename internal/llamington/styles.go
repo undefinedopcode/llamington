@@ -30,7 +30,7 @@ type Theme struct {
 }
 
 // ThemeNames returns all available theme names.
-var ThemeNames = []string{"default", "light", "dracula", "solarized", "monokai", "nord", "gruvbox", "tokyonight", "catppuccin", "onedark", "github", "shadesofpurple", "seoul256", "seoul256-light", "turbo"}
+var ThemeNames = []string{"default", "light", "dracula", "solarized", "monokai", "nord", "gruvbox", "tokyonight", "catppuccin", "onedark", "github", "shadesofpurple", "seoul256", "seoul256-light", "turbo", "gelato"}
 
 // themeFor returns the palette for the given theme name, falling back to the
 // default dark palette for unknown names.
@@ -64,6 +64,8 @@ func themeFor(name string) Theme {
 		return seoul256LightTheme()
 	case "turbo":
 		return turboTheme()
+	case "gelato":
+		return gelatoTheme()
 	default:
 		return defaultTheme()
 	}
@@ -309,6 +311,38 @@ func turboTheme() Theme {
 		Bg: "#0000aa", Fg: "#ffff55", Muted: "#aaaaaa", Subtle: "#5555ff",
 		Accent: "#55ffff", Warm: "#ffffff", Green: "#55ff55", Red: "#ff5555",
 		Purple: "#aaaaaa", Selection: "#00aaaa",
+	}
+}
+
+// gelatoTheme is Sudeep Batra's Gelato Pastello (VS Code), a warm off-white
+// background with pastel accents — the only light theme here that isn't a
+// neutral gray. The slots map to the theme's workbench and token colors:
+//
+//	Bg      editor.background — cream rather than white, which is the theme
+//	Fg      editor.foreground
+//	Muted   the comment brown, also roughly sideBar.foreground
+//	Subtle  editorLineNumber.foreground — the palest thing the theme still
+//	        draws structure with, so borders and gutters stay faint
+//	Accent  the function blue
+//	Warm    strings/terminal.ansiYellow, the signature gelato orange
+//	Green   entity.name.type, a mint that doubles as terminal.ansiGreen
+//	Red     the raspberry the theme leans on for keywords and errors
+//	Purple  constant.numeric — carries dialog borders and titles, and tints
+//	        the dialog background to lavender against the cream surface
+//
+// Selection reuses the raspberry: activityBarBadge is exactly that fill with
+// white text, so it is the theme's own idea of "selected", and contrastText
+// resolves cream-on-raspberry to match.
+//
+// Being pastel on cream, no stock chroma style comes close — a light style
+// with a white background would show every code fence as a rectangle floating
+// on the surface — so chroma_styles.go registers one built from this palette.
+func gelatoTheme() Theme {
+	return Theme{
+		Name: "gelato", IsLight: true, ChromaStyle: chromaGelato,
+		Bg: "#fff9f5", Fg: "#2b2b2b", Muted: "#9d8b81", Subtle: "#c8b8af",
+		Accent: "#5370d9", Warm: "#e8834a", Green: "#3fbf99", Red: "#d94f70",
+		Purple: "#ad6fcf", Selection: "#d94f70",
 	}
 }
 

@@ -8,7 +8,7 @@ import (
 // Custom chroma syntax styles, for themes chroma ships no match for.
 //
 // Most themes here point ChromaStyle at a style chroma already provides
-// (dracula, nord, monokai, ...). These four have none, and a theme's syntax
+// (dracula, nord, monokai, ...). These five have none, and a theme's syntax
 // colors are the half of it users actually recognize — pointing them at a stock
 // style would leave code fences and diff blocks clashing with the surface they
 // sit on. chroma's "borland", for instance, is a white-background print style
@@ -23,6 +23,7 @@ const (
 	chromaSeoul256       = "seoul256"
 	chromaSeoul256Light  = "seoul256-light"
 	chromaTurbo          = "turbo"
+	chromaGelato         = "gelato-pastello"
 )
 
 // syntaxColors are the token roles a palette can't supply, because the UI has
@@ -130,4 +131,19 @@ var _ = registerSyntaxStyle(turboTheme(), syntaxColors{
 	Function: "#ffff55", // yellow
 	Variable: "#ffff55", // yellow
 	Type:     "#ffffff", // white
+})
+
+// Gelato Pastello's token colors, straight from the VS Code theme's scopes.
+// The source marks keywords and storage bold italic and comments italic; only
+// the comment style survives here, because syntaxColors has no slot for the
+// rest and a bold-italic keyword in a terminal code fence is more noise than
+// the source theme intends at editor scale.
+var _ = registerSyntaxStyle(gelatoTheme(), syntaxColors{
+	Comment: "#9d8b81", CommentItalic: true,
+	Keyword:  "#d94f70", // keyword, storage.type
+	String:   "#e8834a",
+	Constant: "#ad6fcf", // constant.numeric, boolean
+	Function: "#5370d9", // entity.name.function
+	Variable: "#508f8f",
+	Type:     "#3fbf99", // entity.name.type
 })

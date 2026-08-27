@@ -10,7 +10,7 @@ import (
 
 // customChromaThemes are the themes whose syntax style this package registers
 // rather than taking from chroma.
-var customChromaThemes = []string{"shadesofpurple", "seoul256", "seoul256-light", "turbo"}
+var customChromaThemes = []string{"shadesofpurple", "seoul256", "seoul256-light", "turbo", "gelato"}
 
 // TestCustomChromaStylesResolve guards against a silent fallback.
 // TestThemeChromaStylesRegistered can't catch this one: it checks that each

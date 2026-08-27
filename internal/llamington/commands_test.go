@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"sort"
 	"testing"
+
+	"github.com/undefinedopcode/ollama-acp/internal/acp"
 )
 
 func TestLoadCommands_EmptyDirs(t *testing.T) {
@@ -305,5 +307,61 @@ func TestExtractJSONField(t *testing.T) {
 				t.Errorf("extractJSONField() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestHandleClientCommand_PlainTextPassesThrough pins the regression that
+// forced the revert of 8c8432b: handleClientCommand runs on every submitted
+// line, so ordinary chat text must fall straight through to the model. It
+// previously reached the unknown-command rejection and was swallowed, which
+// broke chat input entirely ("Hi" answered with "Unknown command").
+func TestHandleClientCommand_PlainTextPassesThrough(t *testing.T) {
+	cases := []string{
+		"Hi",
+		"what does this function do?",
+		"", // empty submit
+		"tasks",     // a client command's name, unprefixed
+		"deploy me", // a custom command's name, unprefixed
+	}
+	for _, text := range cases {
+		m := &Model{
+			commands:       []acp.SlashCommand{{Name: "clear"}, {Name: "model"}},
+			customCommands: []CustomCommand{{Name: "deploy", Content: "# deploy"}},
+		}
+		handled, _, _ := m.handleClientCommand(text)
+		if handled {
+			t.Errorf("handleClientCommand(%q) = handled, want pass-through to the model", text)
+		}
+	}
+}
+
+// TestKnownCommand covers the three sources a command name can come from, plus
+// the rejection case that the pass-through guard protects.
+func TestKnownCommand(t *testing.T) {
+	m := &Model{
+		commands:       []acp.SlashCommand{{Name: "clear"}},
+		customCommands: []CustomCommand{{Name: "deploy"}},
+	}
+	for _, name := range []string{"help", "theme", "workflows", "plan", "clear", "deploy"} {
+		if !m.knownCommand(name) {
+			t.Errorf("knownCommand(%q) = false, want true", name)
+		}
+	}
+	for _, name := range []string{"nope", "Hi", ""} {
+		if m.knownCommand(name) {
+			t.Errorf("knownCommand(%q) = true, want false", name)
+		}
+	}
+}
+
+// TestKnownCommand_CoversAdvertisedClientCommands guards against drift between
+// the names the picker advertises after connecting and the client-side list in
+// knownCommand: a name advertised but not known would be rejected locally.
+func TestKnownCommand_CoversAdvertisedClientCommands(t *testing.T) {
+	m := &Model{}
+	for _, name := range []string{"prompt", "resume", "tasks", "workflows", "permissions"} {
+		if !m.knownCommand(name) {
+			t.Errorf("client command %q advertised in ConnectedMsg but not known", name)
+		}
 	}
 }

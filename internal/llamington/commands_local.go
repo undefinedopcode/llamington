@@ -175,6 +175,56 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 		return true, *m, m.listenForMessages()
 
 	default:
+		// Everything below this point is command dispatch, so none of it may
+		// run for ordinary chat text. handleClientCommand is called on every
+		// submitted line (see sendPrompt), not only on slash-prefixed ones —
+		// without this guard, typing "Hi" reached the unknown-command
+		// rejection below and was swallowed instead of being sent to the
+		// model. That regression is what forced the revert of 8c8432b.
+		//
+		// The guard also fixes an older, quieter version of the same bug: the
+		// custom-command loop matched on strings.TrimPrefix(cmd, "/"), which
+		// is a no-op on unprefixed text, so a message whose first word
+		// happened to equal a custom command's name ("research …") was
+		// silently replaced by that command's markdown body.
+		if !strings.HasPrefix(cmd, "/") {
+			return false, *m, nil
+		}
+
+		// Client-side commands that don't map to the /exit /help /mouse /theme
+		// /image cases above. These are advertised in the command picker and
+		// the help dialog, so they must dispatch here rather than falling
+		// through to the server, which has no case for them and would answer
+		// "Unknown command". Each helper handles its own empty/unavailable
+		// state, so this only has to route.
+		switch cmd {
+		case "/tasks":
+			return true, *m, m.showTaskDialog()
+		case "/workflows":
+			return true, *m, m.showWorkflowDialog()
+		case "/resume", "/sessions":
+			return true, *m, m.showSessionDialog()
+		case "/permissions":
+			m.handlePermissionsCommand(parts)
+			m.viewport.SetContent(m.renderChat())
+			m.viewport.GotoBottom()
+			return true, *m, m.listenForMessages()
+		case "/prompt":
+			return true, *m, m.showPromptEditor()
+		case "/plan":
+			// Same toggle as Ctrl+P and the status-row plan chip: summon the
+			// plan dialog, or dismiss it if it is already up. A no-op when no
+			// plan is active.
+			if m.plan != nil {
+				if m.planDialog == nil {
+					m.planDialog = &PlanDialog{ScrollOffset: 0}
+				} else {
+					m.planDialog = nil
+				}
+			}
+			return true, *m, m.listenForMessages()
+		}
+
 		// Check if it matches a custom command
 		cmdName := strings.TrimPrefix(cmd, "/")
 		for _, cc := range m.customCommands {
@@ -206,8 +256,57 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 				}
 			}
 		}
+
+		// A "/" prefix means the user meant a command, but nothing here or on
+		// the server claims it. Reject it locally with the same hint the help
+		// dialog gives, rather than sending the raw "/name" to the server for
+		// an "Unknown command" round-trip.
+		//
+		// Only when the command list is actually populated: m.commands is
+		// filled from the server's initialize response (ConnectedMsg), so
+		// before the connection lands every server-side command would look
+		// unknown. An empty list means "we don't know yet", not "nothing is
+		// valid" — fall through and let the server answer.
+		if len(m.commands) > 0 && !m.knownCommand(cmdName) {
+			m.messages = append(m.messages, ChatMessage{
+				Role:      "command",
+				Content:   fmt.Sprintf("Unknown command: %s\nType /help for available commands.", cmd),
+				Timestamp: time.Now(),
+			})
+			m.viewport.SetContent(m.renderChat())
+			m.viewport.GotoBottom()
+			return true, *m, m.listenForMessages()
+		}
 		return false, *m, nil
 	}
+}
+
+// knownCommand reports whether a command name (without the leading "/") is one
+// the picker advertises — either a client-side command handled in
+// handleClientCommand, a server-side one from the initialize response, or a
+// custom .md command. Anything else is rejected locally as unknown.
+//
+// The client-side list must stay in sync with the cases in
+// handleClientCommand; a command dispatched there but missing here is still
+// dispatched (the switch runs first), so the cost of drift is only that the
+// name stops being recognised by anything else that consults this.
+func (m *Model) knownCommand(name string) bool {
+	switch name {
+	case "exit", "quit", "help", "mouse", "theme", "image", "tasks", "workflows",
+		"resume", "sessions", "permissions", "prompt", "plan":
+		return true
+	}
+	for _, c := range m.commands {
+		if c.Name == name {
+			return true
+		}
+	}
+	for _, cc := range m.customCommands {
+		if cc.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // handlePermissionsCommand handles "/permissions" (list) and

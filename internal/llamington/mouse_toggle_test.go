@@ -45,7 +45,7 @@ func TestMouseToggleFlipsState(t *testing.T) {
 // program with, so the first /mouse turns reporting off rather than issuing a
 // redundant enable.
 func TestMouseStartsEnabled(t *testing.T) {
-	m := NewModel(nil, nil, nil, nil, &Config{}, make(chan tea.Msg, 1), t.TempDir(), "")
+	m := NewModel(nil, nil, Stores{}, nil, &Config{}, make(chan tea.Msg, 1), t.TempDir(), "")
 	if !m.mouseEnabled {
 		t.Error("a fresh model reports mouse off; main starts with WithMouseCellMotion")
 	}

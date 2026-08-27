@@ -192,3 +192,15 @@ func (m Model) renderListRow(label string, selected bool, width int) string {
 	}
 	return style.Render(row)
 }
+
+// clampScroll keeps a scroll offset within [0, max]. Shared by every dialog
+// that scrolls a document, so none of them can drift into its own off-by-one.
+func clampScroll(v, max int) int {
+	if v < 0 {
+		return 0
+	}
+	if v > max {
+		return max
+	}
+	return v
+}

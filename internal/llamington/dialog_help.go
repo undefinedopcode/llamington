@@ -268,3 +268,14 @@ func (d *HelpDialog) Render(m Model) string {
 	b.WriteString("\n" + m.styles.ToolSummary.Render("[↑/↓] Scroll  [Esc] Close"))
 	return m.styles.DialogBox.Width(m.dialogBoxWidthCapped(dialogReferenceCap)).Render(b.String())
 }
+
+// scrollBy implements scrollable: the wheel scrolls the cheatsheet.
+func (d *HelpDialog) scrollBy(m Model, delta int) bool {
+	rows := len(d.lines(m, m.dialogContentWidthCapped(dialogReferenceCap)))
+	maxScroll := rows - m.dialogListCapacity(6)
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	d.ScrollOffset = clampScroll(d.ScrollOffset+delta, maxScroll)
+	return true
+}

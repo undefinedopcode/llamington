@@ -193,3 +193,14 @@ func (d *PlanDialog) Render(m Model) string {
 	b.WriteString("\n" + m.styles.ToolSummary.Render("[↑/↓] Scroll  [Esc] Close"))
 	return m.styles.DialogBox.Width(m.dialogBoxWidthCapped(dialogReferenceCap)).Render(b.String())
 }
+
+// scrollBy implements scrollable: the wheel scrolls the plan the same rows
+// the arrow keys do.
+func (d *PlanDialog) scrollBy(m Model, delta int) bool {
+	maxScroll := len(d.lines(m)) - m.dialogListCapacity(6)
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	d.ScrollOffset = clampScroll(d.ScrollOffset+delta, maxScroll)
+	return true
+}

@@ -208,3 +208,48 @@ func clampIndex(idx, n int) int {
 	}
 	return idx
 }
+
+// scrollable is a Dialog whose body is a scrolling document rather than a
+// selectable list — the artifact reader, the plan, the cheatsheet. A dialog is
+// modal and owns the pointer while it is open, so before this the wheel simply
+// did nothing over any of them: the event was swallowed by the "some other
+// dialog" branch rather than reaching the chat behind it, which was right, but
+// nothing scrolled the document either.
+type scrollable interface {
+	Dialog
+	// scrollBy moves the view by delta rows, clamping at both ends. It
+	// reports whether it handled the event: a dialog that is both a list and
+	// a document (the artifact browser) returns false while its list view is
+	// showing, so the wheel falls through to moving the list cursor.
+	scrollBy(m Model, delta int) bool
+}
+
+// wheelRows is how far one wheel notch scrolls a document. Three lines is the
+// common terminal default and matches the chat viewport's own step.
+const wheelRows = 3
+
+// wheelDelta reports the scroll distance for a wheel event, and whether the
+// event was a wheel event at all.
+func wheelDelta(msg tea.MouseMsg) (int, bool) {
+	switch msg.Button {
+	case tea.MouseButtonWheelUp:
+		return -wheelRows, true
+	case tea.MouseButtonWheelDown:
+		return wheelRows, true
+	}
+	return 0, false
+}
+
+// dialogWheel routes a wheel event to a scrolling dialog, reporting whether it
+// was consumed.
+func (m Model) dialogWheel(d Dialog, msg tea.MouseMsg) bool {
+	sc, ok := d.(scrollable)
+	if !ok {
+		return false
+	}
+	delta, isWheel := wheelDelta(msg)
+	if !isWheel {
+		return false
+	}
+	return sc.scrollBy(m, delta)
+}

@@ -20,7 +20,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
-	"github.com/undefinedopcode/ollama-acp/internal/bridge"
 	"github.com/undefinedopcode/ollama-acp/internal/version"
 )
 
@@ -99,8 +98,8 @@ type Model struct {
 	// Connection
 	client     *Client
 	handlers   *Handlers
-	wfStore    bridge.WorkflowStore // workflow engine for the /workflows view; nil when disabled
-	inProcOpts []InProcessOption    // in-process engine options to re-apply on /model switch; nil in external mode
+	stores     Stores            // shared subsystem handles the TUI itself reads from
+	inProcOpts []InProcessOption // in-process engine options to re-apply on /model switch; nil in external mode
 	sessionID  string
 	connected  bool
 	cwd        string
@@ -145,6 +144,9 @@ type Model struct {
 
 	// Workflow dialog (nil if not showing)
 	workflowDialog *WorkflowDialog
+
+	// Artifact browser (nil if not showing)
+	artifactDialog *ArtifactDialog
 
 	// Question dialog (nil if not showing)
 	questionDialog *QuestionDialog
@@ -324,7 +326,7 @@ const (
 )
 
 // NewModel creates a new TUI model.
-func NewModel(client *Client, handlers *Handlers, wfStore bridge.WorkflowStore, inProcOpts []InProcessOption, config *Config, teaChan chan tea.Msg, cwd, acpPath string) Model {
+func NewModel(client *Client, handlers *Handlers, stores Stores, inProcOpts []InProcessOption, config *Config, teaChan chan tea.Msg, cwd, acpPath string) Model {
 	ta := textarea.New()
 	ta.Placeholder = "Type a message..."
 	ta.Focus()
@@ -358,7 +360,7 @@ func NewModel(client *Client, handlers *Handlers, wfStore bridge.WorkflowStore, 
 	m := Model{
 		client:           client,
 		handlers:         handlers,
-		wfStore:          wfStore,
+		stores:           stores,
 		inProcOpts:       inProcOpts,
 		config:           config,
 		teaChan:          teaChan,
@@ -767,6 +769,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// reach the chat hit-testing below — before this, a click on a dialog
 		// fell through and copied the transcript message behind it.
 		if d := m.activeDialog(); d != nil {
+			// A scrolling document takes the wheel first. The artifact
+			// browser is both kinds of dialog — a list, and a reader once a
+			// document is open — and scrollBy reports false in the list view
+			// so the wheel still moves the cursor there.
+			if m.dialogWheel(d, msg) {
+				return m, m.listenForMessages()
+			}
 			if sl, ok := d.(selectList); ok {
 				return m.dialogMouse(sl, msg)
 			}
@@ -902,6 +911,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			acp.SlashCommand{
 				Name:        "workflows",
 				Description: "Show workflow instances",
+			},
+			acp.SlashCommand{
+				Name:        "artifacts",
+				Description: "Browse artifacts created by the agent",
 			},
 			acp.SlashCommand{
 				Name:        "permissions",
@@ -1274,6 +1287,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			acp.SlashCommand{Name: "resume", Description: "Resume a previous session"},
 			acp.SlashCommand{Name: "tasks", Description: "Show background tasks"},
 			acp.SlashCommand{Name: "workflows", Description: "Show workflow instances"},
+			acp.SlashCommand{Name: "artifacts", Description: "Browse artifacts created by the agent"},
 			acp.SlashCommand{Name: "permissions", Description: "List or clear saved permission rules", Args: "[clear]"},
 		)
 		for _, cc := range m.customCommands {

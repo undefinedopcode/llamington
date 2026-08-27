@@ -202,6 +202,8 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 			return true, *m, m.showTaskDialog()
 		case "/workflows":
 			return true, *m, m.showWorkflowDialog()
+		case "/artifacts":
+			return true, *m, m.showArtifactDialog()
 		case "/resume", "/sessions":
 			return true, *m, m.showSessionDialog()
 		case "/permissions":
@@ -293,7 +295,7 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 func (m *Model) knownCommand(name string) bool {
 	switch name {
 	case "exit", "quit", "help", "mouse", "theme", "image", "tasks", "workflows",
-		"resume", "sessions", "permissions", "prompt", "plan":
+		"artifacts", "resume", "sessions", "permissions", "prompt", "plan":
 		return true
 	}
 	for _, c := range m.commands {

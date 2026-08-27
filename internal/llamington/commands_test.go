@@ -319,7 +319,7 @@ func TestHandleClientCommand_PlainTextPassesThrough(t *testing.T) {
 	cases := []string{
 		"Hi",
 		"what does this function do?",
-		"", // empty submit
+		"",          // empty submit
 		"tasks",     // a client command's name, unprefixed
 		"deploy me", // a custom command's name, unprefixed
 	}

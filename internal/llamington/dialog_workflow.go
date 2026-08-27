@@ -29,7 +29,7 @@ type WorkflowDialog struct {
 // showWorkflowDialog opens the workflow dialog or posts a message if the store
 // is disabled or no instances exist.
 func (m *Model) showWorkflowDialog() tea.Cmd {
-	if m.wfStore == nil {
+	if m.stores.Workflows == nil {
 		m.messages = append(m.messages, ChatMessage{
 			Role:      "command",
 			Content:   "Workflows are not enabled (running in external mode, or disabled in config).",
@@ -39,7 +39,7 @@ func (m *Model) showWorkflowDialog() tea.Cmd {
 		m.viewport.GotoBottom()
 		return m.listenForMessages()
 	}
-	summaries, err := m.wfStore.List(context.Background())
+	summaries, err := m.stores.Workflows.List(context.Background())
 	if err != nil || len(summaries) == 0 {
 		m.messages = append(m.messages, ChatMessage{
 			Role:      "command",
@@ -59,10 +59,10 @@ func (m *Model) showWorkflowDialog() tea.Cmd {
 // Closes the list view if no instances remain; refreshes the detail snapshot
 // when one is open so running instances update live.
 func (m *Model) refreshWorkflowDialog() {
-	if m.workflowDialog == nil || m.wfStore == nil {
+	if m.workflowDialog == nil || m.stores.Workflows == nil {
 		return
 	}
-	summaries, err := m.wfStore.List(context.Background())
+	summaries, err := m.stores.Workflows.List(context.Background())
 	if err != nil || len(summaries) == 0 {
 		m.workflowDialog = nil
 		return
@@ -74,7 +74,7 @@ func (m *Model) refreshWorkflowDialog() {
 	}
 	// Refresh the detail snapshot if one is open.
 	if m.workflowDialog.DetailID != "" {
-		inst, err := m.wfStore.Status(context.Background(), m.workflowDialog.DetailID)
+		inst, err := m.stores.Workflows.Status(context.Background(), m.workflowDialog.DetailID)
 		if err == nil {
 			m.workflowDialog.Detail = inst
 			if m.workflowDialog.SelectedRow >= len(inst.History) {
@@ -160,7 +160,7 @@ func (d *WorkflowDialog) Update(m Model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (d *WorkflowDialog) activate(m Model) (tea.Model, tea.Cmd) {
 	if len(d.Summaries) > 0 {
 		id := d.Summaries[clampIndex(d.Selected, len(d.Summaries))].ID
-		inst, err := m.wfStore.Status(context.Background(), id)
+		inst, err := m.stores.Workflows.Status(context.Background(), id)
 		if err == nil {
 			d.DetailID = id
 			d.Detail = inst

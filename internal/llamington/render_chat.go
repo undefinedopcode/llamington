@@ -42,6 +42,19 @@ func (m *Model) updateMarkdownRenderer() {
 		width = 20
 	}
 
+	renderer, _ := glamour.NewTermRenderer(
+		glamour.WithStyles(m.markdownStyleConfig()),
+		glamour.WithWordWrap(width),
+	)
+	m.mdRenderer = renderer
+}
+
+// markdownStyleConfig is the themed glamour style shared by every Markdown
+// surface in the TUI: the chat transcript and the artifact reader. Only the
+// wrap width differs between them, and that is a renderer option rather than
+// part of the style — so both get identical colours from one place, and a
+// /theme change moves them together.
+func (m Model) markdownStyleConfig() gansi.StyleConfig {
 	// Use light or dark glamour style based on theme
 	styleName := "dark"
 	if IsLightTheme(m.themeName) {
@@ -73,12 +86,7 @@ func (m *Model) updateMarkdownRenderer() {
 	// blockquotes and fenced code follow /theme instead of the fixed
 	// dark/light palette.
 	m.applyThemeToMarkdown(&cfg)
-
-	renderer, _ := glamour.NewTermRenderer(
-		glamour.WithStyles(cfg),
-		glamour.WithWordWrap(width),
-	)
-	m.mdRenderer = renderer
+	return cfg
 }
 
 // applyThemeToMarkdown overrides body, heading, link, blockquote and code-fence
@@ -711,8 +719,8 @@ func (m Model) statusLayoutOf() statusLayout {
 		// task count. List() is an in-memory map read under a mutex (Phase 1),
 		// cheap enough for the render path. nil wfStore = disabled (external
 		// mode); the chip is omitted.
-		if m.wfStore != nil {
-			if summaries, err := m.wfStore.List(context.Background()); err == nil {
+		if m.stores.Workflows != nil {
+			if summaries, err := m.stores.Workflows.List(context.Background()); err == nil {
 				wfRunning := 0
 				for _, s := range summaries {
 					if s.Status == "running" {

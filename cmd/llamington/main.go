@@ -108,7 +108,7 @@ func main() {
 
 	// Interactive TUI path
 	teaChan := make(chan tea.Msg, 100)
-	client, acpBinary, cleanup, wfStore, inProcOpts, err := buildClient(cfg, activeModel, externalMode, *acpPath, teaChan)
+	client, acpBinary, cleanup, stores, inProcOpts, err := buildClient(cfg, activeModel, externalMode, *acpPath, teaChan)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
@@ -122,9 +122,10 @@ func main() {
 
 	// Create model. acpBinary is "" in in-process mode, which switchModel uses
 	// to decide whether to rebuild the in-process engine or respawn a process.
-	// wfStore is nil in external mode (the external ollama-acp process owns its
-	// own engine); the /workflows view guards on a nil store.
-	model := llamington.NewModel(client, handlers, wfStore, inProcOpts, cfg, teaChan, workDir, acpBinary)
+	// stores carries the subsystem handles the TUI reads directly; each may be
+	// nil (disabled, or owned by the subprocess in external mode) and every
+	// view guards on that.
+	model := llamington.NewModel(client, handlers, stores, inProcOpts, cfg, teaChan, workDir, acpBinary)
 
 	// -continue: resume the most recent main-session transcript for this
 	// project on startup. Subagent transcripts live in a subagents/ subfolder
@@ -287,12 +288,12 @@ func buildBrowserStore(cfg *config.Config) *browser.Manager {
 // call from the caller's deferred teardown; it must NOT be deferred inside
 // buildClient itself, since this function returns immediately and would tear
 // those resources down before the caller ever uses the client.
-func buildClient(cfg *llamington.Config, activeModel llamington.ModelConfig, externalMode bool, acpPath string, teaChan chan tea.Msg) (*llamington.Client, string, func(), bridge.WorkflowStore, []llamington.InProcessOption, error) {
+func buildClient(cfg *llamington.Config, activeModel llamington.ModelConfig, externalMode bool, acpPath string, teaChan chan tea.Msg) (*llamington.Client, string, func(), llamington.Stores, []llamington.InProcessOption, error) {
 	cleanup := func() {}
 	if externalMode {
 		acpBinary := findACPBinary(acpPath)
 		if acpBinary == "" {
-			return nil, "", nil, nil, nil, fmt.Errorf("could not find ollama-acp binary; use -acp flag to specify path")
+			return nil, "", nil, llamington.Stores{}, nil, fmt.Errorf("could not find ollama-acp binary; use -acp flag to specify path")
 		}
 		clientOpts := llamington.ClientOptions{
 			Model:       activeModel.Model,
@@ -302,9 +303,22 @@ func buildClient(cfg *llamington.Config, activeModel llamington.ModelConfig, ext
 		}
 		client, err := llamington.NewClient(acpBinary, clientOpts, teaChan)
 		if err != nil {
-			return nil, "", nil, nil, nil, fmt.Errorf("failed to start ollama-acp: %w", err)
+			return nil, "", nil, llamington.Stores{}, nil, fmt.Errorf("failed to start ollama-acp: %w", err)
 		}
-		return client, acpBinary, cleanup, nil, nil, nil
+		// The subprocess owns the engine, so there is no shared workflow store
+		// to browse. Artifacts are different: their index is a file on disk
+		// (~/.llamington/artifacts/manifest.json) that both processes point at,
+		// so the TUI can open its own view for the /artifacts browser. Marked
+		// owned, which lets the browser re-Open it to pick up artifacts the
+		// subprocess wrote since. Strictly read-only from this side: the
+		// manifest has no cross-process lock, so writing it from here could
+		// clobber a concurrent write by the agent.
+		var stores llamington.Stores
+		if store := buildArtifactStore(cfg.ForModel(activeModel)); store != nil {
+			stores.Artifacts = store
+			stores.ArtifactsOwned = true
+		}
+		return client, acpBinary, cleanup, stores, nil, nil
 	}
 
 	// In-process: fold the active model onto the unified config in-memory
@@ -347,8 +361,14 @@ func buildClient(cfg *llamington.Config, activeModel llamington.ModelConfig, ext
 	// path there is no HTTP server, so the store is only used by the agent's
 	// artifact.* tools (create returns a file path + relative URL). In webui
 	// mode the store is also injected into the HTTP server.
+	// The same instance goes to the TUI's /artifacts browser, so an artifact
+	// the agent creates mid-turn is listed immediately. Assigned only when
+	// non-nil: a typed-nil *artifacts.Manager in the interface field would
+	// read as present and panic on first use.
+	var stores llamington.Stores
 	if store := buildArtifactStore(serverCfg); store != nil {
 		subagentOpts = append(subagentOpts, llamington.WithArtifactStore(store))
+		stores.Artifacts = store
 	}
 
 	// Build a shared cron/scheduled-prompt manager when cron is enabled. The
@@ -366,14 +386,13 @@ func buildClient(cfg *llamington.Config, activeModel llamington.ModelConfig, ext
 	// execution reuses the subagent runner, so prompt-action states run as
 	// in-process child sessions. The engine is injected as a WorkflowStore
 	// (the bridge interface) so core never imports internal/workflows.
-	var wfStore bridge.WorkflowStore
 	if we := buildWorkflowStore(serverCfg, runner); we != nil {
 		subagentOpts = append(subagentOpts, llamington.WithWorkflowStore(we))
 		// Wire the engine's reschedule seam to the shared cron store so a
 		// workflow whose Reschedules rules match at completion schedules its own
 		// future run. No-op when the cron store isn't configured.
 		subagentOpts = append(subagentOpts, llamington.WithWorkflowRescheduler(we))
-		wfStore = we
+		stores.Workflows = we
 	}
 
 	// Inject the shared browser manager into the parent engine so its agent
@@ -384,9 +403,9 @@ func buildClient(cfg *llamington.Config, activeModel llamington.ModelConfig, ext
 
 	client, err := llamington.NewInProcessClient(serverCfg, teaChan, subagentOpts...)
 	if err != nil {
-		return nil, "", nil, nil, nil, fmt.Errorf("failed to start in-process engine: %w", err)
+		return nil, "", nil, llamington.Stores{}, nil, fmt.Errorf("failed to start in-process engine: %w", err)
 	}
-	return client, "", cleanup, wfStore, subagentOpts, nil
+	return client, "", cleanup, stores, subagentOpts, nil
 }
 
 // runOneShot executes a single prompt in non-interactive mode and returns an

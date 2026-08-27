@@ -75,6 +75,9 @@ func TestLightThemeCoherence(t *testing.T) {
 	if got := GetTheme("solarized").ChromaStyle; got != "solarized-dark" {
 		t.Errorf("solarized theme ChromaStyle = %q, want solarized-dark", got)
 	}
+	if got := GetTheme("solarized-light").ChromaStyle; got != "solarized-light" {
+		t.Errorf("solarized-light theme ChromaStyle = %q, want solarized-light", got)
+	}
 }
 
 // TestDerivedStylesPopulated verifies that GetTheme fills in the spinner and

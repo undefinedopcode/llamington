@@ -30,7 +30,7 @@ type Theme struct {
 }
 
 // ThemeNames returns all available theme names.
-var ThemeNames = []string{"default", "light", "dracula", "solarized", "monokai", "nord", "gruvbox", "tokyonight", "catppuccin", "onedark", "github", "shadesofpurple", "seoul256", "seoul256-light", "turbo", "gelato"}
+var ThemeNames = []string{"default", "light", "dracula", "solarized", "solarized-light", "monokai", "nord", "gruvbox", "tokyonight", "catppuccin", "onedark", "github", "shadesofpurple", "seoul256", "seoul256-light", "turbo", "gelato"}
 
 // themeFor returns the palette for the given theme name, falling back to the
 // default dark palette for unknown names.
@@ -42,6 +42,8 @@ func themeFor(name string) Theme {
 		return draculaTheme()
 	case "solarized":
 		return solarizedTheme()
+	case "solarized-light":
+		return solarizedLightTheme()
 	case "monokai":
 		return monokaiTheme()
 	case "nord":
@@ -155,6 +157,33 @@ func solarizedTheme() Theme {
 	return Theme{
 		Name: "solarized", IsLight: false, ChromaStyle: "solarized-dark",
 		Bg: "#002b36", Fg: "#839496", Muted: "#586e75", Subtle: "#586e75",
+		Accent: "#268bd2", Warm: "#b58900", Green: "#859900", Red: "#dc322f",
+		Purple: "#6c71c4", Selection: "#2aa198",
+	}
+}
+
+// solarizedLightTheme is Ethan Schoonover's Solarized Light: the same scheme as
+// solarizedTheme seen from the other side. Solarized is one palette with a
+// symmetric mono ramp (base03<->base3, base02<->base2, base01<->base1,
+// base00<->base0), so the light variant is the dark one with that ramp inverted
+// and the accent hues left exactly as they are — they were picked to hold
+// against either background, which is the scheme's whole premise.
+//
+//	Bg      base3  the cream page
+//	Fg      base00 body text, mirroring dark's base0
+//	Muted   base1  comments and secondary content, per Solarized's own
+//	               light-mode guidance
+//	Subtle  base1  as in the dark variant, structure shares the secondary tone
+//	               rather than taking its own step: the next rung down (base2)
+//	               is a background highlight and would leave borders invisible
+//
+// The accents are byte-identical to solarizedTheme. Muted lands near 2.5:1 on
+// this background, which reads faint but is the scheme working as intended —
+// the dark variant's base01-on-base03 sits at much the same ratio.
+func solarizedLightTheme() Theme {
+	return Theme{
+		Name: "solarized-light", IsLight: true, ChromaStyle: "solarized-light",
+		Bg: "#fdf6e3", Fg: "#657b83", Muted: "#93a1a1", Subtle: "#93a1a1",
 		Accent: "#268bd2", Warm: "#b58900", Green: "#859900", Red: "#dc322f",
 		Purple: "#6c71c4", Selection: "#2aa198",
 	}

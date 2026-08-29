@@ -180,7 +180,9 @@ type WorkflowsConfig struct {
 	Dir string `json:"dir,omitempty" yaml:"dir"`
 
 	// MaxConcurrent caps the number of simultaneously running workflow
-	// instances. 0 = default (8).
+	// instances across all definitions. 0 = default (8); negative = uncapped.
+	// A workflow definition can cap its own runs with max_concurrent; a start
+	// that would breach either cap is refused rather than queued.
 	MaxConcurrent int `json:"maxConcurrent,omitempty" yaml:"maxConcurrent"`
 }
 

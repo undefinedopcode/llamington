@@ -18,6 +18,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -40,6 +41,14 @@ const (
 	StatusCancelled Status = "cancelled"
 	StatusPaused    Status = "paused" // reached a gate unattended (Phase 3)
 )
+
+// ErrConcurrencyLimit is returned by Start when admitting the instance would
+// exceed either the workflow's own MaxConcurrent cap or the engine-wide
+// Config.MaxConcurrent cap. Start never queues — the caller (a model calling
+// workflow_start, or a rescheduled re-run firing from cron) is told the run was
+// refused so it can retry later or cancel the in-flight instance instead.
+// Callers match it with errors.Is.
+var ErrConcurrencyLimit = errors.New("workflow concurrency limit reached")
 
 // StepLog records one completed state visit in an instance's history.
 type StepLog struct {
@@ -236,8 +245,10 @@ type Config struct {
 	// definitions at Open time; instance persistence lands in Phase 2.)
 	Dir string `json:"dir,omitempty" yaml:"dir"`
 
-	// MaxConcurrent caps the number of simultaneously running instances. 0 =
-	// use the default (8).
+	// MaxConcurrent caps the number of simultaneously running instances across
+	// all definitions. 0 = use the default (8); negative = no engine-wide cap.
+	// A workflow definition can additionally cap its own runs with
+	// max_concurrent (see Workflow.MaxConcurrent); the stricter of the two wins.
 	MaxConcurrent int `json:"maxConcurrent,omitempty" yaml:"maxConcurrent"`
 }
 
@@ -260,10 +271,18 @@ type Engine struct {
 	mu        sync.Mutex
 	defs      map[string]*Workflow
 	instances map[string]*Instance
-	localDir  string // project-scoped definitions dir; empty until Open
-	globalDir string
-	enabled   bool
-	loadErr   error
+	// running counts live (started, not yet finished) instances per definition
+	// name, and runningTotal their sum. They back the concurrency caps: a
+	// counter guarded by mu is authoritative in a way Instance.Status is not,
+	// since the step loop mutates Status from its own goroutine. A slot is
+	// taken in Start and released by run's defer, so every terminal path —
+	// success, failure, cancellation — gives it back.
+	running      map[string]int
+	runningTotal int
+	localDir     string // project-scoped definitions dir; empty until Open
+	globalDir    string
+	enabled      bool
+	loadErr      error
 }
 
 // NewEngine constructs a workflow engine. runner may be nil — Start will fail
@@ -277,6 +296,7 @@ func NewEngine(config Config, runner StepRunner) *Engine {
 		now:       time.Now,
 		defs:      make(map[string]*Workflow),
 		instances: make(map[string]*Instance),
+		running:   make(map[string]int),
 		enabled:   config.Enabled,
 	}
 }
@@ -340,7 +360,7 @@ func (e *Engine) Diagnostic() string {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return fmt.Sprintf("%d definition(s), %d instance(s)", len(e.defs), len(e.instances))
+	return fmt.Sprintf("%d definition(s), %d instance(s), %d running", len(e.defs), len(e.instances), e.runningTotal)
 }
 
 // Definitions returns the catalog of loaded workflow definitions (sorted by
@@ -449,12 +469,86 @@ func (e *Engine) Start(ctx context.Context, args StartArgs) (*Instance, error) {
 		inst.notifier = notifier
 	}
 	inst.sessionID = args.SessionID
+	// Admission and registration share one critical section so two concurrent
+	// Starts can't both see a free slot and both take it.
 	e.mu.Lock()
+	if err := e.admitLocked(def); err != nil {
+		e.mu.Unlock()
+		return nil, err
+	}
 	e.instances[inst.ID] = inst
+	e.running[def.Name]++
+	e.runningTotal++
 	e.mu.Unlock()
 
 	go e.run(context.Background(), def, inst, args.CWD)
 	return inst, nil
+}
+
+// admitLocked reports whether a new instance of def may start, given the
+// workflow's own cap and the engine-wide cap. The caller must hold e.mu.
+// Returns an ErrConcurrencyLimit-wrapped error naming the cap that refused the
+// run, so the message a model sees says what to do about it.
+func (e *Engine) admitLocked(def *Workflow) error {
+	if limit := def.MaxConcurrent; limit > 0 && e.running[def.Name] >= limit {
+		return fmt.Errorf("%w: workflow %q allows %d concurrent run(s) and %d %s already running; wait for it to finish or cancel it (workflow_list to find the instance, workflow_cancel to stop it)",
+			ErrConcurrencyLimit, def.Name, limit, e.running[def.Name], isAre(e.running[def.Name]))
+	}
+	if limit := e.maxConcurrent(); limit > 0 && e.runningTotal >= limit {
+		return fmt.Errorf("%w: the workflow engine allows %d concurrent instance(s) across all workflows and %d %s already running; wait for one to finish or cancel one (workflow_list / workflow_cancel)",
+			ErrConcurrencyLimit, limit, e.runningTotal, isAre(e.runningTotal))
+	}
+	return nil
+}
+
+// maxConcurrent resolves the engine-wide cap. 0 (unset) falls back to the
+// default; a negative value means "no engine-wide cap", leaving only
+// per-workflow limits.
+func (e *Engine) maxConcurrent() int {
+	switch {
+	case e.config.MaxConcurrent > 0:
+		return e.config.MaxConcurrent
+	case e.config.MaxConcurrent < 0:
+		return 0
+	default:
+		return DefaultConfig().MaxConcurrent
+	}
+}
+
+// releaseSlot returns the concurrency slot a finished instance held. It is
+// deferred once per run so every exit path releases exactly one slot. Note that
+// cancellation is only observed between states, so a cancelled instance keeps
+// its slot until its in-flight step returns.
+func (e *Engine) releaseSlot(definition string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if n := e.running[definition]; n > 1 {
+		e.running[definition] = n - 1
+	} else {
+		delete(e.running, definition)
+	}
+	if e.runningTotal > 0 {
+		e.runningTotal--
+	}
+}
+
+// Running reports how many instances of the named workflow are currently
+// running (started and not yet finished). Pass an empty name for the total
+// across all definitions.
+func (e *Engine) Running(definition string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if definition == "" {
+		return e.runningTotal
+	}
+	return e.running[definition]
+}
+
+func isAre(n int) string {
+	if n == 1 {
+		return "is"
+	}
+	return "are"
 }
 
 // run is the per-instance step loop. It runs to terminal, failure, or
@@ -463,6 +557,7 @@ func (e *Engine) Start(ctx context.Context, args StartArgs) (*Instance, error) {
 // evaluating transitions.
 func (e *Engine) run(ctx context.Context, def *Workflow, inst *Instance, cwd string) {
 	defer e.persist(inst)
+	defer e.releaseSlot(inst.Definition)
 	for {
 		// Check for cancellation between states.
 		select {

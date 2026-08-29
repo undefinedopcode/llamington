@@ -242,6 +242,16 @@ type Workflow struct {
 	// periodic loop without an external scheduler owning it.
 	Reschedules []Reschedule `yaml:"reschedules"`
 
+	// MaxConcurrent caps how many instances of THIS workflow may run at the
+	// same time. When a Start would exceed the cap it fails immediately with
+	// ErrConcurrencyLimit rather than queueing — the caller decides whether to
+	// retry later or give up. 0 (the default) means no per-workflow cap, and
+	// runs are bounded only by the engine-wide Config.MaxConcurrent. A value of
+	// 1 makes the workflow a singleton, which is usually what a
+	// self-rescheduling periodic loop wants so a slow run can't pile up on top
+	// of its own next tick.
+	MaxConcurrent int `yaml:"max_concurrent"`
+
 	// Preamble, when non-empty, is prepended to every prompt action's rendered
 	// prompt before it is sent to the StepRunner. It is itself a text/template
 	// rendered against the instance ({{ .inputs.x }}, {{ .context.y }}). This
@@ -270,6 +280,9 @@ func (w *Workflow) Validate() error {
 	}
 	if len(w.States) == 0 {
 		return fmt.Errorf("workflow %q: no states defined", w.Name)
+	}
+	if w.MaxConcurrent < 0 {
+		return fmt.Errorf("workflow %q: max_concurrent must be non-negative (got %d)", w.Name, w.MaxConcurrent)
 	}
 	// Reschedule rules must each carry a schedule template; an empty When is a
 	// valid unconditional rule, but an empty schedule can never be scheduled.

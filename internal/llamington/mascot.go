@@ -8,33 +8,47 @@ import (
 )
 
 // The banner mascot: a lamington drawn with Unicode block elements — a
-// chocolate-coated cube with coconut showing through, a bright face, and two
-// stubby feet. It is authored once as a sub-pixel grid, two grid rows per
-// terminal row, and rendered two ways (mirroring image_render.go):
+// chocolate-coated cube with coconut showing through, a face of dark
+// chocolate eyes and smile, rosy cheeks, and cream flecks. It is authored
+// once as a sub-pixel grid, two grid rows per terminal row, and rendered two
+// ways (mirroring image_render.go):
 //
 //   - color profiles: every terminal cell is a half-block "▀" whose
 //     foreground paints the upper sub-pixel and whose background paints the
 //     lower one. That doubles the vertical resolution and lets one glyph
-//     carry two colors — chocolate coat against coconut, bright eyes on
-//     coat — the same trick the inline image preview uses.
+//     carry two colors — chocolate coat against cream, dark eyes on coat —
+//     the same trick the inline image preview uses.
 //   - Ascii profiles (no color): the grid collapses to one glyph per cell
 //     through a hand-mapped pair table onto the block ramp (█▓▒░▀▄▂), so the
 //     silhouette, eyes and mouth stay legible with zero color support.
 //
-// Class colors come from the theme palette so the mascot restyles with
-// /theme like the rest of the banner: coat = Warm (the old logo color),
-// coconut = theme background (dark dents on dark themes, white flakes on
-// light ones), eyes/mouth = theme foreground, transparency = the surface.
+// Class colors are fixed brand constants, not theme slots: a lamington is
+// chocolate brown with cream coconut regardless of /theme, and the old
+// theme-slot mapping painted coconut as the terminal background, which read
+// as dark dents on dark themes — backwards for coconut. Only transparency
+// stays theme-aware (it resolves to the chat surface, so the rounded corners
+// and feet gap still cut out to the conversation).
 
 // mascotClass is one sub-pixel class in the mascot grid.
 type mascotClass uint8
 
 const (
 	mascotNone  mascotClass = iota // transparent — shows the surface
-	mascotCoat                     // chocolate coating (theme Warm)
-	mascotFleck                    // coconut showing through (theme background)
-	mascotEye                      // bright eye pixel (theme foreground)
-	mascotMouth                    // bright mouth pixel (theme foreground)
+	mascotCoat                     // chocolate coating
+	mascotFleck                    // coconut showing through (cream)
+	mascotEye                      // dark eye pixel
+	mascotMouth                    // dark mouth pixel
+	mascotCheek                    // rosy cheek pixel
+)
+
+// Brand palette for the mascot. Fixed hex values (matching the reference
+// art the mascot was re-drawn from), shared by mascotPairStyles in
+// styles.go; transparency resolves to the theme surface instead.
+const (
+	mascotCoatHex  = "#4A2C1A" // chocolate
+	mascotFleckHex = "#FBF3E4" // coconut cream
+	mascotFaceHex  = "#2A1810" // eyes and mouth (dark chocolate)
+	mascotCheekHex = "#A85C60" // cheeks (rosy)
 )
 
 // mascotClassFromChar maps an authoring character to its grid class.
@@ -44,6 +58,7 @@ var mascotClassFromChar = map[byte]mascotClass{
 	'f': mascotFleck,
 	'o': mascotEye,
 	'm': mascotMouth,
+	'p': mascotCheek,
 }
 
 // Grid geometry: the mascot is mascotWidth cells wide and five terminal rows
@@ -53,103 +68,114 @@ const (
 	mascotGridRows = 10
 )
 
-// mascotBase is the body every mood shares: a rounded top edge, a band of
-// coconut flecks, the face band (sub-rows 3..7, patched per mood), the
-// bottom edge and the feet. Rows are authored as strings of class
-// characters (see mascotClassFromChar); the face band is left empty here and
-// filled in by mascotGrid.
+// mascotBase is the body every mood shares: a rounded top edge, cream
+// coconut flecks on the shoulders and chin, the face band (sub-rows 3..7,
+// patched per mood), and a rounded bottom edge — no feet, matching the
+// reference art. Rows are authored as strings of class characters (see
+// mascotClassFromChar); the face band is left empty here and filled in by
+// mascotGrid.
 var mascotBase = [mascotGridRows]string{
 	".CCCCCCC.", // rounded top edge
-	"CCfCCCfCC", // coconut flecks
-	"CCCCfCCCC", // forehead fleck
+	"CCfCCCfCC", // coconut flecks on the shoulders
+	"CfCCCCCCf", // flecks at the temples
 	"",          // face band start — sub-row 3
 	"",          // sub-row 4
 	"",          // sub-row 5
 	"",          // sub-row 6
 	"",          // face band end — sub-row 7
-	".CCCCCCC.", // bottom edge
-	".CC...CC.", // feet (with a gap between them)
+	"CCCCCCCCC", // plain coat
+	".CCCCCCC.", // rounded bottom edge — no feet, matching the reference
 }
 
 // mascotMood is one facial expression: the five face-band sub-rows that are
-// spliced over mascotBase. Eyes live at columns 1 and 7, the mouth around
-// column 4; 'o' marks eye pixels and 'm' mouth pixels, both bright. The
-// mouth class is separate from the eye class because the mono pair table
-// renders them differently: an eye is a light dot (░) while a mouth rides
-// low in its cell (▂▄) so a smile still dips in mono.
+// spliced over mascotBase. Eyes live at columns 2 and 6 (two wide), cheeks
+// at column 1 and 7 on sub-row 5, the mouth around column 4; 'o' marks eye
+// pixels, 'm' mouth pixels and 'p' cheek pixels. The reference face is:
+//
+//	CCECCCECC   tall eyes
+//	CCECCCECC
+//	CPCCCCCPC   cheeks
+//	CCCMCMCCC   smile corners (high)
+//	CWCCMCCWC   smile dip (low, flanked by chin flecks)
 type mascotMood struct {
 	name string
 	rows [5]string // face band, sub-rows 3..7
 }
 
-// mascotMoods mirrors the eight expressions the old banner faces had.
+// mascotMoods keeps the eight expressions the banner rotates through, all
+// re-authored on the reference geometry: 2×2 eyes at columns 2/6 on
+// sub-rows 3-4, cheeks at columns 1/7 on sub-row 5, and smiles whose
+// corners sit high (sub-row 6) and dip low (sub-row 7). Moods that leave
+// columns 1/7 of sub-row 7 free carry the reference's chin flecks there
+// (see happy). Tall-eyed moods (excited, cheerful) drop the cheeks so the
+// face doesn't crowd, and surprised trades them for brows.
 var mascotMoods = []mascotMood{
 	{
 		name: "happy",
-		rows: [5]string{
-			"CCCCCCCCC",
-			"CoCCCCCoC",
-			"CoCCCCCoC",
-			"CCCCmCCCC",
-			"CCCmmmCCC",
+		rows: [5]string{ // the reference face itself
+			"CCoCCCoCC",
+			"CCoCCCoCC",
+			"CpCCCCCpC",
+			"CCCmCmCCC", // smile corners, high
+			"CfCCmCCfC", // smile dip, low — flanked by chin flecks
 		},
 	},
 	{
 		name: "excited",
 		rows: [5]string{
-			"CoCCCCCoC", // tall eyes: top half pokes into sub-row 3
-			"CoCCCCCoC",
-			"CoCCCCCoC",
-			"CCmmmmmCC", // wide grin with upturned corners
+			"CCoCCCoCC", // tall eyes: three sub-rows
+			"CCoCCCoCC",
+			"CCoCCCoCC",
+			"CCmmmmmCC", // wide grin, corners up
 			"CCCmmmCCC",
 		},
 	},
 	{
 		name: "thinking",
 		rows: [5]string{
+			"CCoCCCoCC",
+			"CCoCCCoCC",
+			"CpCCCCCpC",
 			"CCCCCCCCC",
-			"CoCCCCCoC",
-			"CoCCCCCoC",
-			"CCCCCCCCC",
-			"CCCmmmCCC", // flat low mouth
+			"CfCmmmCfC", // flat low mouth between chin flecks
 		},
 	},
 	{
 		name: "focused",
 		rows: [5]string{
 			"CCCCCCCCC",
-			"CoCCCCCoC",
-			"CoCCCCCoC",
+			"CCoCCCoCC", // narrow one-row eyes
+			"CpCCCCCpC",
 			"CCCCCCCCC",
-			"CCCCmCCCC", // tiny mouth
+			"CfCCmCCfC", // tiny mouth
 		},
 	},
 	{
 		name: "cute",
 		rows: [5]string{
-			"CCCCCCCCC",
-			"CoCCCCCoC",
-			"CoCCCCCoC",
-			"CCCmCmCCC", // ω: bumps reach up at the sides…
-			"CCCCmCCCC", // …and dip in the middle
+			"CCoCCCoCC",
+			"CCoCCCoCC",
+			"CpCCCCCpC",
+			"CCCCmCCCC", // ω: bump reaches up in the middle…
+			"CCCmCmCCC", // …and the sides dip down
 		},
 	},
 	{
 		name: "cheerful",
 		rows: [5]string{
-			"CoCCCCCoC", // tall sparkly eyes
-			"CoCCCCCoC",
-			"CoCCCCCoC",
-			"CCCCmCCCC",
-			"CCCmmmCCC", // soft smile
+			"CCoCCCoCC", // tall sparkly eyes
+			"CCoCCCoCC",
+			"CCoCCCoCC",
+			"CCCCmCCCC", // soft middle-bump smile
+			"CCCmmmCCC",
 		},
 	},
 	{
 		name: "surprised",
 		rows: [5]string{
-			"CfCCCCCfC", // raised brows (flecks above the eyes)
-			"CoCCCCCoC",
-			"CoCCCCCoC",
+			"CCfCCCfCC", // raised brows (flecks above the eyes)
+			"CCoCCCoCC",
+			"CCoCCCoCC",
 			"CCCmmmCCC", // open mouth
 			"CCCmmmCCC",
 		},
@@ -158,25 +184,27 @@ var mascotMoods = []mascotMood{
 		name: "content",
 		rows: [5]string{
 			"CCCCCCCCC",
-			"CCCCCCCCC", // sleepy: eyes only in the lower halves
-			"CoCCCCCoC",
+			"CCfCCCfCC", // sleepy: eyes closed to cream lines
+			"CpCCCCCpC",
 			"CCCCmCCCC",
-			"CCCmmmCCC",
+			"CCCmmmCCC", // soft smile
 		},
 	},
 }
 
 // mascotMonoPairs maps a vertical pair of sub-pixel classes to the glyph
 // that best represents it without color, indexed [top][bottom]. Edges stay
-// crisp (▀/▄), the body reads solid (█), flecks soften it (▓/▒), eyes become
-// light dots (░) and mouths ride low (▂/▄) so a smile still dips.
-var mascotMonoPairs = [5][5]rune{
-	// top \ bottom:  none  coat  fleck  eye   mouth
-	/* none   */ {' ', '▄', '▄', '▄', '▄'},
-	/* coat   */ {'▀', '█', '▓', '▒', '▂'},
-	/* fleck  */ {'▀', '▓', '▒', '▒', '▒'},
-	/* eye    */ {'▀', '▒', '▒', '░', '░'},
-	/* mouth  */ {'▀', '▀', '▒', '░', '▄'},
+// crisp (▀/▄), the body reads solid (█), cream flecks lighten it (▓/▒), eyes
+// become dark dots in a light halo (░ over ▒), mouths ride low (▂/▄) so a
+// smile still dips, and cheeks read as a soft dapple (▒).
+var mascotMonoPairs = [6][6]rune{
+	// top \ bottom:  none  coat  fleck  eye   mouth  cheek
+	/* none   */ {' ', '▄', '▄', '▄', '▄', '▄'},
+	/* coat   */ {'▀', '█', '▓', '▒', '▂', '▓'},
+	/* fleck  */ {'▀', '▓', '▒', '▒', '▒', '▒'},
+	/* eye    */ {'▀', '▒', '▒', '░', '░', '▒'},
+	/* mouth  */ {'▀', '▀', '▒', '░', '▄', '▒'},
+	/* cheek  */ {'▀', '▓', '▒', '▒', '▒', '▒'},
 }
 
 // mascotGrid composes the base body with a mood's face band into a
@@ -222,7 +250,7 @@ func MascotArt(mood int, styles Styles, profile termenv.Profile) []string {
 // explicit fg+bg (the [none][none] pair is the surface), so no cell falls
 // through to whatever the previous span left behind; the surface audit
 // requires this, and a leaking background would fill the rounded corners.
-func mascotColoredRows(grid [][]mascotClass, table [5][5]lipgloss.Style) []string {
+func mascotColoredRows(grid [][]mascotClass, table [6][6]lipgloss.Style) []string {
 	rows := len(grid) / 2
 	out := make([]string, 0, rows)
 	for r := 0; r < rows; r++ {

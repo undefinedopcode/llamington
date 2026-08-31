@@ -486,10 +486,12 @@ type Styles struct {
 
 	// Mascot is the derived style table the banner mascot's half-block
 	// renderer indexes: one fg+bg pair per (top, bottom) sub-pixel class
-	// pair, in the class order of mascot.go (none, coat, fleck, eye, mouth).
-	// It is built once per BuildStyles so renderBanner never constructs a
-	// raw style at render time.
-	Mascot [5][5]lipgloss.Style
+	// pair, in the class order of mascot.go (none, coat, fleck, eye, mouth,
+	// cheek). It is built once per BuildStyles so renderBanner never
+	// constructs a raw style at render time. The class colors are fixed
+	// brand hexes (see mascot.go) — the mascot does not restyle with
+	// /theme; only transparency resolves to the theme surface.
+	Mascot [6][6]lipgloss.Style
 
 	// ChromaStyle is the chroma syntax-highlighting style name for this theme
 	// (used for both inline code fences via glamour and diff/code highlighting).
@@ -517,30 +519,33 @@ func fg(hex string) lipgloss.Style {
 // mascotPairStyles builds the mascot's per-cell style table: for each
 // (top, bottom) sub-pixel class pair it returns the half-block cell style —
 // foreground = the upper sub-pixel's color, background = the lower one's.
-// Transparent pixels resolve to the surface background so cut-outs show the
-// chat surface. Kept next to the other constructors in styles.go so the
-// raw lipgloss construction stays inside the sanctioned file.
-func mascotPairStyles(t Theme, s Surface) [5][5]lipgloss.Style {
-	// mascotClassColor maps a class to its palette hex; transparency uses the
-	// surface background so rounded corners and the feet gap show the chat.
-	colorHex := func(c mascotClass, surfaceBg string) string {
+// Class colors are the fixed brand hexes from mascot.go (chocolate coat,
+// cream coconut, dark face, rosy cheeks) so the mascot looks like a
+// lamington on every theme; only transparency falls back to the surface
+// background so cut-outs show the chat surface. Kept next to the other
+// constructors in styles.go so the raw lipgloss construction stays inside
+// the sanctioned file.
+func mascotPairStyles(s Surface) [6][6]lipgloss.Style {
+	colorHex := func(c mascotClass) string {
 		switch c {
 		case mascotCoat:
-			return t.Warm
+			return mascotCoatHex
 		case mascotFleck:
-			return t.Bg
+			return mascotFleckHex
 		case mascotEye, mascotMouth:
-			return t.Fg
+			return mascotFaceHex
+		case mascotCheek:
+			return mascotCheekHex
 		default:
-			return surfaceBg
+			return s.Bg
 		}
 	}
-	var table [5][5]lipgloss.Style
-	for top := range 5 {
-		for bottom := range 5 {
+	var table [6][6]lipgloss.Style
+	for top := range 6 {
+		for bottom := range 6 {
 			table[top][bottom] = lipgloss.NewStyle().
-				Foreground(lipgloss.Color(colorHex(mascotClass(top), s.Bg))).
-				Background(lipgloss.Color(colorHex(mascotClass(bottom), s.Bg)))
+				Foreground(lipgloss.Color(colorHex(mascotClass(top)))).
+				Background(lipgloss.Color(colorHex(mascotClass(bottom))))
 		}
 	}
 	return table
@@ -662,7 +667,7 @@ func BuildStyles(t Theme) Styles {
 		BannerTip:     fg(t.Warm),
 		BannerBox:     lipgloss.NewStyle().Padding(0, 1),
 
-		Mascot: mascotPairStyles(t, Surface{Fg: t.Fg, Bg: t.Bg}),
+		Mascot: mascotPairStyles(Surface{Fg: t.Fg, Bg: t.Bg}),
 
 		// Plan dialog. Step titles reuse the semantic tool colors: done steps
 		// fade to muted, the active step takes the warm accent + bold (matching

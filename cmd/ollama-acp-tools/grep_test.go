@@ -260,3 +260,90 @@ func TestHandleGrepNoCapNotice(t *testing.T) {
 		t.Errorf("small result should not carry a truncation notice: %q", text)
 	}
 }
+
+// TestHandleGrepSingleFile verifies that passing a file path (rather than a
+// directory) searches just that file instead of erroring with "path is not a
+// directory". This is the most common grep misuse observed in transcripts.
+func TestHandleGrepSingleFile(t *testing.T) {
+	dir := t.TempDir()
+	content := "alpha\nMATCH\nbeta\nMATCH\ngamma\n"
+	p := writeTestFile(t, dir, "f.txt", content)
+
+	req := mcp.CallToolRequest{}
+	req.Params.Arguments = map[string]any{
+		"pattern": "MATCH",
+		"path":    p,
+	}
+	t.Setenv("ACP_SESSION_CWD", dir)
+
+	result, err := handleGrep(context.Background(), req)
+	if err != nil {
+		t.Fatalf("handleGrep: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("unexpected error result for single-file path: %+v", result)
+	}
+	text := result.Content[0].(mcp.TextContent).Text
+	if strings.Contains(text, "not a directory") {
+		t.Errorf("single-file grep should not report 'not a directory': %s", text)
+	}
+	// Two matches on lines 2 and 4.
+	if strings.Count(text, "MATCH") != 2 {
+		t.Errorf("expected 2 match lines, got %d:\n%s", strings.Count(text, "MATCH"), text)
+	}
+	if !strings.Contains(text, ":2:") || !strings.Contains(text, ":4:") {
+		t.Errorf("expected line markers :2: and :4:, got:\n%s", text)
+	}
+}
+
+// TestHandleGrepSingleFileNoMatch confirms a single-file search with no hits
+// returns "No matches found" rather than an error.
+func TestHandleGrepSingleFileNoMatch(t *testing.T) {
+	dir := t.TempDir()
+	p := writeTestFile(t, dir, "f.txt", "nothing here\n")
+
+	req := mcp.CallToolRequest{}
+	req.Params.Arguments = map[string]any{
+		"pattern": "MATCH",
+		"path":    p,
+	}
+	t.Setenv("ACP_SESSION_CWD", dir)
+
+	result, err := handleGrep(context.Background(), req)
+	if err != nil {
+		t.Fatalf("handleGrep: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("unexpected error result: %+v", result)
+	}
+	text := result.Content[0].(mcp.TextContent).Text
+	if text != "No matches found" {
+		t.Errorf("want 'No matches found', got: %s", text)
+	}
+}
+
+// TestHandleGrepSingleFileCountMode checks output_mode=count works for a file path.
+func TestHandleGrepSingleFileCountMode(t *testing.T) {
+	dir := t.TempDir()
+	p := writeTestFile(t, dir, "f.txt", "x\nx\ny\nx\n")
+
+	req := mcp.CallToolRequest{}
+	req.Params.Arguments = map[string]any{
+		"pattern":     "x",
+		"path":        p,
+		"output_mode": "count",
+	}
+	t.Setenv("ACP_SESSION_CWD", dir)
+
+	result, err := handleGrep(context.Background(), req)
+	if err != nil {
+		t.Fatalf("handleGrep: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("unexpected error result: %+v", result)
+	}
+	text := result.Content[0].(mcp.TextContent).Text
+	if !strings.Contains(text, ":3") {
+		t.Errorf("expected count of 3, got: %s", text)
+	}
+}

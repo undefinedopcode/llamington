@@ -332,7 +332,7 @@ func handleGlob(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 func grepTool() mcp.Tool {
 	return mcp.Tool{
 		Name:        "grep",
-		Description: "Search inside files for text matching a regex pattern. Searches recursively, respects .gitignore. Default output shows matching lines with file:line:content format. Use context/before/after to show surrounding lines, and multiline=true to match across line boundaries.",
+		Description: "Search inside files for text matching a regex pattern. Searches recursively, respects .gitignore. Default output shows matching lines with file:line:content format. Use context/before/after to show surrounding lines, and multiline=true to match across line boundaries. The path argument may be a file (searches just that file) or a directory (searches recursively).",
 		InputSchema: mcp.ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
@@ -342,7 +342,7 @@ func grepTool() mcp.Tool {
 				},
 				"path": map[string]any{
 					"type":        "string",
-					"description": "Directory to search in (optional, defaults to session directory)",
+					"description": "File or directory to search in (optional, defaults to session directory). When given a file, searches just that file; when given a directory, searches it recursively.",
 				},
 				"glob": map[string]any{
 					"type":        "string",
@@ -458,95 +458,115 @@ func handleGrep(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 	if err != nil {
 		return errorResult(fmt.Sprintf("path does not exist: %s", basePath)), nil
 	}
-	if !info.IsDir() {
-		return errorResult(fmt.Sprintf("path is not a directory: %s", basePath)), nil
-	}
-
-	// Make base path absolute
-	absBase, err := filepath.Abs(basePath)
-	if err != nil {
-		return errorResult(fmt.Sprintf("failed to resolve path: %v", err)), nil
-	}
-
-	// stack holds the .gitignore files active at the current point in the walk,
-	// pushed on directory entry and popped on leave, so nested .gitignore files
-	// (e.g. frontend/.gitignore) are honored with their patterns scoped to their
-	// own subdirectory, exactly as git does.
-	stack := newIgnoreStack()
-
-	// Walk directory and search files
+	// results is populated either by searching a single file (when path points
+	// at a regular file) or by walking a directory tree below.
 	var results []grepResult
 
-	err = filepath.WalkDir(absBase, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return nil // Skip files we can't access
+	if !info.IsDir() {
+		// path is a regular file: search it directly. Many callers pass a file
+		// path expecting per-file grep, so honor that instead of erroring.
+		absPath, aerr := filepath.Abs(basePath)
+		if aerr != nil {
+			return errorResult(fmt.Sprintf("failed to resolve path: %v", aerr)), nil
 		}
-
-		// Get relative path for the glob filter below.
-		relPath, _ := filepath.Rel(absBase, path)
-
-		stack.popNonAncestors(path)
-
-		// Prune ignored directories DURING traversal so large ignored trees
-		// (e.g. node_modules) are never descended into. .git is always skipped;
-		// directories matched by any active .gitignore (root or nested) are
-		// skipped with SkipDir. Pruned directories are never entered, so a nested
-		// negation cannot re-include a path beneath a higher-level exclusion (git
-		// has the same limitation).
-		if d.IsDir() {
-			if d.Name() == ".git" {
-				return filepath.SkipDir
-			}
-			if path != absBase && stack.ignored(path, true) {
-				return filepath.SkipDir
-			}
-			// Push this directory's own .gitignore (if any) for its descendants.
-			stack.push(path)
-			return nil
+		// Skip binary files (like `grep -I`), matching the directory-walk path.
+		if binary, berr := isBinaryFile(absPath); berr == nil && binary {
+			return textResult("No matches found"), nil
 		}
-
-		// Check gitignore for files
-		if stack.ignored(path, false) {
-			return nil
+		matches, lines, serr := searchFile(absPath, re, multiline, wantContext)
+		if serr != nil || len(matches) == 0 {
+			return textResult("No matches found"), nil
 		}
-
-		// Apply glob filter if specified
-		if globPattern != "" {
-			matched, err := doublestar.PathMatch(globPattern, relPath)
-			if err != nil || !matched {
-				// Also try matching just the filename for simple patterns
-				matched, _ = doublestar.PathMatch(globPattern, d.Name())
-				if !matched {
-					return nil
-				}
-			}
-		}
-
-		// Skip binary files (like `grep -I`): matching against them produces
-		// noise, and their long/NUL-laden lines can trip the scanner.
-		if binary, berr := isBinaryFile(path); berr == nil && binary {
-			return nil
-		}
-
-		// Search file contents. When context is requested the searcher returns
-		// the full slice of file lines alongside the matches so the formatter
-		// can print surrounding lines.
-		matches, lines, err := searchFile(path, re, multiline, wantContext)
-		if err != nil || len(matches) == 0 {
-			return nil
-		}
-
 		results = append(results, grepResult{
-			path:    path,
+			path:    absPath,
 			lines:   lines,
 			matches: matches,
 		})
+	} else {
+		// Make base path absolute
+		absBase, err := filepath.Abs(basePath)
+		if err != nil {
+			return errorResult(fmt.Sprintf("failed to resolve path: %v", err)), nil
+		}
 
-		return nil
-	})
+		// stack holds the .gitignore files active at the current point in the walk,
+		// pushed on directory entry and popped on leave, so nested .gitignore files
+		// (e.g. frontend/.gitignore) are honored with their patterns scoped to their
+		// own subdirectory, exactly as git does.
+		stack := newIgnoreStack()
 
-	if err != nil {
-		return errorResult(fmt.Sprintf("error walking directory: %v", err)), nil
+		// Walk directory and search files
+		err = filepath.WalkDir(absBase, func(path string, d os.DirEntry, err error) error {
+			if err != nil {
+				return nil // Skip files we can't access
+			}
+
+			// Get relative path for the glob filter below.
+			relPath, _ := filepath.Rel(absBase, path)
+
+			stack.popNonAncestors(path)
+
+			// Prune ignored directories DURING traversal so large ignored trees
+			// (e.g. node_modules) are never descended into. .git is always skipped;
+			// directories matched by any active .gitignore (root or nested) are
+			// skipped with SkipDir. Pruned directories are never entered, so a nested
+			// negation cannot re-include a path beneath a higher-level exclusion (git
+			// has the same limitation).
+			if d.IsDir() {
+				if d.Name() == ".git" {
+					return filepath.SkipDir
+				}
+				if path != absBase && stack.ignored(path, true) {
+					return filepath.SkipDir
+				}
+				// Push this directory's own .gitignore (if any) for its descendants.
+				stack.push(path)
+				return nil
+			}
+
+			// Check gitignore for files
+			if stack.ignored(path, false) {
+				return nil
+			}
+
+			// Apply glob filter if specified
+			if globPattern != "" {
+				matched, err := doublestar.PathMatch(globPattern, relPath)
+				if err != nil || !matched {
+					// Also try matching just the filename for simple patterns
+					matched, _ = doublestar.PathMatch(globPattern, d.Name())
+					if !matched {
+						return nil
+					}
+				}
+			}
+
+			// Skip binary files (like `grep -I`): matching against them produces
+			// noise, and their long/NUL-laden lines can trip the scanner.
+			if binary, berr := isBinaryFile(path); berr == nil && binary {
+				return nil
+			}
+
+			// Search file contents. When context is requested the searcher returns
+			// the full slice of file lines alongside the matches so the formatter
+			// can print surrounding lines.
+			matches, lines, err := searchFile(path, re, multiline, wantContext)
+			if err != nil || len(matches) == 0 {
+				return nil
+			}
+
+			results = append(results, grepResult{
+				path:    path,
+				lines:   lines,
+				matches: matches,
+			})
+
+			return nil
+		})
+
+		if err != nil {
+			return errorResult(fmt.Sprintf("error walking directory: %v", err)), nil
+		}
 	}
 
 	// Format output based on mode

@@ -317,6 +317,15 @@ func (p *ClaudeCodeProvider) ensureStarted(ctx context.Context, systemPrompt str
 	return nil
 }
 
+// Model returns the model name passed to claude's --model flag. Empty means
+// claude's CLI default. Read under the mutex so it is safe to call
+// concurrently with a running turn.
+func (p *ClaudeCodeProvider) Model() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.opts.Model
+}
+
 // wantsPerm reports whether the running session was set up with the permission
 // bridge (a non-nil permListener).
 func (p *ClaudeCodeProvider) wantsPerm() bool { return p.permListener != nil }
@@ -867,10 +876,10 @@ func (p *ClaudeCodeProvider) ensureStartedLocked(ctx context.Context, systemProm
 	return nil
 }
 
-// modelSpec strips any "claude:" / "claude-code:" prefix from a model spec and
-// returns the model name to pass to --model. Empty result means "use claude's
-// default".
-func claudeModelSpec(modelSpec string) string {
+// ClaudeModelSpec strips any "claude:" / "claude-code:" prefix from a model
+// spec and returns the model name to pass to --model. Empty result means "use
+// claude's default".
+func ClaudeModelSpec(modelSpec string) string {
 	for _, p := range []string{"claude-code:", "claude:"} {
 		if strings.HasPrefix(modelSpec, p) {
 			return strings.TrimPrefix(modelSpec, p)

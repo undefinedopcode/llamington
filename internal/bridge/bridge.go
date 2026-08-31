@@ -822,6 +822,17 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 		if b.claudeCodeConfig != nil {
 			opts = *b.claudeCodeConfig
 		}
+		// The model spec's "claude:"/"claude-code:" prefix routes to this
+		// provider; the remainder is the model name claude should run. The
+		// factory (agent.NewProvider) does this via ClaudeModelSpec, but the
+		// bridge bypasses it to inject the configured options — so thread the
+		// model through here too, or claude silently runs its CLI default. The
+		// active model spec wins over any configured opts.Model; a bare
+		// "claude:" spec (empty after stripping) falls back to the config
+		// default, if any, else claude's CLI default.
+		if m := agent.ClaudeModelSpec(b.model); m != "" {
+			opts.Model = m
+		}
 		if opts.WorkingDir == "" {
 			opts.WorkingDir = sess.CWD
 		}
@@ -3262,12 +3273,19 @@ func (b *Bridge) SwitchModel(sess *session.Session, modelSpec string) (string, e
 	}
 
 	// Build the new provider. For Claude Code specs, mirror SetupSession's
-	// construction so the CLI provider gets its configured options.
+	// construction so the CLI provider gets its configured options — including
+	// the model name from the spec (so --model is passed, not the CLI default).
 	var provider agent.Provider
 	if isClaudeCodeModel(m.Model) {
 		opts := agent.ClaudeCodeOptions{}
 		if b.claudeCodeConfig != nil {
 			opts = *b.claudeCodeConfig
+		}
+		// Model: the spec after the "claude:"/"claude-code:" prefix, so claude
+		// gets --model. The spec wins over any configured opts.Model; a bare
+		// "claude:" spec falls back to the config default, else CLI default.
+		if cm := agent.ClaudeModelSpec(m.Model); cm != "" {
+			opts.Model = cm
 		}
 		if opts.WorkingDir == "" && sess != nil {
 			opts.WorkingDir = sess.CWD

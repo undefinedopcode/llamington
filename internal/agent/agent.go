@@ -499,6 +499,12 @@ func (a *Agent) Model() string {
 	return a.model
 }
 
+// Provider returns the agent's underlying provider (e.g. to inspect the
+// concrete type or its provider-specific configuration after a SwitchModel).
+func (a *Agent) Provider() Provider {
+	return a.provider
+}
+
 // SetModel changes the model (preserves conversation history).
 func (a *Agent) SetModel(model string) {
 	a.model = model

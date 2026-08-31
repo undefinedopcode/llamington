@@ -64,7 +64,7 @@ func NewProvider(modelSpec, providerURL, apiKey string) (Provider, error) {
 	switch {
 	case strings.HasPrefix(modelSpec, "claude:") || strings.HasPrefix(modelSpec, "claude-code:"):
 		return NewClaudeCodeProvider(ClaudeCodeOptions{
-			Model: claudeModelSpec(modelSpec),
+			Model: ClaudeModelSpec(modelSpec),
 		}), nil
 	}
 

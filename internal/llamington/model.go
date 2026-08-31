@@ -200,12 +200,14 @@ type Model struct {
 	// Track if banner has been shown
 	bannerShown bool
 
-	// Banner random state. The mascot mood and tip are chosen once when a
-	// banner marker is created so the banner stays stable across re-renders
-	// (keystrokes, resize, /theme); styling and wrapping are then applied
-	// fresh from the current theme/width inside renderChat.
-	bannerMood int
-	bannerTip  string
+	// Banner random state. The face, tip and sprinkle rows are chosen once
+	// when a banner marker is created so the banner stays stable across
+	// re-renders (keystrokes, resize, /theme); styling and wrapping are then
+	// applied fresh from the current theme/width inside renderChat.
+	bannerFace  string
+	bannerTip   string
+	bannerLine2 string
+	bannerLine4 string
 
 	// Custom commands loaded from .llamington/commands/
 	customCommands []CustomCommand

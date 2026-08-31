@@ -472,12 +472,22 @@ func (m Model) formatConnectionError(err error) string {
 	return b.String()
 }
 
-// initBannerState chooses the banner's random elements (mascot mood, tip)
-// once. It is called whenever a banner marker is added to the chat so those
-// elements stay fixed while the banner restyles/rewraps on /theme and
-// resize.
+// initBannerState chooses the banner's random elements (face, tip, and the two
+// sprinkle rows) once. It is called whenever a banner marker is added to the
+// chat so those elements stay fixed while the banner restyles/rewraps on
+// /theme and resize.
 func (m *Model) initBannerState() {
-	m.bannerMood = rand.Intn(len(mascotMoods))
+	faces := []string{
+		"◠  ‿  ◠", // happy
+		"◉  ◡  ◉", // excited
+		"◠  _  ◠", // thinking
+		"●  ◕  ●", // focused
+		"◠  ω  ◠", // cute
+		"◕  ‿  ◕", // cheerful
+		"◉  ◠  ◉", // surprised
+		"◠  ▽  ◠", // content
+	}
+	m.bannerFace = faces[rand.Intn(len(faces))]
 
 	tips := []string{
 		"Press Ctrl+O to switch models",
@@ -492,6 +502,13 @@ func (m *Model) initBannerState() {
 		"Use /tasks to check background operations",
 	}
 	m.bannerTip = tips[rand.Intn(len(tips))]
+
+	// Uniform coconut texture (no random spots).
+	sprinkleRow := func() string {
+		return "│░░░░░░░░░│"
+	}
+	m.bannerLine2 = sprinkleRow()
+	m.bannerLine4 = sprinkleRow()
 }
 
 // bannerMessage seeds the banner's random state and returns the role-only chat
@@ -505,18 +522,23 @@ func (m *Model) bannerMessage() ChatMessage {
 func (m Model) renderBanner() string {
 	// Fall back to freshly generated state if a banner marker predates the
 	// stored state (e.g. a resumed session before initBannerState ran).
-	// bannerMood's zero value is a valid mood, so the empty tip is the
-	// "never seeded" sentinel.
-	mood := m.bannerMood
+	face := m.bannerFace
+	line2 := m.bannerLine2
+	line4 := m.bannerLine4
 	tip := m.bannerTip
-	if tip == "" {
+	if face == "" {
 		m.initBannerState()
-		mood, tip = m.bannerMood, m.bannerTip
+		face, line2, line4, tip = m.bannerFace, m.bannerLine2, m.bannerLine4, m.bannerTip
 	}
 
-	// Pixel mascot: a lamington cube drawn with block elements, half-block
-	// colored on color terminals and ramp art on mono ones (see mascot.go).
-	logoLines := MascotArt(mood, m.styles, lipgloss.ColorProfile())
+	// Cute lamington ASCII art - a happy chocolate-coated coconut cube
+	logoLines := []string{
+		"╭─────────╮",
+		line2,
+		"│ " + face + " │",
+		line4,
+		"╰─O─────O─╯",
+	}
 
 	logoStyle := m.styles.BannerLogo
 	title := m.styles.BannerTitle.Render("Llamington")

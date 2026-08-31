@@ -484,13 +484,6 @@ type Styles struct {
 	BannerTip     lipgloss.Style // rotating tip line
 	BannerBox     lipgloss.Style // layout box around the banner
 
-	// Mascot is the derived style table the banner mascot's half-block
-	// renderer indexes: one fg+bg pair per (top, bottom) sub-pixel class
-	// pair, in the class order of mascot.go (none, coat, fleck, eye, mouth).
-	// It is built once per BuildStyles so renderBanner never constructs a
-	// raw style at render time.
-	Mascot [5][5]lipgloss.Style
-
 	// ChromaStyle is the chroma syntax-highlighting style name for this theme
 	// (used for both inline code fences via glamour and diff/code highlighting).
 	// It is always a name registered in the chroma v2 styles registry; see
@@ -512,38 +505,6 @@ type Styles struct {
 // so BuildStyles is the single place that touches lipgloss color primitives.
 func fg(hex string) lipgloss.Style {
 	return lipgloss.NewStyle().Foreground(lipgloss.Color(hex))
-}
-
-// mascotPairStyles builds the mascot's per-cell style table: for each
-// (top, bottom) sub-pixel class pair it returns the half-block cell style —
-// foreground = the upper sub-pixel's color, background = the lower one's.
-// Transparent pixels resolve to the surface background so cut-outs show the
-// chat surface. Kept next to the other constructors in styles.go so the
-// raw lipgloss construction stays inside the sanctioned file.
-func mascotPairStyles(t Theme, s Surface) [5][5]lipgloss.Style {
-	// mascotClassColor maps a class to its palette hex; transparency uses the
-	// surface background so rounded corners and the feet gap show the chat.
-	colorHex := func(c mascotClass, surfaceBg string) string {
-		switch c {
-		case mascotCoat:
-			return t.Warm
-		case mascotFleck:
-			return t.Bg
-		case mascotEye, mascotMouth:
-			return t.Fg
-		default:
-			return surfaceBg
-		}
-	}
-	var table [5][5]lipgloss.Style
-	for top := range 5 {
-		for bottom := range 5 {
-			table[top][bottom] = lipgloss.NewStyle().
-				Foreground(lipgloss.Color(colorHex(mascotClass(top), s.Bg))).
-				Background(lipgloss.Color(colorHex(mascotClass(bottom), s.Bg)))
-		}
-	}
-	return table
 }
 
 // BuildStyles derives the full style set from a palette. This is the single
@@ -661,8 +622,6 @@ func BuildStyles(t Theme) Styles {
 		BannerDir:     fg(t.Green),
 		BannerTip:     fg(t.Warm),
 		BannerBox:     lipgloss.NewStyle().Padding(0, 1),
-
-		Mascot: mascotPairStyles(t, Surface{Fg: t.Fg, Bg: t.Bg}),
 
 		// Plan dialog. Step titles reuse the semantic tool colors: done steps
 		// fade to muted, the active step takes the warm accent + bold (matching

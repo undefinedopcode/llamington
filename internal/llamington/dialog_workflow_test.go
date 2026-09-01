@@ -462,7 +462,7 @@ func TestWorkflowDetailWindowsLongHistory(t *testing.T) {
 	if rows := len(strings.Split(out, "\n")); rows > m.height {
 		t.Errorf("detail view is %d rows tall in a %d-row terminal", rows, m.height)
 	}
-	for _, want := range []string{"↑ ", "60. s60", "── step 60 · s60", "[Enter] Open output"} {
+	for _, want := range []string{"↑ ", "60. s60", "── step 60 · s60", "[Enter] Output"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("render at the tail is missing %q:\n%s", want, out)
 		}
@@ -684,5 +684,82 @@ func TestWorkflowCancel(t *testing.T) {
 	}
 	if d.rowCount() != 1 {
 		t.Errorf("cancelled instance still shows an in-flight row: %d rows", d.rowCount())
+	}
+}
+
+// TestWorkflowContextPane covers the inputs/context reader: [c] opens it
+// with both bags pretty-printed and sorted, strings shown as themselves and
+// structures as indented JSON; [y] has the plain text; a refresh while it is
+// open picks up a new context key; Esc returns to the step list.
+func TestWorkflowContextPane(t *testing.T) {
+	inst := sampleInstance()
+	inst.Inputs = map[string]any{"target": "main"}
+	inst.Context = map[string]any{
+		"findings": []string{"a", "b"},
+		"note":     "short",
+		"count":    2,
+	}
+	store := newFakeWorkflowStore(inst)
+	m := testModel(t, Stores{Workflows: store})
+	d := openWorkflowDetail(t, &m)
+
+	d.Update(m, runeKey("c"))
+	if !d.OutputOpen || d.readerKind != readerContext {
+		t.Fatalf("[c] did not open the context pane: open=%v kind=%v", d.OutputOpen, d.readerKind)
+	}
+	doc := ansi.Strip(strings.Join(d.OutputLines, "\n"))
+	for _, want := range []string{"Inputs (1)", "target: main", "Context (3)", "count: 2", "findings:", `  "a",`, "note: short"} {
+		if !strings.Contains(doc, want) {
+			t.Errorf("context pane is missing %q:\n%s", want, doc)
+		}
+	}
+	if strings.Index(doc, "count:") > strings.Index(doc, "findings:") || strings.Index(doc, "findings:") > strings.Index(doc, "note:") {
+		t.Errorf("keys should be sorted:\n%s", doc)
+	}
+	if !strings.Contains(d.OutputText, "target: main") || strings.Contains(d.OutputText, "\x1b[") {
+		t.Errorf("copy text should be plain: %q", d.OutputText)
+	}
+	if out := ansi.Strip(d.Render(m)); !strings.Contains(out, "review-changes · wf_sample0… · context") {
+		t.Errorf("reader title should name the pane:\n%s", out)
+	}
+	if d.listCursor().Total != 0 || !d.scrollBy(m, 1) {
+		t.Error("the context pane should scroll like a document, not a list")
+	}
+
+	inst.Context["summary"] = "all good"
+	d.Update(m, runeKey("r"))
+	if doc := ansi.Strip(strings.Join(d.OutputLines, "\n")); !strings.Contains(doc, "summary: all good") {
+		t.Errorf("refresh did not update the open pane:\n%s", doc)
+	}
+
+	d.Update(m, key(tea.KeyEsc))
+	if d.OutputOpen || d.DetailID == "" {
+		t.Error("Esc should return to the step list")
+	}
+
+	// Nothing in either bag: a placeholder rather than an empty document.
+	inst.Inputs, inst.Context = nil, nil
+	d.Update(m, runeKey("r"))
+	d.Update(m, runeKey("c"))
+	if doc := ansi.Strip(strings.Join(d.OutputLines, "\n")); !strings.Contains(doc, "no inputs or context") {
+		t.Errorf("empty bags should show a placeholder:\n%s", doc)
+	}
+}
+
+// TestFormatContextValue pins the value rendering rules.
+func TestFormatContextValue(t *testing.T) {
+	for _, tc := range []struct {
+		in   any
+		want string
+	}{
+		{"plain text", "plain text"},
+		{nil, "null"},
+		{3, "3"},
+		{true, "true"},
+		{map[string]any{"k": 1}, "{\n  \"k\": 1\n}"},
+	} {
+		if got := formatContextValue(tc.in); got != tc.want {
+			t.Errorf("formatContextValue(%v) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }

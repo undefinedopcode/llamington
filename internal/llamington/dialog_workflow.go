@@ -2,6 +2,7 @@ package llamington
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -28,14 +29,17 @@ type WorkflowDialog struct {
 	Detail      *workflows.Instance
 	SelectedRow int // step row in the detail view
 
-	// Output reader: one step's captured output as a scrollable document.
-	// The detail view can only afford a few lines per step, and a step's
-	// result is routinely a page of prose or JSON — before this the only
-	// way to read it was to have the agent call workflow_status, which
-	// truncates it too. OutputOpen == false means the step list is showing.
+	// Reader: a scrollable document over the detail view — one step's
+	// captured output, or the instance's inputs and context bags. The
+	// detail view can only afford a few lines per step, and a step's result
+	// is routinely a page of prose or JSON — before this the only way to
+	// read it was to have the agent call workflow_status, which truncates
+	// it too. OutputOpen == false means the step list is showing.
 	OutputOpen   bool
-	OutputRow    int      // history index the reader is showing
+	readerKind   readerKind
+	OutputRow    int      // history index the reader is showing (readerStep)
 	OutputLines  []string // wrapped document, one terminal line per entry
+	OutputText   string   // the document as plain text, for [y]
 	OutputScroll int
 	outputWidth  int // wrap width the lines were built at, for resize
 
@@ -158,6 +162,11 @@ func (m *Model) refreshWorkflowDialog() {
 				d.SelectedRow = d.rowCount() - 1
 			}
 			d.SelectedRow = clampIndex(d.SelectedRow, d.rowCount())
+			if d.OutputOpen && d.readerKind == readerContext {
+				// The context bag grows as steps land; keep an open pane
+				// current rather than showing a stale snapshot.
+				d.wrapOutput(*m)
+			}
 		}
 	}
 }
@@ -409,6 +418,8 @@ func (d *WorkflowDialog) updateDetail(m Model, msg tea.KeyMsg) (tea.Model, tea.C
 			m.refreshWorkflowDialog()
 		case "x":
 			d.askCancel()
+		case "c":
+			d.openContext(m)
 		}
 	}
 	return m, m.listenForMessages()
@@ -528,7 +539,7 @@ func (d *WorkflowDialog) renderDetail(m Model) string {
 		b.WriteString(ctxLine + "\n")
 	}
 
-	b.WriteString("\n" + d.hints(m, "[↑/↓] Step  [Enter] Open output  [x] Cancel  [r] Refresh  [Esc] Back"))
+	b.WriteString("\n" + d.hints(m, "[↑/↓] Step  [Enter] Output  [c] Context  [x] Cancel  [r] Refresh  [Esc] Back"))
 	return m.styles.DialogBox.Width(m.dialogBoxWidthCapped(dialogReferenceCap)).Render(b.String())
 }
 
@@ -686,20 +697,122 @@ func (d *WorkflowDialog) openOutput(m Model) {
 		return
 	}
 	d.OutputRow = clampIndex(d.SelectedRow, len(hist))
+	d.readerKind = readerStep
 	d.OutputOpen = true
 	d.OutputScroll = 0
 	d.wrapOutput(m)
 }
 
-// wrapOutput (re)builds the reader's lines from the step it is showing at the
+// readerKind is what the reader is showing.
+type readerKind int
+
+const (
+	readerStep    readerKind = iota // one step's error and captured output
+	readerContext                   // the instance's inputs and context bags
+)
+
+// what names the document for the copy confirmation.
+func (k readerKind) what() string {
+	if k == readerContext {
+		return "workflow context"
+	}
+	return "step output"
+}
+
+// openContext opens the reader on the instance's inputs and context bags.
+func (d *WorkflowDialog) openContext(m Model) {
+	if d.Detail == nil {
+		return
+	}
+	d.readerKind = readerContext
+	d.OutputOpen = true
+	d.OutputScroll = 0
+	d.wrapOutput(m)
+}
+
+// wrapOutput (re)builds the reader's lines for whatever it is showing at the
 // current width, recording the width so renderOutput can tell when a resize
 // has made the cache stale. A resize doesn't route through the dialog's
 // Update, so the render is the only place that can notice.
 func (d *WorkflowDialog) wrapOutput(m Model) {
 	width := m.workflowReaderWidth()
-	step := d.Detail.History[d.OutputRow]
-	d.OutputLines = stepOutputLines(m, step, width)
+	switch d.readerKind {
+	case readerContext:
+		d.OutputLines, d.OutputText = contextLines(m, d.Detail, width)
+	default:
+		step := d.Detail.History[d.OutputRow]
+		d.OutputLines = stepOutputLines(m, step, width)
+		d.OutputText = step.Captured
+	}
 	d.outputWidth = width
+}
+
+// contextLines renders an instance's inputs and context bags as a document:
+// a section per bag, each key in sorted order with its value pretty-printed
+// (strings as themselves, everything else as indented JSON) and wrapped to
+// the column. Captured step results land in the context bag, so this is where
+// a workflow's actual products are read — the one-line summary under the
+// step list only ever showed the first thirty characters of each. The plain
+// text alongside is what [y] copies.
+func contextLines(m Model, inst *workflows.Instance, width int) (lines []string, text string) {
+	var plain strings.Builder
+	section := func(name string, bag map[string]any) {
+		if len(bag) == 0 {
+			return
+		}
+		if len(lines) > 0 {
+			lines = append(lines, "")
+			plain.WriteString("\n")
+		}
+		header := fmt.Sprintf("%s (%d)", name, len(bag))
+		lines = append(lines, m.styles.ToolEmphasis.Render(header))
+		plain.WriteString(header + "\n")
+
+		keys := make([]string, 0, len(bag))
+		for k := range bag {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			v := formatContextValue(bag[k])
+			plain.WriteString(k + ": " + v + "\n")
+			key := m.styles.ToolName.Render(k + ":")
+			vl := wrapPlain(v, width-2)
+			// A short scalar sits on the key's line; anything longer goes
+			// underneath, indented, so a JSON block keeps its shape.
+			if len(vl) == 1 && ansi.StringWidth(k)+2+ansi.StringWidth(vl[0]) <= width {
+				lines = append(lines, key+" "+vl[0])
+				continue
+			}
+			lines = append(lines, key)
+			for _, l := range vl {
+				lines = append(lines, "  "+l)
+			}
+		}
+	}
+	section("Inputs", inst.Inputs)
+	section("Context", inst.Context)
+	if len(lines) == 0 {
+		lines = []string{m.styles.ToolSummary.Render("(no inputs or context yet)")}
+	}
+	return lines, plain.String()
+}
+
+// formatContextValue renders one bag value: a string as itself (it is
+// usually a step's prose or a document, which JSON-quoting would mangle),
+// anything else as indented JSON.
+func formatContextValue(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case nil:
+		return "null"
+	}
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return fmt.Sprintf("%v", v)
+	}
+	return string(b)
 }
 
 // stepOutputLines renders one step's error and captured output as wrapped
@@ -777,10 +890,7 @@ func (d *WorkflowDialog) updateOutput(m Model, msg tea.KeyMsg) (tea.Model, tea.C
 		case "G":
 			d.OutputScroll = maxScroll
 		case "y":
-			if d.Detail != nil && d.OutputRow < len(d.Detail.History) {
-				text := d.Detail.History[d.OutputRow].Captured
-				return m, tea.Batch(copyToClipboard(text, "step output"), m.listenForMessages())
-			}
+			return m, tea.Batch(copyToClipboard(d.OutputText, d.readerKind.what()), m.listenForMessages())
 		case "r":
 			// A logged step is immutable, so the open document cannot
 			// change; but the refresh keeps the instance status and the
@@ -810,7 +920,7 @@ func (d *WorkflowDialog) scrollBy(m Model, delta int) bool {
 
 // renderOutput draws the reader, windowed by OutputScroll.
 func (d *WorkflowDialog) renderOutput(m Model) string {
-	if d.OutputRow >= len(d.Detail.History) {
+	if d.readerKind == readerStep && d.OutputRow >= len(d.Detail.History) {
 		// The snapshot shrank under us (instance evicted and re-fetched).
 		d.OutputOpen = false
 		return d.renderDetail(m)
@@ -821,8 +931,13 @@ func (d *WorkflowDialog) renderOutput(m Model) string {
 	}
 
 	var b strings.Builder
-	step := d.Detail.History[d.OutputRow]
-	title := fmt.Sprintf(" %s · step %d · %s ", d.Detail.Definition, d.OutputRow+1, step.State)
+	var title string
+	if d.readerKind == readerContext {
+		title = fmt.Sprintf(" %s · %s · context ", d.Detail.Definition, shortID(d.Detail.ID))
+	} else {
+		step := d.Detail.History[d.OutputRow]
+		title = fmt.Sprintf(" %s · step %d · %s ", d.Detail.Definition, d.OutputRow+1, step.State)
+	}
 	b.WriteString(m.styles.DialogTitle.Render(truncateRunesEllipsis(title, width)))
 	b.WriteString("\n\n")
 

@@ -231,9 +231,19 @@ func (d *WorkflowDialog) Update(m Model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, m.listenForMessages()
 }
 
-// activate opens the selected instance's step-history detail view. Shared by
-// Enter and by a mouse click on the row.
+// activate performs Enter for whichever list is showing: on the instance list
+// it opens the detail view; on the step list it opens the reader. Shared with
+// the mouse path so a click and Enter can never diverge.
 func (d *WorkflowDialog) activate(m Model) (tea.Model, tea.Cmd) {
+	if d.OutputOpen {
+		return m, m.listenForMessages()
+	}
+	if d.DetailID != "" {
+		if d.Detail != nil {
+			d.openOutput(m)
+		}
+		return m, m.listenForMessages()
+	}
 	if len(d.Summaries) > 0 {
 		id := d.Summaries[clampIndex(d.Selected, len(d.Summaries))].ID
 		inst, err := m.stores.Workflows.Status(context.Background(), id)
@@ -249,13 +259,40 @@ func (d *WorkflowDialog) activate(m Model) (tea.Model, tea.Cmd) {
 	return m, m.listenForMessages()
 }
 
-// listCursor reports the instance list's state. Header rows: title, blank.
-// Body rows add the trailing blank and hint row plus both scroll affordances.
-// The detail view has its own row cursor rather than this list, so it reports
-// Total 0 and the mouse handler leaves the dialog alone.
+// workflowDetailBodyRows is the detail view's non-list rows below the step
+// list: the blank above the preview, the preview pane, the blank above the
+// hints, the hint row, and both scroll affordances. The context line adds two
+// more when the instance has any.
+const workflowDetailBodyRows = 1 + (workflowPreviewLines + 2) + 2 + 2
+
+// listCursor reports whichever list is showing. On the instance list the
+// header is the title and a blank. On the step list the header also holds the
+// instance error block when there is one, and the body rows are the preview
+// pane and what sits under it — so the mouse hit-test and the window size
+// both come from exactly what renderDetail draws. The reader is a document,
+// not a list, so it reports Total 0 and the mouse handler leaves it alone
+// (the wheel reaches it through scrollBy instead).
 func (d *WorkflowDialog) listCursor() listCursor {
-	if d.DetailID != "" {
+	if d.OutputOpen {
 		return listCursor{}
+	}
+	if d.DetailID != "" {
+		if d.Detail == nil {
+			return listCursor{}
+		}
+		c := listCursor{
+			Total:      len(d.Detail.History),
+			Selected:   d.SelectedRow,
+			HeaderRows: 2,
+			BodyRows:   workflowDetailBodyRows,
+		}
+		if d.Detail.Error != "" {
+			c.HeaderRows += 2
+		}
+		if len(d.Detail.Context) > 0 {
+			c.BodyRows += 2
+		}
+		return c
 	}
 	return listCursor{
 		Total:      len(d.Summaries),
@@ -266,6 +303,12 @@ func (d *WorkflowDialog) listCursor() listCursor {
 }
 
 func (d *WorkflowDialog) moveTo(idx int) {
+	if d.DetailID != "" {
+		if d.Detail != nil {
+			d.SelectedRow = clampIndex(idx, len(d.Detail.History))
+		}
+		return
+	}
 	d.Selected = clampIndex(idx, len(d.Summaries))
 }
 
@@ -376,26 +419,17 @@ func (d *WorkflowDialog) renderDetail(m Model) string {
 	if len(hist) == 0 {
 		b.WriteString("  (no steps yet)\n")
 	} else {
-		for i, step := range hist {
-			dur := step.Ended.Sub(step.Started).Truncate(time.Millisecond)
-			arrow := step.State
-			if step.NextState != "" {
-				arrow = step.State + " → " + step.NextState
-			}
-			line := fmt.Sprintf("%d. %-26s %s", i+1, arrow, dur)
-			if step.Error != "" {
-				line += "  [error]"
-			}
-			if len(line) > 64 {
-				line = line[:61] + "..."
-			}
-			if i == d.SelectedRow {
-				b.WriteString(m.styles.SelectedOpt.Render("> " + line))
-			} else {
-				b.WriteString("  " + line)
-			}
+		// Windowed like every other list dialog. A foreach or retry loop
+		// logs a step per iteration, and drawing them all overflowed the
+		// frame — the overlay dropped the rows past the bottom, and the
+		// preview and key hints with them.
+		w := m.listWindowOf(d.listCursor())
+		b.WriteString(m.renderMoreAbove(w))
+		for i := w.Start; i < w.End; i++ {
+			b.WriteString(m.renderListRow(workflowStepLabel(i, hist[i]), i == d.SelectedRow, width))
 			b.WriteString("\n")
 		}
+		b.WriteString(m.renderMoreBelow(w))
 	}
 
 	// Preview pane: the opening lines of the selected step's output, in
@@ -428,6 +462,23 @@ func (d *WorkflowDialog) renderDetail(m Model) string {
 
 	b.WriteString("\n[↑/↓] Step  [Enter] Open output  [r] Refresh  [Esc] Back")
 	return m.styles.DialogBox.Width(m.dialogBoxWidthCapped(dialogReferenceCap)).Render(b.String())
+}
+
+// workflowStepLabel formats one step row: index, the state transition, the
+// step's duration, and an error marker. The row painter truncates it to the
+// column rune-safely, which the previous byte slice did not — the arrow glyph
+// is three bytes, and a cut through it left a broken rune on screen.
+func workflowStepLabel(i int, step workflows.StepLog) string {
+	dur := step.Ended.Sub(step.Started).Truncate(time.Millisecond)
+	arrow := step.State
+	if step.NextState != "" {
+		arrow = step.State + " → " + step.NextState
+	}
+	line := fmt.Sprintf("%2d. %-28s %8s", i+1, arrow, dur)
+	if step.Error != "" {
+		line += "  [error]"
+	}
+	return line
 }
 
 // renderPreview writes the preview pane for the selected step: a rule naming

@@ -431,3 +431,114 @@ func TestWorkflowPollCadence(t *testing.T) {
 		t.Error("a finished instance should not count as running")
 	}
 }
+
+// longHistoryInstance is a finished workflow with n logged steps, the shape a
+// foreach or retry loop produces.
+func longHistoryInstance(n int) *workflows.Instance {
+	t0 := time.Now().Add(-time.Hour)
+	inst := &workflows.Instance{
+		ID: "wf_long000001", Definition: "loop", Status: workflows.StatusSucceeded,
+		CurrentState: "done", CreatedAt: t0, UpdatedAt: time.Now(),
+	}
+	for i := 0; i < n; i++ {
+		inst.History = append(inst.History, workflows.StepLog{
+			State: fmt.Sprintf("s%d", i+1), NextState: fmt.Sprintf("s%d", i+2),
+			Started: t0.Add(time.Duration(i) * time.Second), Ended: t0.Add(time.Duration(i+1) * time.Second),
+			Captured: fmt.Sprintf("result of step %d", i+1),
+		})
+	}
+	return inst
+}
+
+// TestWorkflowDetailWindowsLongHistory pins that a long step list scrolls
+// inside the frame instead of overflowing it: the render fits the terminal,
+// the cursor row is always drawn, and the preview and hints survive.
+func TestWorkflowDetailWindowsLongHistory(t *testing.T) {
+	m := testModel(t, Stores{Workflows: newFakeWorkflowStore(longHistoryInstance(60))})
+	m.height = 30
+	d := openWorkflowDetail(t, &m)
+
+	out := ansi.Strip(d.Render(m))
+	if rows := len(strings.Split(out, "\n")); rows > m.height {
+		t.Errorf("detail view is %d rows tall in a %d-row terminal", rows, m.height)
+	}
+	for _, want := range []string{"↑ ", "60. s60", "── step 60 · s60", "[Enter] Open output"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("render at the tail is missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, " 1. s1 ") {
+		t.Errorf("first step should be scrolled off at the tail:\n%s", out)
+	}
+
+	for i := 0; i < 70; i++ {
+		d.Update(m, key(tea.KeyUp))
+	}
+	out = ansi.Strip(d.Render(m))
+	for _, want := range []string{"↓ ", " 1. s1 ", "── step 1 · s1", "result of step 1"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("render at the top is missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "↑ ") {
+		t.Errorf("nothing should be above the window at the top:\n%s", out)
+	}
+}
+
+// TestWorkflowDetailMouseRows pins the detail view's mouse contract: the step
+// list is reported through listCursor, each screen row hit-tests to the step
+// actually drawn there (with and without the error header and context line
+// that shift the layout), hover moves the cursor, and a click opens the
+// reader — which then reports no list so the wheel reaches scrollBy.
+func TestWorkflowDetailMouseRows(t *testing.T) {
+	withExtras := longHistoryInstance(40)
+	withExtras.Error = "step s40: no transition matched"
+	withExtras.Context = map[string]any{"k": "v"}
+	for name, inst := range map[string]*workflows.Instance{
+		"plain":             longHistoryInstance(40),
+		"error and context": withExtras,
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := testModel(t, Stores{Workflows: newFakeWorkflowStore(inst)})
+			m.height = 30
+			d := openWorkflowDetail(t, &m)
+
+			c := d.listCursor()
+			if c.Total != len(inst.History) {
+				t.Fatalf("listCursor reports %d rows, want %d", c.Total, len(inst.History))
+			}
+			w := m.listWindowOf(c)
+			box := d.Render(m)
+			_, boxY := m.dialogOrigin(d, box)
+			first := boxY + dialogContentTop + c.HeaderRows
+			if w.Above > 0 {
+				first++
+			}
+			for k := 0; k < w.End-w.Start; k++ {
+				if got := m.listRowAt(d, first+k); got != w.Start+k {
+					t.Errorf("screen row %d hit-tests to step %d, want %d", first+k, got, w.Start+k)
+				}
+			}
+			if got := m.listRowAt(d, first-1); got != -1 {
+				t.Errorf("row above the list hit-tests to step %d", got)
+			}
+			// The row the hit-test resolves to must be the one drawn there.
+			boxLines := strings.Split(ansi.Strip(box), "\n")
+			if row := first - boxY; !strings.Contains(boxLines[row], fmt.Sprintf("%2d. s%d", w.Start+1, w.Start+1)) {
+				t.Errorf("first list row is drawn at the wrong offset: %q", boxLines[row])
+			}
+
+			d.moveTo(w.Start)
+			if d.SelectedRow != w.Start {
+				t.Errorf("hover moved the cursor to %d, want %d", d.SelectedRow, w.Start)
+			}
+			d.activate(m)
+			if !d.OutputOpen || d.OutputRow != w.Start {
+				t.Errorf("click did not open the reader on step %d: open=%v row=%d", w.Start, d.OutputOpen, d.OutputRow)
+			}
+			if d.listCursor().Total != 0 {
+				t.Error("the reader should report no list")
+			}
+		})
+	}
+}

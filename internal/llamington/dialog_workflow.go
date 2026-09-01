@@ -147,12 +147,12 @@ func (m *Model) refreshWorkflowDialog() {
 	if d.DetailID != "" {
 		inst, err := m.stores.Workflows.Status(context.Background(), d.DetailID)
 		if err == nil {
-			atTail := d.Detail == nil || d.SelectedRow >= len(d.Detail.History)-1
+			atTail := d.Detail == nil || d.SelectedRow >= d.rowCount()-1
 			d.Detail = inst
 			if atTail {
-				d.SelectedRow = len(inst.History) - 1
+				d.SelectedRow = d.rowCount() - 1
 			}
-			d.SelectedRow = clampIndex(d.SelectedRow, len(inst.History))
+			d.SelectedRow = clampIndex(d.SelectedRow, d.rowCount())
 		}
 	}
 }
@@ -250,7 +250,7 @@ func (d *WorkflowDialog) activate(m Model) (tea.Model, tea.Cmd) {
 		if err == nil {
 			d.DetailID = id
 			d.Detail = inst
-			d.SelectedRow = len(inst.History) - 1 // start at the latest step
+			d.SelectedRow = d.rowCount() - 1 // the latest step, or the one in flight
 			if d.SelectedRow < 0 {
 				d.SelectedRow = 0
 			}
@@ -281,7 +281,7 @@ func (d *WorkflowDialog) listCursor() listCursor {
 			return listCursor{}
 		}
 		c := listCursor{
-			Total:      len(d.Detail.History),
+			Total:      d.rowCount(),
 			Selected:   d.SelectedRow,
 			HeaderRows: 2,
 			BodyRows:   workflowDetailBodyRows,
@@ -305,7 +305,7 @@ func (d *WorkflowDialog) listCursor() listCursor {
 func (d *WorkflowDialog) moveTo(idx int) {
 	if d.DetailID != "" {
 		if d.Detail != nil {
-			d.SelectedRow = clampIndex(idx, len(d.Detail.History))
+			d.SelectedRow = clampIndex(idx, d.rowCount())
 		}
 		return
 	}
@@ -319,14 +319,13 @@ func (d *WorkflowDialog) updateDetail(m Model, msg tea.KeyMsg) (tea.Model, tea.C
 		d.DetailID = ""
 		return m, m.listenForMessages()
 	}
-	hist := d.Detail.History
 	switch msg.Type {
 	case tea.KeyUp:
 		if d.SelectedRow > 0 {
 			d.SelectedRow--
 		}
 	case tea.KeyDown:
-		if d.SelectedRow < len(hist)-1 {
+		if d.SelectedRow < d.rowCount()-1 {
 			d.SelectedRow++
 		}
 	case tea.KeyEnter:
@@ -369,12 +368,7 @@ func (d *WorkflowDialog) renderList(m Model) string {
 	b.WriteString(m.renderMoreAbove(w))
 
 	for i := w.Start; i < w.End; i++ {
-		s := d.Summaries[i]
-		icon := workflowStatusIcon(s.Status)
-		age := time.Since(s.UpdatedAt).Truncate(time.Second)
-		line := fmt.Sprintf("%s %-16s %s  %-10s %s",
-			icon, s.Definition, shortID(s.ID), s.Status, age)
-		b.WriteString(m.renderListRow(line, i == d.Selected, cw))
+		b.WriteString(m.renderListRow(workflowSummaryLabel(d.Summaries[i]), i == d.Selected, cw))
 		b.WriteString("\n")
 	}
 
@@ -407,6 +401,9 @@ func (d *WorkflowDialog) renderDetail(m Model) string {
 	inst := d.Detail
 	width := m.workflowDetailWidth()
 	title := fmt.Sprintf(" %s · %s · %s ", inst.Definition, shortID(inst.ID), inst.Status)
+	if workflowInFlight(inst.Status) {
+		title = fmt.Sprintf(" %s · %s · %s @ %s ", inst.Definition, shortID(inst.ID), inst.Status, inst.CurrentState)
+	}
 	b.WriteString(m.styles.DialogTitle.Render(truncateRunesEllipsis(title, width)))
 	b.WriteString("\n\n")
 
@@ -415,8 +412,7 @@ func (d *WorkflowDialog) renderDetail(m Model) string {
 		b.WriteString("\n\n")
 	}
 
-	hist := inst.History
-	if len(hist) == 0 {
+	if d.rowCount() == 0 {
 		b.WriteString("  (no steps yet)\n")
 	} else {
 		// Windowed like every other list dialog. A foreach or retry loop
@@ -426,7 +422,7 @@ func (d *WorkflowDialog) renderDetail(m Model) string {
 		w := m.listWindowOf(d.listCursor())
 		b.WriteString(m.renderMoreAbove(w))
 		for i := w.Start; i < w.End; i++ {
-			b.WriteString(m.renderListRow(workflowStepLabel(i, hist[i]), i == d.SelectedRow, width))
+			b.WriteString(m.renderListRow(d.rowLabel(i), i == d.SelectedRow, width))
 			b.WriteString("\n")
 		}
 		b.WriteString(m.renderMoreBelow(w))
@@ -481,6 +477,61 @@ func workflowStepLabel(i int, step workflows.StepLog) string {
 	return line
 }
 
+// workflowInFlight reports whether an instance can still log steps.
+func workflowInFlight(s workflows.Status) bool {
+	return s == workflows.StatusRunning || s == workflows.StatusPaused
+}
+
+// rowCount is the number of rows the step list shows: every logged step, plus
+// one synthetic row for the step in flight while the instance is running.
+// Steps reach History only when they finish, so without that row a running
+// instance's detail view could not say what it was doing right now.
+func (d *WorkflowDialog) rowCount() int {
+	if d.Detail == nil {
+		return 0
+	}
+	n := len(d.Detail.History)
+	if workflowInFlight(d.Detail.Status) {
+		n++
+	}
+	return n
+}
+
+// workflowElapsed is how long the in-flight step has been running: since the
+// previous step ended, or since the instance started when none has.
+func workflowElapsed(inst *workflows.Instance) time.Duration {
+	since := inst.CreatedAt
+	if n := len(inst.History); n > 0 {
+		since = inst.History[n-1].Ended
+	}
+	return time.Since(since)
+}
+
+// rowLabel formats row i of the step list: a logged step, or the in-flight
+// row, which shows the current state, how long it has been there, and the
+// instance status in place of the transition it has not made yet.
+func (d *WorkflowDialog) rowLabel(i int) string {
+	hist := d.Detail.History
+	if i < len(hist) {
+		return workflowStepLabel(i, hist[i])
+	}
+	elapsed := workflowElapsed(d.Detail).Truncate(time.Second)
+	return fmt.Sprintf("%2d. %-28s %8s  [%s]", i+1, d.Detail.CurrentState+" …", elapsed, d.Detail.Status)
+}
+
+// workflowSummaryLabel formats one instance row. An instance still in flight
+// shows the state it is in — the one thing you want to know about a workflow
+// that has not finished — and every row shows a humanised age rather than a
+// raw duration like 1h23m45s.
+func workflowSummaryLabel(s workflows.Summary) string {
+	at := ""
+	if workflowInFlight(s.Status) {
+		at = "@ " + s.CurrentState
+	}
+	return fmt.Sprintf("%s %-16s %s  %-9s %-16s %s",
+		workflowStatusIcon(s.Status), s.Definition, shortID(s.ID), s.Status, at, humaneAge(s.UpdatedAt))
+}
+
 // renderPreview writes the preview pane for the selected step: a rule naming
 // the step, up to workflowPreviewLines of its wrapped output, and a count of
 // what the reader holds beyond that. Always exactly workflowPreviewLines+2
@@ -488,9 +539,19 @@ func workflowStepLabel(i int, step workflows.StepLog) string {
 func (d *WorkflowDialog) renderPreview(b *strings.Builder, m Model, width int) {
 	hist := d.Detail.History
 	rows := 0
-	if len(hist) > 0 {
-		step := hist[clampIndex(d.SelectedRow, len(hist))]
-		label := fmt.Sprintf("── step %d · %s ", clampIndex(d.SelectedRow, len(hist))+1, step.State)
+	if n := d.rowCount(); n > 0 {
+		row := clampIndex(d.SelectedRow, n)
+		var label string
+		var lines []string
+		if row < len(hist) {
+			label = fmt.Sprintf("── step %d · %s ", row+1, hist[row].State)
+			lines = stepOutputLines(m, hist[row], width)
+		} else {
+			label = fmt.Sprintf("── step %d · %s · %s ", row+1, d.Detail.CurrentState, d.Detail.Status)
+			lines = []string{m.styles.ToolSummary.Render(fmt.Sprintf(
+				"(in progress · %s elapsed · output appears when the step finishes)",
+				workflowElapsed(d.Detail).Truncate(time.Second)))}
+		}
 		if pad := width - ansi.StringWidth(label); pad > 0 {
 			label += strings.Repeat("─", pad)
 		}
@@ -498,7 +559,6 @@ func (d *WorkflowDialog) renderPreview(b *strings.Builder, m Model, width int) {
 		b.WriteString("\n")
 		rows++
 
-		lines := stepOutputLines(m, step, width)
 		shown := len(lines)
 		if shown > workflowPreviewLines {
 			shown = workflowPreviewLines
@@ -548,7 +608,9 @@ func (m Model) workflowReaderPage() int {
 // show still opens, with a placeholder, so Enter never silently does nothing.
 func (d *WorkflowDialog) openOutput(m Model) {
 	hist := d.Detail.History
-	if len(hist) == 0 {
+	if len(hist) == 0 || d.SelectedRow >= len(hist) {
+		// Nothing logged yet, or the cursor is on the in-flight row: there
+		// is no output to read until the step finishes.
 		return
 	}
 	d.OutputRow = clampIndex(d.SelectedRow, len(hist))

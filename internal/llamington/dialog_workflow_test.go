@@ -319,8 +319,8 @@ func TestWorkflowDetailRefreshFollowsTail(t *testing.T) {
 	store := newFakeWorkflowStore(inst)
 	m := testModel(t, Stores{Workflows: store})
 	d := openWorkflowDetail(t, &m)
-	if d.SelectedRow != 0 {
-		t.Fatalf("cursor should start on the only step, got %d", d.SelectedRow)
+	if d.SelectedRow != 1 {
+		t.Fatalf("cursor should start on the in-flight row, got %d", d.SelectedRow)
 	}
 
 	inst.History = append(inst.History, workflows.StepLog{
@@ -540,5 +540,80 @@ func TestWorkflowDetailMouseRows(t *testing.T) {
 				t.Error("the reader should report no list")
 			}
 		})
+	}
+}
+
+// TestWorkflowListShowsCurrentState pins the list row: an in-flight instance
+// names the state it is in, a finished one does not, and the age column is
+// humanised.
+func TestWorkflowListShowsCurrentState(t *testing.T) {
+	m := testModel(t, Stores{Workflows: newFakeWorkflowStore(runningInstance(), sampleInstance())})
+	m.showWorkflowDialog()
+	if m.workflowDialog == nil {
+		t.Fatal("dialog did not open")
+	}
+	out := ansi.Strip(m.workflowDialog.Render(m))
+	if !strings.Contains(out, "@ review") {
+		t.Errorf("running row should show its current state:\n%s", out)
+	}
+	if strings.Contains(out, "@ done") {
+		t.Errorf("finished row should not show a state:\n%s", out)
+	}
+	if !(strings.Contains(out, "just now") || strings.Contains(out, "ago")) || strings.Contains(out, "m0s") {
+		t.Errorf("age column should be humanised:\n%s", out)
+	}
+}
+
+// TestWorkflowDetailInFlightRow covers the synthetic row for the step in
+// progress: it is drawn and selectable, names the current state, has no
+// output to open, follows the tail as steps land, and disappears when the
+// instance finishes.
+func TestWorkflowDetailInFlightRow(t *testing.T) {
+	inst := runningInstance()
+	m := testModel(t, Stores{Workflows: newFakeWorkflowStore(inst)})
+	d := openWorkflowDetail(t, &m)
+
+	if d.rowCount() != 2 {
+		t.Fatalf("expected one logged step plus the in-flight row, got %d rows", d.rowCount())
+	}
+	out := ansi.Strip(d.Render(m))
+	for _, want := range []string{"running @ review", " 2. review …", "[running]", "in progress"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("render is missing %q:\n%s", want, out)
+		}
+	}
+
+	d.Update(m, key(tea.KeyEnter))
+	if d.OutputOpen {
+		t.Error("the in-flight row has no output to open")
+	}
+	d.Update(m, key(tea.KeyDown))
+	if d.SelectedRow != 1 {
+		t.Errorf("Down moved past the in-flight row to %d", d.SelectedRow)
+	}
+
+	// A step lands and the instance moves on: the cursor follows to the new
+	// in-flight row.
+	inst.History = append(inst.History, workflows.StepLog{
+		State: "review", NextState: "summarise", Started: inst.UpdatedAt, Ended: time.Now(), Captured: "reviewed",
+	})
+	inst.CurrentState = "summarise"
+	d.Update(m, runeKey("r"))
+	if d.rowCount() != 3 || d.SelectedRow != 2 {
+		t.Errorf("after a step landed: rows=%d cursor=%d, want 3 and 2", d.rowCount(), d.SelectedRow)
+	}
+	if out := ansi.Strip(d.Render(m)); !strings.Contains(out, " 3. summarise …") {
+		t.Errorf("in-flight row did not move to the new state:\n%s", out)
+	}
+
+	// Finished: the row goes away and the cursor lands on the last step.
+	inst.Status = workflows.StatusSucceeded
+	inst.CurrentState = "done"
+	d.Update(m, runeKey("r"))
+	if d.rowCount() != 2 || d.SelectedRow != 1 {
+		t.Errorf("after finishing: rows=%d cursor=%d, want 2 and 1", d.rowCount(), d.SelectedRow)
+	}
+	if out := ansi.Strip(d.Render(m)); strings.Contains(out, "[running]") || strings.Contains(out, "@ done") {
+		t.Errorf("finished instance still shows in-flight chrome:\n%s", out)
 	}
 }

@@ -408,7 +408,7 @@ func (d *WorkflowDialog) renderDetail(m Model) string {
 	b.WriteString("\n\n")
 
 	if inst.Error != "" {
-		b.WriteString(m.styles.ErrorStyle.Render("  Error: "+truncateStr(inst.Error, 70)))
+		b.WriteString(m.styles.ErrorStyle.Render("  Error: " + truncateStr(inst.Error, 70)))
 		b.WriteString("\n\n")
 	}
 

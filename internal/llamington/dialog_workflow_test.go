@@ -32,8 +32,8 @@ func newFakeWorkflowStore(insts ...*workflows.Instance) *fakeWorkflowStore {
 }
 
 func (f *fakeWorkflowStore) Open(context.Context, string) error { return nil }
-func (f *fakeWorkflowStore) Enabled() bool                       { return true }
-func (f *fakeWorkflowStore) Diagnostic() string                  { return "fake" }
+func (f *fakeWorkflowStore) Enabled() bool                      { return true }
+func (f *fakeWorkflowStore) Diagnostic() string                 { return "fake" }
 func (f *fakeWorkflowStore) Start(context.Context, workflows.StartArgs) (*workflows.Instance, error) {
 	return nil, fmt.Errorf("not implemented")
 }

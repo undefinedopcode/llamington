@@ -617,3 +617,72 @@ func TestWorkflowDetailInFlightRow(t *testing.T) {
 		t.Errorf("finished instance still shows in-flight chrome:\n%s", out)
 	}
 }
+
+// TestWorkflowCancel covers the two-key cancel: [x] arms it only for an
+// in-flight instance, the prompt replaces the hints, [n] or Esc disarms
+// without touching the store, [y] cancels and refreshes, and the same works
+// from the detail view.
+func TestWorkflowCancel(t *testing.T) {
+	running, finished := runningInstance(), sampleInstance()
+	store := newFakeWorkflowStore(running, finished)
+	m := testModel(t, Stores{Workflows: store})
+	m.showWorkflowDialog()
+	d := m.workflowDialog
+	if d == nil {
+		t.Fatal("dialog did not open")
+	}
+
+	// Finished instance: [x] does nothing.
+	d.Update(m, key(tea.KeyDown))
+	if d.Summaries[d.Selected].Status != workflows.StatusSucceeded {
+		t.Fatal("expected the finished instance selected")
+	}
+	d.Update(m, runeKey("x"))
+	if d.ConfirmCancel != "" {
+		t.Error("[x] armed a cancel on a finished instance")
+	}
+
+	// Running instance: arm, then decline.
+	d.Update(m, key(tea.KeyUp))
+	d.Update(m, runeKey("x"))
+	if d.ConfirmCancel != running.ID {
+		t.Fatalf("[x] did not arm a cancel for %s, got %q", running.ID, d.ConfirmCancel)
+	}
+	out := ansi.Strip(d.Render(m))
+	if !strings.Contains(out, "Cancel triage") || !strings.Contains(out, "[y] Yes") {
+		t.Errorf("armed cancel should show its prompt:\n%s", out)
+	}
+	if strings.Contains(out, "[Enter] Detail") {
+		t.Errorf("the prompt should replace the hints, not join them:\n%s", out)
+	}
+	d.Update(m, key(tea.KeyDown)) // swallowed while armed
+	if d.Selected != 0 {
+		t.Error("the cursor moved while a cancel was armed")
+	}
+	d.Update(m, runeKey("n"))
+	if d.ConfirmCancel != "" || len(store.cancelled) != 0 {
+		t.Errorf("[n] should disarm without cancelling: armed=%q cancelled=%v", d.ConfirmCancel, store.cancelled)
+	}
+	d.Update(m, runeKey("x"))
+	d.Update(m, key(tea.KeyEsc))
+	if d.ConfirmCancel != "" || m.workflowDialog == nil {
+		t.Error("Esc should disarm the cancel, not close the dialog")
+	}
+
+	// Confirm from the detail view.
+	d.activate(m)
+	if d.DetailID != running.ID {
+		t.Fatalf("detail opened on %s, want %s", d.DetailID, running.ID)
+	}
+	d.Update(m, runeKey("x"))
+	d.Update(m, runeKey("y"))
+	if len(store.cancelled) != 1 || store.cancelled[0] != running.ID {
+		t.Fatalf("[y] did not cancel %s: %v", running.ID, store.cancelled)
+	}
+	if d.Detail.Status != workflows.StatusCancelled {
+		t.Errorf("detail did not refresh after cancel: %s", d.Detail.Status)
+	}
+	if d.rowCount() != 1 {
+		t.Errorf("cancelled instance still shows an in-flight row: %d rows", d.rowCount())
+	}
+}

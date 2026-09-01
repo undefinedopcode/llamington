@@ -38,6 +38,11 @@ type WorkflowDialog struct {
 	OutputLines  []string // wrapped document, one terminal line per entry
 	OutputScroll int
 	outputWidth  int // wrap width the lines were built at, for resize
+
+	// ConfirmCancel is the id of the instance [x] was pressed on, awaiting a
+	// [y]. Cancelling throws away a run that may be many minutes in, so it
+	// takes two keys, like the task dialog's stop.
+	ConfirmCancel string
 }
 
 // showWorkflowDialog opens the workflow dialog or posts a message if the store
@@ -198,6 +203,11 @@ func shortID(id string) string {
 
 // Update handles input in the workflow dialog.
 func (d *WorkflowDialog) Update(m Model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// A pending cancel owns the keyboard until it is answered.
+	if d.ConfirmCancel != "" {
+		return d.updateConfirmCancel(m, msg)
+	}
+
 	// Innermost view first: the output reader sits over the detail view,
 	// which sits over the list. Esc peels one layer at a time.
 	if d.OutputOpen {
@@ -226,9 +236,69 @@ func (d *WorkflowDialog) Update(m Model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "r":
 			// Refresh the list.
 			m.refreshWorkflowDialog()
+		case "x":
+			d.askCancel()
 		}
 	}
 	return m, m.listenForMessages()
+}
+
+// cancelTarget is the instance a cancel would apply to in the current view,
+// and whether it is still in flight (a finished instance has nothing to
+// cancel, so [x] on one does nothing).
+func (d *WorkflowDialog) cancelTarget() (id, definition string, inFlight bool) {
+	if d.DetailID != "" {
+		if d.Detail == nil {
+			return "", "", false
+		}
+		return d.Detail.ID, d.Detail.Definition, workflowInFlight(d.Detail.Status)
+	}
+	if len(d.Summaries) == 0 {
+		return "", "", false
+	}
+	s := d.Summaries[clampIndex(d.Selected, len(d.Summaries))]
+	return s.ID, s.Definition, workflowInFlight(s.Status)
+}
+
+// askCancel arms the confirmation for the current view's instance.
+func (d *WorkflowDialog) askCancel() {
+	if id, _, inFlight := d.cancelTarget(); inFlight {
+		d.ConfirmCancel = id
+	}
+}
+
+// updateConfirmCancel answers an armed cancel: [y] cancels through the store
+// and refreshes so the new status shows at once; anything else that reads as
+// "no" disarms it. A store error goes to the error toast, since the dialog
+// has no status line of its own.
+func (d *WorkflowDialog) updateConfirmCancel(m Model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	id := d.ConfirmCancel
+	switch {
+	case msg.Type == tea.KeyRunes && string(msg.Runes) == "y":
+		d.ConfirmCancel = ""
+		err := m.stores.Workflows.Cancel(context.Background(), id)
+		m.refreshWorkflowDialog()
+		if err != nil {
+			m.lastError = "cancel workflow: " + err.Error()
+			return m, tea.Batch(m.listenForMessages(), m.scheduleErrorToastClear())
+		}
+	case msg.Type == tea.KeyEsc, msg.Type == tea.KeyRunes && string(msg.Runes) == "n":
+		d.ConfirmCancel = ""
+	}
+	return m, m.listenForMessages()
+}
+
+// hints returns the key-hint row for a view, or the cancel prompt in its
+// place while a cancel is armed — the prompt replaces the hints rather than
+// adding a row so the dialog does not grow, which would move the list under
+// the mouse hit-test.
+func (d *WorkflowDialog) hints(m Model, normal string) string {
+	if d.ConfirmCancel == "" {
+		return normal
+	}
+	_, definition, _ := d.cancelTarget()
+	return m.styles.ErrorStyle.Render(fmt.Sprintf("Cancel %s %s?", definition, shortID(d.ConfirmCancel))) +
+		"  [y] Yes  [n] No"
 }
 
 // activate performs Enter for whichever list is showing: on the instance list
@@ -337,6 +407,8 @@ func (d *WorkflowDialog) updateDetail(m Model, msg tea.KeyMsg) (tea.Model, tea.C
 		switch string(msg.Runes) {
 		case "r":
 			m.refreshWorkflowDialog()
+		case "x":
+			d.askCancel()
 		}
 	}
 	return m, m.listenForMessages()
@@ -374,7 +446,7 @@ func (d *WorkflowDialog) renderList(m Model) string {
 
 	b.WriteString(m.renderMoreBelow(w))
 
-	b.WriteString("\n[↑/↓] Select  [Enter] Detail  [r] Refresh  [Esc] Close")
+	b.WriteString("\n" + d.hints(m, "[↑/↓] Select  [Enter] Detail  [x] Cancel  [r] Refresh  [Esc] Close"))
 	return m.styles.DialogBox.Width(m.dialogBoxWidth()).Render(b.String())
 }
 
@@ -456,7 +528,7 @@ func (d *WorkflowDialog) renderDetail(m Model) string {
 		b.WriteString(ctxLine + "\n")
 	}
 
-	b.WriteString("\n[↑/↓] Step  [Enter] Open output  [r] Refresh  [Esc] Back")
+	b.WriteString("\n" + d.hints(m, "[↑/↓] Step  [Enter] Open output  [x] Cancel  [r] Refresh  [Esc] Back"))
 	return m.styles.DialogBox.Width(m.dialogBoxWidthCapped(dialogReferenceCap)).Render(b.String())
 }
 

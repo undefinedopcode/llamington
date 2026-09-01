@@ -277,12 +277,30 @@ func (d *WorkflowDialog) renderList(m Model) string {
 	return m.styles.DialogBox.Width(m.dialogBoxWidth()).Render(b.String())
 }
 
+// workflowPreviewLines is how many lines of the selected step's output the
+// detail view shows under the step list. Enough to recognise what a step
+// returned — a heading and the opening of a result — without opening the
+// reader; few enough that the step list keeps most of the dialog.
+const workflowPreviewLines = 5
+
+// workflowDetailWidth is the text column of the detail view. It uses the same
+// reference ceiling as the reader so the preview wraps at the width the full
+// document will, and the box does not change size when you press Enter.
+func (m Model) workflowDetailWidth() int {
+	w := m.dialogContentWidthCapped(dialogReferenceCap)
+	if w < 20 {
+		w = 20
+	}
+	return w
+}
+
 // renderDetail renders the step-history view for the selected instance.
 func (d *WorkflowDialog) renderDetail(m Model) string {
 	var b strings.Builder
 	inst := d.Detail
+	width := m.workflowDetailWidth()
 	title := fmt.Sprintf(" %s · %s · %s ", inst.Definition, shortID(inst.ID), inst.Status)
-	b.WriteString(m.styles.DialogTitle.Render(title))
+	b.WriteString(m.styles.DialogTitle.Render(truncateRunesEllipsis(title, width)))
 	b.WriteString("\n\n")
 
 	if inst.Error != "" {
@@ -313,20 +331,17 @@ func (d *WorkflowDialog) renderDetail(m Model) string {
 				b.WriteString("  " + line)
 			}
 			b.WriteString("\n")
-
-			// Show the raw captured output for the selected row inline.
-			if i == d.SelectedRow && step.Captured != "" {
-				out := strings.ReplaceAll(step.Captured, "\n", " ")
-				out = truncateStr(out, 120)
-				b.WriteString("     output: " + out + "\n")
-			}
-			// Show error text for the selected row.
-			if i == d.SelectedRow && step.Error != "" {
-				b.WriteString(m.styles.ErrorStyle.Render("     error: " + truncateStr(step.Error, 120)))
-				b.WriteString("\n")
-			}
 		}
 	}
+
+	// Preview pane: the opening lines of the selected step's output, in
+	// their own block under the list rather than inline. Inline, the pane
+	// pushed every later row down by its own height, so the list jumped as
+	// the cursor moved and no screen row mapped to a fixed step. Padded to a
+	// fixed height for the same reason: the hints and context line below it
+	// stay put as you move between short and long outputs.
+	b.WriteString("\n")
+	d.renderPreview(&b, m, width)
 
 	// Context summary (compact): keys + truncated values.
 	if len(inst.Context) > 0 {
@@ -347,8 +362,46 @@ func (d *WorkflowDialog) renderDetail(m Model) string {
 		b.WriteString(ctxLine + "\n")
 	}
 
-	b.WriteString("\n\n[↑/↓] Step  [Enter] Open output  [Esc] Back")
-	return m.styles.DialogBox.Render(b.String())
+	b.WriteString("\n[↑/↓] Step  [Enter] Open output  [Esc] Back")
+	return m.styles.DialogBox.Width(m.dialogBoxWidthCapped(dialogReferenceCap)).Render(b.String())
+}
+
+// renderPreview writes the preview pane for the selected step: a rule naming
+// the step, up to workflowPreviewLines of its wrapped output, and a count of
+// what the reader holds beyond that. Always exactly workflowPreviewLines+2
+// rows so the layout under it is stable.
+func (d *WorkflowDialog) renderPreview(b *strings.Builder, m Model, width int) {
+	hist := d.Detail.History
+	rows := 0
+	if len(hist) > 0 {
+		step := hist[clampIndex(d.SelectedRow, len(hist))]
+		label := fmt.Sprintf("── step %d · %s ", clampIndex(d.SelectedRow, len(hist))+1, step.State)
+		if pad := width - ansi.StringWidth(label); pad > 0 {
+			label += strings.Repeat("─", pad)
+		}
+		b.WriteString(m.styles.ToolSummary.Render(ansi.Truncate(label, width, "")))
+		b.WriteString("\n")
+		rows++
+
+		lines := stepOutputLines(m, step, width)
+		shown := len(lines)
+		if shown > workflowPreviewLines {
+			shown = workflowPreviewLines
+		}
+		for _, l := range lines[:shown] {
+			b.WriteString(ansi.Truncate(l, width, "…"))
+			b.WriteString("\n")
+			rows++
+		}
+		if rest := len(lines) - shown; rest > 0 {
+			b.WriteString(m.styles.ToolSummary.Render(fmt.Sprintf("  … %d more lines · Enter to open", rest)))
+			b.WriteString("\n")
+			rows++
+		}
+	}
+	for ; rows < workflowPreviewLines+2; rows++ {
+		b.WriteString("\n")
+	}
 }
 
 // ---------------------------------------------------------------------------

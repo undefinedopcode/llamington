@@ -242,3 +242,54 @@ func TestWrapPlain(t *testing.T) {
 		t.Errorf("normalisation: got %q, want %q", strings.Join(lines, "|"), want)
 	}
 }
+
+// TestWorkflowDetailPreview pins the preview pane: the selected step's output
+// appears as its own wrapped lines rather than flattened into one, is capped
+// at workflowPreviewLines with a count of the rest, and moving to a short step
+// drops the overflow hint while keeping the pane the same height.
+func TestWorkflowDetailPreview(t *testing.T) {
+	m := testModel(t, Stores{Workflows: newFakeWorkflowStore(sampleInstance())})
+	d := openWorkflowDetail(t, &m)
+
+	out := ansi.Strip(d.Render(m))
+	lines := strings.Split(out, "\n")
+	rule := -1
+	for i, l := range lines {
+		if strings.Contains(l, "── step 2 · review") {
+			rule = i
+			break
+		}
+	}
+	if rule < 0 {
+		t.Fatalf("preview rule for the selected step is missing:\n%s", out)
+	}
+	if !strings.Contains(strings.TrimSpace(lines[rule+1]), "# Findings") {
+		t.Errorf("first preview line should be the output's first line, got %q", lines[rule+1])
+	}
+	more := -1
+	for i := rule + 1; i < len(lines) && i <= rule+workflowPreviewLines+1; i++ {
+		if strings.Contains(lines[i], "more lines · Enter to open") {
+			more = i
+			break
+		}
+	}
+	if more < 0 {
+		t.Fatalf("overflow hint missing within %d rows of the rule:\n%s", workflowPreviewLines+1, out)
+	}
+	if got := more - rule - 1; got != workflowPreviewLines {
+		t.Errorf("preview showed %d lines, want %d", got, workflowPreviewLines)
+	}
+	tallLong := len(lines)
+
+	d.Update(m, key(tea.KeyUp))
+	out = ansi.Strip(d.Render(m))
+	if !strings.Contains(out, "── step 1 · collect") || !strings.Contains(out, "short") {
+		t.Errorf("preview did not follow the cursor to step 1:\n%s", out)
+	}
+	if strings.Contains(out, "more lines") {
+		t.Errorf("short output should not show an overflow hint:\n%s", out)
+	}
+	if got := len(strings.Split(out, "\n")); got != tallLong {
+		t.Errorf("dialog height changed between steps: %d vs %d rows", got, tallLong)
+	}
+}

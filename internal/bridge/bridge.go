@@ -42,6 +42,7 @@ type BridgeConfig struct {
 	APIKey            string
 	ContextSize       int            // 0 = auto-detect
 	ModelContextSizes map[string]int // per-model overrides
+	OllamaKeepAlive   string         // keep_alive for Ollama chat requests ("" = provider default)
 	ShowAllTools      bool           // disable default demotion of rarely-needed tools
 	Notifier          *notify.Notifier
 
@@ -127,6 +128,7 @@ type Bridge struct {
 	apiKey            string
 	contextSize       int
 	modelContextSizes map[string]int
+	ollamaKeepAlive   string
 	showAllTools      bool
 	// models is the full selectable model list from the unified config, used
 	// by ListConfigModels / SwitchModel to list and switch across providers.
@@ -541,6 +543,7 @@ func NewBridge(handler *transport.Handler, cfg BridgeConfig) *Bridge {
 		apiKey:             cfg.APIKey,
 		contextSize:        cfg.ContextSize,
 		modelContextSizes:  cfg.ModelContextSizes,
+		ollamaKeepAlive:    cfg.OllamaKeepAlive,
 		showAllTools:       cfg.ShowAllTools,
 		models:             cfg.Models,
 		notifier:           cfg.Notifier,
@@ -850,6 +853,7 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 		if err != nil {
 			return fmt.Errorf("create provider: %w", err)
 		}
+		b.applyOllamaKeepAlive(provider)
 	}
 
 	// Validate connectivity to model endpoint. The Claude Code provider wraps
@@ -1563,6 +1567,7 @@ func (b *Bridge) newAssessorProvider(cfg *acp.SessionAutoModeConfig) agent.Provi
 	// NewProvider only errors on an empty model spec; setupRiskAssessor and
 	// SetAutoMode both require a non-empty AssessorModel before reaching here.
 	provider, _ := agent.NewProvider(cfg.AssessorModel, url, key)
+	b.applyOllamaKeepAlive(provider)
 	return provider
 }
 
@@ -1639,6 +1644,7 @@ func (b *Bridge) newCaptionerProvider(cfg *acp.SessionVisionProxyConfig) agent.P
 		key = b.apiKey
 	}
 	provider, _ := agent.NewProvider(cfg.CaptionModel, url, key)
+	b.applyOllamaKeepAlive(provider)
 	return provider
 }
 
@@ -3223,6 +3229,18 @@ func (b *Bridge) listAnthropicModels(baseURL string) ([]string, error) {
 	return names, nil
 }
 
+// applyOllamaKeepAlive forwards the configured Ollama keep_alive override to
+// the provider, if it is one. A longer keep_alive keeps the model — and with
+// it the server-side prompt prefix cache — resident across idle pauses, so
+// follow-up turns don't re-evaluate the whole conversation. No-op for other
+// provider types or when no override is configured (the provider's own
+// default applies).
+func (b *Bridge) applyOllamaKeepAlive(p agent.Provider) {
+	if op, ok := p.(*agent.OllamaProvider); ok && b.ollamaKeepAlive != "" {
+		op.SetKeepAlive(b.ollamaKeepAlive)
+	}
+}
+
 // unloadOllamaModel unloads an Ollama model from memory to free VRAM. The
 // model spec may carry an "ollama:" prefix, which is stripped. The endpoint
 // is Ollama-specific; callers should only invoke this for ollama: models.
@@ -3305,6 +3323,7 @@ func (b *Bridge) SwitchModel(sess *session.Session, modelSpec string) (string, e
 		if err != nil {
 			return "", fmt.Errorf("create provider for %s: %w", m.Model, err)
 		}
+		b.applyOllamaKeepAlive(provider)
 	}
 
 	// Update the bridge's default fields so future sessions and ListModels

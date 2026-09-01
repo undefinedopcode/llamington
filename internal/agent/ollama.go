@@ -12,10 +12,20 @@ import (
 	"strings"
 )
 
+// defaultKeepAlive is how long Ollama keeps the model loaded after a request.
+// The server-side prompt (prefix/KV) cache lives only as long as the model
+// stays resident: Ollama's own default is 5m, so a pause longer than that
+// between turns unloads the model and forces the next turn to re-evaluate the
+// entire conversation prefix. 30m keeps the cache warm across normal
+// interactive gaps; SwitchModel explicitly unloads the old model, so a longer
+// keep_alive does not strand VRAM across model switches.
+const defaultKeepAlive = "30m"
+
 // OllamaProvider implements Provider for Ollama's native API.
 type OllamaProvider struct {
-	baseURL string
-	client  *http.Client
+	baseURL   string
+	client    *http.Client
+	keepAlive string
 }
 
 // NewOllamaProvider creates a new Ollama provider.
@@ -28,9 +38,20 @@ func NewOllamaProvider(baseURL string) *OllamaProvider {
 	baseURL = strings.TrimSuffix(baseURL, "/")
 
 	return &OllamaProvider{
-		baseURL: baseURL,
-		client:  &http.Client{},
+		baseURL:   baseURL,
+		client:    &http.Client{},
+		keepAlive: defaultKeepAlive,
 	}
+}
+
+// SetKeepAlive overrides the keep_alive sent on chat requests. Accepts a Go
+// duration string ("10m", "24h"); a negative duration ("-1m") keeps the model
+// loaded indefinitely. Empty resets to the default.
+func (p *OllamaProvider) SetKeepAlive(d string) {
+	if d == "" {
+		d = defaultKeepAlive
+	}
+	p.keepAlive = d
 }
 
 // ollamaRequest is the request format for Ollama's /api/chat endpoint.
@@ -40,6 +61,9 @@ type ollamaRequest struct {
 	Tools    []ollamaTool    `json:"tools,omitempty"`
 	Stream   bool            `json:"stream"`
 	Options  *ollamaOptions  `json:"options,omitempty"`
+	// KeepAlive keeps the model (and its prompt prefix cache) resident between
+	// turns; see defaultKeepAlive.
+	KeepAlive string `json:"keep_alive,omitempty"`
 }
 
 type ollamaOptions struct {
@@ -85,7 +109,11 @@ type ollamaResponse struct {
 	Done       bool          `json:"done"`
 	DoneReason string        `json:"done_reason,omitempty"`
 
-	// Token counts (only in final response)
+	// Token counts (only in final response). PromptEvalCount only counts
+	// tokens actually evaluated this request: tokens served from the server's
+	// prompt prefix cache are excluded, so on a warm cache this is far smaller
+	// than the full prompt. A low value on a long conversation therefore means
+	// the prefix cache is working, not that the context shrank.
 	PromptEvalCount int `json:"prompt_eval_count,omitempty"`
 	EvalCount       int `json:"eval_count,omitempty"`
 }
@@ -201,7 +229,17 @@ func (p *OllamaProvider) ChatStream(ctx context.Context, req *ChatRequest, cb St
 		return nil, fmt.Errorf("read stream: %w", err)
 	}
 
-	slog.Debug("ollama stream finished", "content_len", fullContent.Len(), "tool_calls", len(allToolCalls))
+	if finalResp != nil {
+		// prompt_eval counts only uncached tokens; a small value relative to
+		// the conversation size indicates a prompt-cache hit.
+		slog.Debug("ollama stream finished",
+			"content_len", fullContent.Len(),
+			"tool_calls", len(allToolCalls),
+			"prompt_eval", finalResp.PromptEvalCount,
+			"eval", finalResp.EvalCount)
+	} else {
+		slog.Debug("ollama stream finished", "content_len", fullContent.Len(), "tool_calls", len(allToolCalls))
+	}
 
 	// Build final response
 	result := &ChatResponse{
@@ -232,8 +270,9 @@ func (p *OllamaProvider) buildRequest(req *ChatRequest, stream bool) *ollamaRequ
 	slog.Debug("building ollama request", "model", model, "messages", len(req.Messages), "tools", len(req.Tools))
 
 	ollamaReq := &ollamaRequest{
-		Model:  model,
-		Stream: stream,
+		Model:     model,
+		Stream:    stream,
+		KeepAlive: p.keepAlive,
 	}
 
 	// Convert messages

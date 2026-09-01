@@ -435,6 +435,14 @@ type Config struct {
 	// ModelContextSizes provides per-model context size overrides (in tokens).
 	ModelContextSizes map[string]int `json:"modelContextSizes,omitempty" yaml:"modelContextSizes"`
 
+	// OllamaKeepAlive overrides the keep_alive sent on Ollama chat requests
+	// (default "30m"). Ollama's prompt prefix cache lives only while the model
+	// stays loaded, so a longer keep_alive avoids re-evaluating the whole
+	// conversation after an idle pause. Accepts a Go duration ("10m", "24h");
+	// a negative duration ("-1m") keeps the model loaded indefinitely. Note
+	// this takes precedence over the server's OLLAMA_KEEP_ALIVE default.
+	OllamaKeepAlive string `json:"ollamaKeepAlive,omitempty" yaml:"ollamaKeepAlive"`
+
 	// TranscriptDir is the directory for session transcripts.
 	TranscriptDir string `json:"transcriptDir,omitempty" yaml:"transcriptDir"`
 

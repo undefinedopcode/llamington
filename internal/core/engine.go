@@ -195,6 +195,7 @@ func (e *Engine) Bind(handler *transport.Handler) {
 		APIKey:            e.cfg.APIKey,
 		ContextSize:       e.cfg.ContextSize,
 		ModelContextSizes: e.cfg.ModelContextSizes,
+		OllamaKeepAlive:   e.cfg.OllamaKeepAlive,
 		ShowAllTools:      e.cfg.ShowAllTools,
 		Models:            e.cfg.Models,
 		Notifier:          e.notifier,

@@ -52,12 +52,18 @@ var ErrConcurrencyLimit = errors.New("workflow concurrency limit reached")
 
 // StepLog records one completed state visit in an instance's history.
 type StepLog struct {
-	State     string    `json:"state"`
-	Started   time.Time `json:"started"`
-	Ended     time.Time `json:"ended"`
-	Captured  string    `json:"captured,omitempty"` // context key written, if any
-	NextState string    `json:"nextState,omitempty"`
-	Error     string    `json:"error,omitempty"`
+	State   string    `json:"state"`
+	Started time.Time `json:"started"`
+	Ended   time.Time `json:"ended"`
+	// Captured is the raw output of the state's action: the assistant text
+	// of a prompt step, or a foreach step's per-item summary. It is kept
+	// verbatim, and kept when the step failed, so a viewer can show what
+	// the agent actually said rather than only what was parsed into the
+	// context bag. (It is not the context key written — see Capture.As
+	// on the state's action for that.)
+	Captured  string `json:"captured,omitempty"`
+	NextState string `json:"nextState,omitempty"`
+	Error     string `json:"error,omitempty"`
 }
 
 // Instance is one run of a Workflow. In Phase 1 instances live only in memory;

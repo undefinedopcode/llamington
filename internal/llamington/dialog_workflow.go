@@ -16,18 +16,22 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/workflows"
 )
 
-// WorkflowDialog is the /workflows popup: a list of workflow instances with a
-// drill-down detail view showing each step's state transition, timing, and raw
-// captured output (StepLog.Captured). Mirrors dialog_task.go's structure.
+// WorkflowDialog is the /workflows popup: a list of workflow instances, a
+// drill-down detail view of one instance's step history with a preview of
+// the selected step's output, and a reader over that for a step's full
+// output or the instance's inputs and context. Mirrors dialog_task.go's
+// list-plus-subview structure, one level deeper.
 type WorkflowDialog struct {
 	Summaries []workflows.Summary // list view
 	Selected  int
 
-	// Detail view: a fetched instance snapshot + the selected step row whose
-	// raw captured output is expanded inline. DetailID == "" means list view.
+	// Detail view: a fetched instance snapshot and the selected step row,
+	// whose output is previewed under the list. DetailID == "" means list
+	// view. The snapshot is refreshed by the poll tick while the view is
+	// open, so on a running instance it is at most a second or so stale.
 	DetailID    string
 	Detail      *workflows.Instance
-	SelectedRow int // step row in the detail view
+	SelectedRow int // step row in the detail view; may be the in-flight row
 
 	// Reader: a scrollable document over the detail view — one step's
 	// captured output, or the instance's inputs and context bags. The

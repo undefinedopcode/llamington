@@ -8,6 +8,9 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/reflow/wordwrap"
+	"github.com/muesli/reflow/wrap"
 
 	"github.com/undefinedopcode/ollama-acp/internal/workflows"
 )
@@ -24,6 +27,17 @@ type WorkflowDialog struct {
 	DetailID    string
 	Detail      *workflows.Instance
 	SelectedRow int // step row in the detail view
+
+	// Output reader: one step's captured output as a scrollable document.
+	// The detail view can only afford a few lines per step, and a step's
+	// result is routinely a page of prose or JSON — before this the only
+	// way to read it was to have the agent call workflow_status, which
+	// truncates it too. OutputOpen == false means the step list is showing.
+	OutputOpen   bool
+	OutputRow    int      // history index the reader is showing
+	OutputLines  []string // wrapped document, one terminal line per entry
+	OutputScroll int
+	outputWidth  int // wrap width the lines were built at, for resize
 }
 
 // showWorkflowDialog opens the workflow dialog or posts a message if the store
@@ -125,8 +139,11 @@ func shortID(id string) string {
 
 // Update handles input in the workflow dialog.
 func (d *WorkflowDialog) Update(m Model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	// Detail view: Esc returns to the list (unless a step row is expanded,
-	// in which case Esc collapses the row first).
+	// Innermost view first: the output reader sits over the detail view,
+	// which sits over the list. Esc peels one layer at a time.
+	if d.OutputOpen {
+		return d.updateOutput(m, msg)
+	}
 	if d.DetailID != "" {
 		return d.updateDetail(m, msg)
 	}
@@ -211,21 +228,7 @@ func (d *WorkflowDialog) updateDetail(m Model, msg tea.KeyMsg) (tea.Model, tea.C
 			d.SelectedRow++
 		}
 	case tea.KeyEnter:
-		// Toggle expansion of the selected step's raw captured output is
-		// implicit — the selected row always shows its output inline. Enter
-		// on a step with a nextState navigates to that state's step (if
-		// findable) for convenience.
-		if d.SelectedRow >= 0 && d.SelectedRow < len(hist) {
-			target := hist[d.SelectedRow].NextState
-			if target != "" {
-				for i, h := range hist {
-					if h.State == target {
-						d.SelectedRow = i
-						break
-					}
-				}
-			}
-		}
+		d.openOutput(m)
 	case tea.KeyEsc:
 		d.DetailID = ""
 		d.Detail = nil
@@ -235,6 +238,9 @@ func (d *WorkflowDialog) updateDetail(m Model, msg tea.KeyMsg) (tea.Model, tea.C
 
 // Render renders the workflow dialog.
 func (d *WorkflowDialog) Render(m Model) string {
+	if d.OutputOpen && d.Detail != nil {
+		return d.renderOutput(m)
+	}
 	if d.DetailID != "" && d.Detail != nil {
 		return d.renderDetail(m)
 	}
@@ -341,8 +347,203 @@ func (d *WorkflowDialog) renderDetail(m Model) string {
 		b.WriteString(ctxLine + "\n")
 	}
 
-	b.WriteString("\n\n[↑/↓] Step  [Enter] Jump to next  [Esc] Back")
+	b.WriteString("\n\n[↑/↓] Step  [Enter] Open output  [Esc] Back")
 	return m.styles.DialogBox.Render(b.String())
+}
+
+// ---------------------------------------------------------------------------
+// Output reader
+// ---------------------------------------------------------------------------
+
+// workflowReaderBodyRows counts the reader's non-document rows: the title, the
+// blank under it, the blank above the hints, the hint line, and the two scroll
+// affordances. Same shape as the artifact reader.
+const workflowReaderBodyRows = 6
+
+// workflowReaderWidth is the text column the reader wraps into. Step output is
+// a document rather than a list of labels, so it gets the wider reference
+// ceiling the artifact reader and cheatsheet use.
+func (m Model) workflowReaderWidth() int {
+	w := m.dialogContentWidthCapped(dialogReferenceCap)
+	if w < 20 {
+		w = 20
+	}
+	return w
+}
+
+// workflowReaderPage is how many document lines fit on screen at once.
+func (m Model) workflowReaderPage() int {
+	return m.dialogListCapacity(workflowReaderBodyRows)
+}
+
+// openOutput opens the reader on the selected step. A step with nothing to
+// show still opens, with a placeholder, so Enter never silently does nothing.
+func (d *WorkflowDialog) openOutput(m Model) {
+	hist := d.Detail.History
+	if len(hist) == 0 {
+		return
+	}
+	d.OutputRow = clampIndex(d.SelectedRow, len(hist))
+	d.OutputOpen = true
+	d.OutputScroll = 0
+	d.wrapOutput(m)
+}
+
+// wrapOutput (re)builds the reader's lines from the step it is showing at the
+// current width, recording the width so renderOutput can tell when a resize
+// has made the cache stale. A resize doesn't route through the dialog's
+// Update, so the render is the only place that can notice.
+func (d *WorkflowDialog) wrapOutput(m Model) {
+	width := m.workflowReaderWidth()
+	step := d.Detail.History[d.OutputRow]
+	d.OutputLines = stepOutputLines(m, step, width)
+	d.outputWidth = width
+}
+
+// stepOutputLines renders one step's error and captured output as wrapped
+// terminal lines. The error goes first: when a step failed, the reason is
+// what you opened the reader to find, and the output below it is context.
+func stepOutputLines(m Model, step workflows.StepLog, width int) []string {
+	var lines []string
+	if step.Error != "" {
+		for _, l := range wrapPlain("Error: "+step.Error, width) {
+			lines = append(lines, m.styles.ErrorStyle.Render(l))
+		}
+		if step.Captured != "" {
+			lines = append(lines, "")
+		}
+	}
+	if step.Captured != "" {
+		lines = append(lines, wrapPlain(step.Captured, width)...)
+	}
+	if len(lines) == 0 {
+		lines = []string{m.styles.ToolSummary.Render("(this step produced no output)")}
+	}
+	return lines
+}
+
+// wrapPlain wraps plain text to width, one terminal line per entry. Words wrap
+// at spaces first; anything still wider than the column — a URL, a JSON blob,
+// a long path — is then hard-wrapped, because the reader clips overlong lines
+// and a clipped line is worse than a broken one.
+func wrapPlain(s string, width int) []string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	s = strings.ReplaceAll(s, "\t", "    ")
+	if width < 1 {
+		width = 1
+	}
+	s = wordwrap.String(s, width)
+	s = wrap.String(s, width)
+	return strings.Split(s, "\n")
+}
+
+// updateOutput handles keys while the reader is open. Same key map as the
+// artifact reader so scrolling feels the same everywhere in the TUI.
+func (d *WorkflowDialog) updateOutput(m Model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	page := m.workflowReaderPage()
+	maxScroll := len(d.OutputLines) - page
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+
+	switch msg.Type {
+	case tea.KeyEsc:
+		// Back to the step list, not out of the dialog.
+		d.OutputOpen = false
+		d.OutputLines = nil
+	case tea.KeyUp:
+		d.OutputScroll = clampScroll(d.OutputScroll-1, maxScroll)
+	case tea.KeyDown:
+		d.OutputScroll = clampScroll(d.OutputScroll+1, maxScroll)
+	case tea.KeyPgUp:
+		d.OutputScroll = clampScroll(d.OutputScroll-page, maxScroll)
+	case tea.KeyPgDown, tea.KeySpace:
+		d.OutputScroll = clampScroll(d.OutputScroll+page, maxScroll)
+	case tea.KeyHome:
+		d.OutputScroll = 0
+	case tea.KeyEnd:
+		d.OutputScroll = maxScroll
+	case tea.KeyRunes:
+		switch string(msg.Runes) {
+		case "k":
+			d.OutputScroll = clampScroll(d.OutputScroll-1, maxScroll)
+		case "j":
+			d.OutputScroll = clampScroll(d.OutputScroll+1, maxScroll)
+		case "g":
+			d.OutputScroll = 0
+		case "G":
+			d.OutputScroll = maxScroll
+		case "y":
+			if d.Detail != nil && d.OutputRow < len(d.Detail.History) {
+				text := d.Detail.History[d.OutputRow].Captured
+				return m, tea.Batch(copyToClipboard(text, "step output"), m.listenForMessages())
+			}
+		case "q":
+			m.workflowDialog = nil
+		}
+	}
+	return m, m.listenForMessages()
+}
+
+// scrollBy moves the reader for the mouse wheel. Implements the scrollable
+// interface; reports false while the list or detail view is showing so the
+// wheel falls through to the list cursor there.
+func (d *WorkflowDialog) scrollBy(m Model, delta int) bool {
+	if !d.OutputOpen {
+		return false
+	}
+	maxScroll := len(d.OutputLines) - m.workflowReaderPage()
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	d.OutputScroll = clampScroll(d.OutputScroll+delta, maxScroll)
+	return true
+}
+
+// renderOutput draws the reader, windowed by OutputScroll.
+func (d *WorkflowDialog) renderOutput(m Model) string {
+	if d.OutputRow >= len(d.Detail.History) {
+		// The snapshot shrank under us (instance evicted and re-fetched).
+		d.OutputOpen = false
+		return d.renderDetail(m)
+	}
+	width := m.workflowReaderWidth()
+	if d.outputWidth != width {
+		d.wrapOutput(m)
+	}
+
+	var b strings.Builder
+	step := d.Detail.History[d.OutputRow]
+	title := fmt.Sprintf(" %s · step %d · %s ", d.Detail.Definition, d.OutputRow+1, step.State)
+	b.WriteString(m.styles.DialogTitle.Render(truncateRunesEllipsis(title, width)))
+	b.WriteString("\n\n")
+
+	page := m.workflowReaderPage()
+	start := clampIndex(d.OutputScroll, len(d.OutputLines))
+	if len(d.OutputLines) == 0 {
+		start = 0
+	}
+	end := start + page
+	if end > len(d.OutputLines) {
+		end = len(d.OutputLines)
+	}
+
+	if start > 0 {
+		b.WriteString(m.styles.ToolSummary.Render(fmt.Sprintf("  ↑ %d more", start)))
+		b.WriteString("\n")
+	}
+	for _, line := range d.OutputLines[start:end] {
+		b.WriteString(ansi.Truncate(line, width, "…"))
+		b.WriteString("\n")
+	}
+	if below := len(d.OutputLines) - end; below > 0 {
+		b.WriteString(m.styles.ToolSummary.Render(fmt.Sprintf("  ↓ %d more", below)))
+		b.WriteString("\n")
+	}
+
+	b.WriteString("\n[↑/↓ PgUp/PgDn] Scroll  [y] Copy  [Esc] Back  [q] Close")
+	return m.styles.DialogBox.Width(m.dialogBoxWidthCapped(dialogReferenceCap)).Render(b.String())
 }
 
 // truncateStr caps s to n visible characters, appending "..." when truncated.

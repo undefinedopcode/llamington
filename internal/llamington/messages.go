@@ -95,6 +95,13 @@ type CopyFlashMsg struct {
 // CopyFlashClearMsg clears a transient copy confirmation.
 type CopyFlashClearMsg struct{}
 
+// WorkflowPollMsg re-queries the workflow store while the /workflows dialog is
+// open, so a running instance's step list and status update without the user
+// pressing refresh. Gen is the dialog generation the tick was scheduled for:
+// closing and reopening the dialog starts a new chain, and a tick from the
+// old one must not start a second.
+type WorkflowPollMsg struct{ Gen int }
+
 // ErrorToastClearMsg clears the transient error toast (lastError) after it has
 // been on screen long enough to be read, so it doesn't linger over the
 // transcript forever. Mirrors CopyFlashClearMsg.

@@ -144,6 +144,10 @@ type Model struct {
 
 	// Workflow dialog (nil if not showing)
 	workflowDialog *WorkflowDialog
+	// workflowPollGen is bumped each time the workflow dialog opens; a
+	// WorkflowPollMsg carrying an older generation is ignored so only one
+	// poll chain runs per open dialog.
+	workflowPollGen int
 
 	// Artifact browser (nil if not showing)
 	artifactDialog *ArtifactDialog
@@ -1353,6 +1357,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Clear the transient error toast. Don't overwrite a newer error
 		// that may have arrived since this tick was scheduled.
 		m.lastError = ""
+
+	case WorkflowPollMsg:
+		// Live refresh for the /workflows dialog. The chain ends on its own
+		// when the dialog closes (no reschedule) or when a newer generation
+		// has taken over.
+		if m.workflowDialog != nil && msg.Gen == m.workflowPollGen {
+			m.refreshWorkflowDialog()
+			if m.workflowDialog != nil {
+				cmds = append(cmds, m.scheduleWorkflowPoll())
+			}
+		}
 	}
 
 	// Keep the turn clock in step with pendingPrompt. Doing it here, once,

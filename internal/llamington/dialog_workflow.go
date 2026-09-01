@@ -66,14 +66,62 @@ func (m *Model) showWorkflowDialog() tea.Cmd {
 	}
 	sortWorkflowsRunningFirst(summaries)
 	m.workflowDialog = &WorkflowDialog{Summaries: summaries, Selected: 0}
-	return m.listenForMessages()
+	m.workflowPollGen++
+	return tea.Batch(m.listenForMessages(), m.scheduleWorkflowPoll())
+}
+
+// Poll cadence for the open dialog. Fast while an instance is running, so a
+// step landing shows up about when it happens; slow otherwise, which is
+// enough to notice an instance the agent has just started and to keep the
+// age column honest. The in-process store answers List from memory, so even
+// the fast cadence is a few map reads a second.
+const (
+	workflowPollRunning = time.Second
+	workflowPollIdle    = 5 * time.Second
+)
+
+// scheduleWorkflowPoll returns the tick that drives the dialog's live refresh.
+// The tick carries the current generation so a chain from a previous open
+// dies when it fires.
+func (m Model) scheduleWorkflowPoll() tea.Cmd {
+	gen := m.workflowPollGen
+	interval := workflowPollIdle
+	if m.workflowDialog != nil && m.workflowDialog.anyRunning() {
+		interval = workflowPollRunning
+	}
+	return tea.Tick(interval, func(time.Time) tea.Msg {
+		return WorkflowPollMsg{Gen: gen}
+	})
+}
+
+// anyRunning reports whether the dialog is looking at something that can
+// still change: a running instance in the list, or an open detail view of
+// one.
+func (d *WorkflowDialog) anyRunning() bool {
+	if d.Detail != nil && d.Detail.Status == workflows.StatusRunning {
+		return true
+	}
+	for _, s := range d.Summaries {
+		if s.Status == workflows.StatusRunning {
+			return true
+		}
+	}
+	return false
 }
 
 // refreshWorkflowDialog re-queries the store and updates the dialog state.
 // Closes the list view if no instances remain; refreshes the detail snapshot
 // when one is open so running instances update live.
+//
+// Both cursors survive the refresh. The list is re-sorted by recency, so a
+// running instance that just logged a step can change rows; the cursor
+// follows the instance it was on rather than the row number. In the detail
+// view a cursor sitting on the newest step follows the tail as steps land —
+// that is the "watch it run" position — while a cursor parked on an earlier
+// step stays where the user put it.
 func (m *Model) refreshWorkflowDialog() {
-	if m.workflowDialog == nil || m.stores.Workflows == nil {
+	d := m.workflowDialog
+	if d == nil || m.stores.Workflows == nil {
 		return
 	}
 	summaries, err := m.stores.Workflows.List(context.Background())
@@ -82,18 +130,29 @@ func (m *Model) refreshWorkflowDialog() {
 		return
 	}
 	sortWorkflowsRunningFirst(summaries)
-	m.workflowDialog.Summaries = summaries
-	if m.workflowDialog.Selected >= len(summaries) {
-		m.workflowDialog.Selected = len(summaries) - 1
+	var selectedID string
+	if d.Selected >= 0 && d.Selected < len(d.Summaries) {
+		selectedID = d.Summaries[d.Selected].ID
 	}
+	d.Summaries = summaries
+	d.Selected = clampIndex(d.Selected, len(summaries))
+	for i, s := range summaries {
+		if s.ID == selectedID {
+			d.Selected = i
+			break
+		}
+	}
+
 	// Refresh the detail snapshot if one is open.
-	if m.workflowDialog.DetailID != "" {
-		inst, err := m.stores.Workflows.Status(context.Background(), m.workflowDialog.DetailID)
+	if d.DetailID != "" {
+		inst, err := m.stores.Workflows.Status(context.Background(), d.DetailID)
 		if err == nil {
-			m.workflowDialog.Detail = inst
-			if m.workflowDialog.SelectedRow >= len(inst.History) {
-				m.workflowDialog.SelectedRow = len(inst.History) - 1
+			atTail := d.Detail == nil || d.SelectedRow >= len(d.Detail.History)-1
+			d.Detail = inst
+			if atTail {
+				d.SelectedRow = len(inst.History) - 1
 			}
+			d.SelectedRow = clampIndex(d.SelectedRow, len(inst.History))
 		}
 	}
 }
@@ -232,6 +291,11 @@ func (d *WorkflowDialog) updateDetail(m Model, msg tea.KeyMsg) (tea.Model, tea.C
 	case tea.KeyEsc:
 		d.DetailID = ""
 		d.Detail = nil
+	case tea.KeyRunes:
+		switch string(msg.Runes) {
+		case "r":
+			m.refreshWorkflowDialog()
+		}
 	}
 	return m, m.listenForMessages()
 }
@@ -362,7 +426,7 @@ func (d *WorkflowDialog) renderDetail(m Model) string {
 		b.WriteString(ctxLine + "\n")
 	}
 
-	b.WriteString("\n[↑/↓] Step  [Enter] Open output  [Esc] Back")
+	b.WriteString("\n[↑/↓] Step  [Enter] Open output  [r] Refresh  [Esc] Back")
 	return m.styles.DialogBox.Width(m.dialogBoxWidthCapped(dialogReferenceCap)).Render(b.String())
 }
 
@@ -532,6 +596,11 @@ func (d *WorkflowDialog) updateOutput(m Model, msg tea.KeyMsg) (tea.Model, tea.C
 				text := d.Detail.History[d.OutputRow].Captured
 				return m, tea.Batch(copyToClipboard(text, "step output"), m.listenForMessages())
 			}
+		case "r":
+			// A logged step is immutable, so the open document cannot
+			// change; but the refresh keeps the instance status and the
+			// list behind the reader current for when Esc returns to them.
+			m.refreshWorkflowDialog()
 		case "q":
 			m.workflowDialog = nil
 		}

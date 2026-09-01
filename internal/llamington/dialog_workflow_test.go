@@ -293,3 +293,141 @@ func TestWorkflowDetailPreview(t *testing.T) {
 		t.Errorf("dialog height changed between steps: %d vs %d rows", got, tallLong)
 	}
 }
+
+// runningInstance is a workflow mid-flight: one step logged, a second in
+// progress.
+func runningInstance() *workflows.Instance {
+	t0 := time.Now().Add(-time.Minute)
+	return &workflows.Instance{
+		ID:           "wf_running001",
+		Definition:   "triage",
+		Status:       workflows.StatusRunning,
+		CurrentState: "review",
+		CreatedAt:    t0,
+		UpdatedAt:    t0.Add(5 * time.Second),
+		History: []workflows.StepLog{
+			{State: "collect", NextState: "review", Started: t0, Ended: t0.Add(5 * time.Second), Captured: "collected 3 files"},
+		},
+	}
+}
+
+// TestWorkflowDetailRefreshFollowsTail pins the live-view cursor rule: [r] in
+// the detail view re-fetches the instance, a cursor on the newest step follows
+// the tail as steps land, and a cursor parked earlier stays put.
+func TestWorkflowDetailRefreshFollowsTail(t *testing.T) {
+	inst := runningInstance()
+	store := newFakeWorkflowStore(inst)
+	m := testModel(t, Stores{Workflows: store})
+	d := openWorkflowDetail(t, &m)
+	if d.SelectedRow != 0 {
+		t.Fatalf("cursor should start on the only step, got %d", d.SelectedRow)
+	}
+
+	inst.History = append(inst.History, workflows.StepLog{
+		State: "review", NextState: "done", Started: inst.UpdatedAt, Ended: time.Now(), Captured: "reviewed",
+	})
+	inst.Status = workflows.StatusSucceeded
+	inst.CurrentState = "done"
+
+	d.Update(m, runeKey("r"))
+	if len(d.Detail.History) != 2 {
+		t.Fatalf("refresh did not pick up the new step: %d steps", len(d.Detail.History))
+	}
+	if d.SelectedRow != 1 {
+		t.Errorf("cursor on the tail should follow it, got row %d", d.SelectedRow)
+	}
+	if d.Detail.Status != workflows.StatusSucceeded {
+		t.Errorf("refresh did not pick up the new status: %s", d.Detail.Status)
+	}
+
+	// Parked earlier: stays.
+	d.Update(m, key(tea.KeyUp))
+	inst.History = append(inst.History, workflows.StepLog{State: "done", Started: time.Now(), Ended: time.Now()})
+	d.Update(m, runeKey("r"))
+	if d.SelectedRow != 0 {
+		t.Errorf("parked cursor moved to %d on refresh", d.SelectedRow)
+	}
+}
+
+// TestWorkflowListRefreshKeepsSelectionByID pins that a refresh which
+// re-sorts the list keeps the cursor on the same instance, not the same row.
+func TestWorkflowListRefreshKeepsSelectionByID(t *testing.T) {
+	a, b := sampleInstance(), runningInstance()
+	store := newFakeWorkflowStore(a, b)
+	m := testModel(t, Stores{Workflows: store})
+	m.showWorkflowDialog()
+	d := m.workflowDialog
+	if d == nil {
+		t.Fatal("dialog did not open")
+	}
+	// Running first: b is row 0, a is row 1. Select a.
+	d.Update(m, key(tea.KeyDown))
+	if got := d.Summaries[d.Selected].ID; got != a.ID {
+		t.Fatalf("expected %s selected, got %s", a.ID, got)
+	}
+	// b finishes and a becomes the most recent: a moves to row 0.
+	b.Status = workflows.StatusSucceeded
+	a.UpdatedAt = time.Now()
+	d.Update(m, runeKey("r"))
+	if got := d.Summaries[d.Selected].ID; got != a.ID {
+		t.Errorf("cursor lost its instance across refresh: on %s, want %s", got, a.ID)
+	}
+	if d.Selected != 0 {
+		t.Errorf("expected the re-sorted instance at row 0, cursor at %d", d.Selected)
+	}
+}
+
+// TestWorkflowPollMsg covers the live-refresh tick: a current-generation tick
+// refreshes the open dialog and reschedules, a stale one is ignored, and a
+// tick with no dialog open does nothing.
+func TestWorkflowPollMsg(t *testing.T) {
+	inst := runningInstance()
+	store := newFakeWorkflowStore(inst)
+	m := testModel(t, Stores{Workflows: store})
+	if cmd := m.showWorkflowDialog(); cmd == nil {
+		t.Fatal("opening the dialog should schedule a poll")
+	}
+	openWorkflowDetail(t, &m) // reopens, so read the generation after it
+	gen := m.workflowPollGen
+
+	inst.History = append(inst.History, workflows.StepLog{State: "review", NextState: "done"})
+
+	// Stale generation: ignored.
+	mm, _ := m.Update(WorkflowPollMsg{Gen: gen - 1})
+	m = mm.(Model)
+	if len(m.workflowDialog.Detail.History) != 1 {
+		t.Error("a stale poll tick refreshed the dialog")
+	}
+
+	// Current generation: refreshes and reschedules.
+	mm, cmd := m.Update(WorkflowPollMsg{Gen: gen})
+	m = mm.(Model)
+	if len(m.workflowDialog.Detail.History) != 2 {
+		t.Error("a current poll tick did not refresh the dialog")
+	}
+	if cmd == nil {
+		t.Error("a current poll tick did not reschedule")
+	}
+
+	// Closed dialog: the tick is inert and does not reopen anything.
+	m.workflowDialog = nil
+	mm, _ = m.Update(WorkflowPollMsg{Gen: gen})
+	if mm.(Model).workflowDialog != nil {
+		t.Error("a poll tick reopened a closed dialog")
+	}
+}
+
+// TestWorkflowPollCadence pins that the poll runs fast while something is
+// running and slow otherwise.
+func TestWorkflowPollCadence(t *testing.T) {
+	m := testModel(t, Stores{Workflows: newFakeWorkflowStore(runningInstance())})
+	m.showWorkflowDialog()
+	if !m.workflowDialog.anyRunning() {
+		t.Error("a running instance should be detected")
+	}
+	m2 := testModel(t, Stores{Workflows: newFakeWorkflowStore(sampleInstance())})
+	m2.showWorkflowDialog()
+	if m2.workflowDialog.anyRunning() {
+		t.Error("a finished instance should not count as running")
+	}
+}

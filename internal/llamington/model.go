@@ -91,6 +91,30 @@ type ToolCallState struct {
 	// For mouse click detection
 	RenderY      int // Y position in chat content
 	RenderHeight int // Height of rendered box
+
+	// Rendered-details cache. An expanded block's body (diff highlighting,
+	// output previews, the subagent card) is the most expensive part of
+	// renderChat by a wide margin, and edit blocks stay expanded for the life
+	// of the session — so without this every transcript render re-highlighted
+	// every diff ever made. The key holds everything the body depends on;
+	// detailsValid is false when it must be rebuilt (see renderToolDetailsCached).
+	detailsRendered string
+	detailsKey      toolDetailsKey
+	detailsValid    bool
+}
+
+// toolDetailsKey is the set of inputs that determine renderToolDetails' output
+// for a tool call: the chat width (wrapping), the theme (colors and chroma
+// style), and the call's own title, status and raw payloads. Comparing the raw
+// strings is cheap in the common case — the same backing string is compared to
+// itself — and exact in the rare one.
+type toolDetailsKey struct {
+	width     int
+	theme     string
+	title     string
+	status    string
+	rawInput  string
+	rawOutput string
 }
 
 // Model is the main bubbletea model.
@@ -418,6 +442,13 @@ func (m *Model) applyTheme(name string) tea.Cmd {
 func (m *Model) invalidateMarkdownCaches() {
 	for i := range m.messages {
 		m.messages[i].mdCacheValid = false
+		// Same reasoning for the tool-details cache: its key includes width
+		// and theme so it would miss anyway, but dropping the stale string
+		// frees it now rather than on the next render.
+		if tc := m.messages[i].ToolCall; tc != nil {
+			tc.detailsValid = false
+			tc.detailsRendered = ""
+		}
 	}
 }
 
@@ -1390,22 +1421,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.applyShellModePrompt()
 	}
 
-	// Update viewport — but only with mouse events.
-	//
-	// We handle wheel scrolling ourselves above (LineUp/LineDown) and the
-	// viewport's own mouse handler isn't needed either, but forwarding mouse
-	// messages is harmless. Critically, we must NOT forward tea.KeyMsg here:
-	// the viewport's DefaultKeyMap binds single letters (j/k/u/d/b/f/h/l and
-	// even the spacebar) to paging actions, so every such keystroke typed
-	// into the chat input would also scroll the chat viewport, making the
-	// scroll position jump around while typing. Keyboard scrolling is instead
-	// handled explicitly in the KeyMsg switch above (PgUp/PgDn/etc.) so the
-	// textarea keeps ownership of ordinary typing.
-	if mm, ok := msg.(tea.MouseMsg); ok {
-		var cmd tea.Cmd
-		m.viewport, cmd = m.viewport.Update(mm)
-		cmds = append(cmds, cmd)
-	}
+	// The viewport's own Update is deliberately never called. Its key map binds
+	// single letters (j/k/u/d/b/f/h/l and even the spacebar) to paging, so
+	// forwarding tea.KeyMsg would scroll the chat on every keystroke typed into
+	// the input; keyboard scrolling is handled explicitly in the KeyMsg switch
+	// above instead. Mouse messages used to be forwarded as "harmless", but the
+	// viewport handles the wheel too (MouseWheelEnabled, delta 3 by default),
+	// so each notch scrolled twice — 6 lines instead of the 3 the wheel case
+	// above asks for.
 
 	// Keep listening for messages
 	cmds = append(cmds, m.listenForMessages())

@@ -181,10 +181,34 @@ func (m Model) renderToolCall(tc *ToolCallState) string {
 	// Expanded content (no border wrapper)
 	if tc.Expanded && (tc.Status == "completed" || tc.Status == "failed") {
 		content.WriteString("\n")
-		content.WriteString(m.renderToolDetails(tc))
+		content.WriteString(m.renderToolDetailsCached(tc))
 	}
 
 	return content.String()
+}
+
+// renderToolDetailsCached returns the expanded body for a tool call, reusing
+// the cached render when none of its inputs (chat width, theme, title, status,
+// raw input/output) have changed. It mirrors renderMarkdownCached for assistant
+// messages: a long transcript re-renders on every spinner tick during tool
+// activity and on every hover transition while scrolling, and rebuilding every
+// expanded diff each time was what made those renders take seconds.
+func (m Model) renderToolDetailsCached(tc *ToolCallState) string {
+	key := toolDetailsKey{
+		width:     m.chatWidth(),
+		theme:     m.themeName,
+		title:     tc.Title,
+		status:    tc.Status,
+		rawInput:  tc.RawInput,
+		rawOutput: tc.RawOutput,
+	}
+	if tc.detailsValid && tc.detailsKey == key {
+		return tc.detailsRendered
+	}
+	tc.detailsRendered = m.renderToolDetails(tc)
+	tc.detailsKey = key
+	tc.detailsValid = true
+	return tc.detailsRendered
 }
 
 // toolDurationFloor is how long a tool has to take before its header carries a

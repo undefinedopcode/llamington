@@ -13,9 +13,9 @@ const (
 // ToolDescriptions returns human-readable descriptions for each memory tool,
 // keyed by tool name. Mirrors the toolDescriptions map used by the bridge.
 var ToolDescriptions = map[string]string{
-	ToolRemember: "Store a fact, decision, or preference worth keeping across sessions. Use only for genuinely reusable knowledge, not transient task state. Recall first to avoid duplicates; if the new knowledge contradicts or supersedes an existing memory, use memory_update on that entry's id instead of storing a conflicting one.",
+	ToolRemember: "Store a fact, decision, or preference worth keeping across sessions. Use only for genuinely reusable knowledge, not transient task state. Recall first to avoid duplicates; if the new knowledge contradicts or supersedes an existing memory, use memory_update on that entry's id instead of storing a conflicting one. If a stored entry is nudged as a near-duplicate but the new content genuinely differs in substance (e.g. it carries a contradicting detail), re-call with force=true to store it anyway.",
 	ToolRecall:   "Retrieve memories previously stored with memory_remember. Returns the most relevant entries (facts, decisions, preferences), each with its id. If anything you learn later contradicts a recalled memory, correct it with memory_update (or memory_forget) using that id.",
-	ToolUpdate:   "Modify an existing memory entry's content and/or importance by ID (shown as id=... in recall results). Use to refine or correct a remembered fact, or to replace one that new information has contradicted.",
+	ToolUpdate:   "Modify an existing memory entry by ID (shown as id=... in recall results): its content, importance, kind, and/or tags. Omitted fields keep their existing values; tags, when provided, replace the full set. Use to refine or correct a remembered fact, reclassify an entry (e.g. a task that proved durable becomes a fact), or replace one that new information has contradicted.",
 	ToolForget:   "Permanently delete a memory entry by ID. Use when a memory is outdated or wrong. Destructive — prefer memory_update when possible.",
 	ToolList:     "Enumerate stored memories newest-first (no semantic search), optionally filtered by kind and/or tags. Shows each entry's id, importance, and age. Use to audit or clean up the store; use memory_recall for relevance-ranked lookup.",
 }
@@ -43,6 +43,10 @@ const SchemaRemember = `{
 			"type": "array",
 			"items": { "type": "string" },
 			"description": "Optional tags for grouping/filtering (e.g. [\"api\",\"config\"])."
+		},
+		"force": {
+			"type": "boolean",
+			"description": "Store this entry even if a near-duplicate exists (skips the dedup nudge). Use only when the new content genuinely differs in substance from the nudged entry — e.g. it carries a contradicting detail. Default false."
 		}
 	},
 	"required": ["kind", "content"]
@@ -114,6 +118,16 @@ const SchemaUpdate = `{
 			"description": "New importance 0.0-1.0 (optional; omitted keeps existing).",
 			"minimum": 0,
 			"maximum": 1
+		},
+		"kind": {
+			"type": "string",
+			"description": "New category for the entry (optional; omitted keeps existing). Use to reclassify, e.g. a task that proved durable becomes a fact.",
+			"enum": ["fact", "preference", "decision", "task", "episode"]
+		},
+		"tags": {
+			"type": "array",
+			"items": { "type": "string" },
+			"description": "Replacement tag set (optional; omitted keeps existing tags). Providing it replaces all tags, so include the ones you want to keep."
 		}
 	},
 	"required": ["id"]

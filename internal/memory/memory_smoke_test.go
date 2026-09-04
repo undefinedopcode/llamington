@@ -44,6 +44,8 @@ func smokeTestManager(t *testing.T) (*Manager, string) {
 	if !m.Enabled() {
 		t.Skip("memory not functional (Ollama / nomic-embed-text unavailable)")
 	}
+	// Drain the background decay goroutine before TempDir cleanup.
+	t.Cleanup(func() { _ = m.Close() })
 	return m, dir
 }
 

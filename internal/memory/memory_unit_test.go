@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -50,6 +51,21 @@ func unitVector(text string) []float32 {
 	return vec
 }
 
+// ageEntry ages both CreatedAt and LastAccessed of an index entry by d.
+// Decay and prune anchor to the later of the two fields, so tests that age
+// only CreatedAt do not actually age the entry.
+func ageEntry(t *testing.T, m *Manager, id string, d time.Duration) {
+	t.Helper()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e, ok := m.index[id]
+	if !ok {
+		t.Fatalf("entry %s missing from index", id)
+	}
+	e.CreatedAt = e.CreatedAt.Add(-d)
+	e.LastAccessed = e.LastAccessed.Add(-d)
+}
+
 // newUnitManager opens a Manager over a temp dir with stubbed embeddings.
 // Texts containing "FAIL-EMBED" make the embedder error, for failure-path
 // tests.
@@ -75,6 +91,8 @@ func newUnitManager(t *testing.T, mutate func(*Config)) *Manager {
 	if !m.Enabled() {
 		t.Fatalf("manager not enabled: %v", m.loadErr)
 	}
+	// Drain the background decay goroutine before TempDir cleanup.
+	t.Cleanup(func() { _ = m.Close() })
 	return m
 }
 
@@ -118,7 +136,7 @@ func TestDecayIdempotent(t *testing.T) {
 	}
 	// Backdate to 4 days old: with the 2-day task half-life the effective
 	// importance is 0.5 * 0.25 = 0.125, above the 0.02 prune floor.
-	m.index[e.ID].CreatedAt = time.Now().Add(-4 * 24 * time.Hour)
+	ageEntry(t, m, e.ID, 4*24*time.Hour)
 
 	for i := 0; i < 3; i++ {
 		removed, err := m.Decay(ctx)
@@ -148,6 +166,7 @@ func TestDecayEpisodeUsesConfigHalfLife(t *testing.T) {
 		t.Fatalf("Remember: %v", err)
 	}
 	m.index[e.ID].CreatedAt = time.Now().Add(age)
+	m.index[e.ID].LastAccessed = time.Now().Add(age)
 	if removed, _ := m.Decay(ctx); removed != 1 {
 		t.Fatalf("half-life 1d: expected 10-day-old episode pruned, removed=%d", removed)
 	}
@@ -159,6 +178,7 @@ func TestDecayEpisodeUsesConfigHalfLife(t *testing.T) {
 		t.Fatalf("Remember: %v", err)
 	}
 	m2.index[e2.ID].CreatedAt = time.Now().Add(age)
+	m2.index[e2.ID].LastAccessed = time.Now().Add(age)
 	if removed, _ := m2.Decay(ctx); removed != 0 {
 		t.Fatalf("half-life 1000d: expected episode kept, removed=%d", removed)
 	}
@@ -205,7 +225,8 @@ func TestUpdateRestoresVectorOnEmbedFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Remember: %v", err)
 	}
-	if _, err := m.Update(ctx, e.ID, "FAIL-EMBED replacement content", nil); err == nil {
+	failContent := "FAIL-EMBED replacement content"
+	if _, err := m.Update(ctx, e.ID, UpdateArgs{Content: &failContent}); err == nil {
 		t.Fatal("expected Update to fail when embedding fails")
 	}
 	if got := m.index[e.ID].Content; got != content {
@@ -329,6 +350,13 @@ func TestOpenSharedReturnsSameManagerPerDir(t *testing.T) {
 	if a1 == b {
 		t.Fatal("different project dirs share a manager")
 	}
+	// Shared managers are process-wide, so nothing else will close them:
+	// drain the background housekeeping goroutines here so their writes
+	// cannot race the TempDir cleanup.
+	t.Cleanup(func() {
+		_ = a1.Close()
+		_ = b.Close()
+	})
 }
 
 // TestAccessStatsThrottledAndFlushedOnClose verifies pure recalls don't
@@ -437,6 +465,9 @@ func newModelAwareManager(t *testing.T, dir string, model string) *Manager {
 	if !m.Enabled() {
 		t.Fatalf("manager not enabled: %v", m.loadErr)
 	}
+	// Drain the background housekeeping goroutine (re-embed + decay) before
+	// any assertions that depend on it, and before TempDir cleanup.
+	t.Cleanup(func() { _ = m.Close() })
 	return m
 }
 
@@ -486,8 +517,9 @@ func TestAutoReembedOnModelChange(t *testing.T) {
 	mA.mu.Unlock()
 
 	// Phase 2: re-open the same dir under model B. Open should detect the
-	// mismatch and auto-re-embed.
+	// mismatch and auto-re-embed (in the background); drain it, then assert.
 	mB := newModelAwareManager(t, dir, "model-beta")
+	_ = mB.Close() // drain the background re-embed before asserting
 	if got := readStoredModel(t, mB); got != "model-beta" {
 		t.Fatalf("stored model after re-embed = %q, want model-beta", got)
 	}
@@ -588,6 +620,9 @@ func newModelAwareManagerWithBackend(t *testing.T, dir, model, backend string) *
 	if !m.Enabled() {
 		t.Fatalf("manager not enabled: %v", m.loadErr)
 	}
+	// Drain the background housekeeping goroutine (re-embed + decay) before
+	// any assertions that depend on it, and before TempDir cleanup.
+	t.Cleanup(func() { _ = m.Close() })
 	return m
 }
 
@@ -633,8 +668,9 @@ func TestAutoReembedOnBackendChange(t *testing.T) {
 	mA.mu.Unlock()
 
 	// Phase 2: re-open same dir, same model, but voyage backend. Open should
-	// detect the backend change and re-embed.
+	// detect the backend change and re-embed (in the background); drain it.
 	mB := newModelAwareManagerWithBackend(t, dir, "shared-model", "voyage")
+	_ = mB.Close() // drain the background re-embed before asserting
 	if got := readStoredBackend(t, mB); got != "voyage" {
 		t.Fatalf("stored backend after re-embed = %q, want voyage", got)
 	}
@@ -670,6 +706,9 @@ func TestNoReembedWhenBackendUnchanged(t *testing.T) {
 		if err := mm.Open(ctx, dir); err != nil {
 			t.Fatalf("Open: %v", err)
 		}
+		// Drain the background housekeeping goroutine (decay-only on this
+		// path) before returning, so its writes never race TempDir cleanup.
+		t.Cleanup(func() { _ = mm.Close() })
 		return mm
 	}
 	m1 := mk()
@@ -679,10 +718,620 @@ func TestNoReembedWhenBackendUnchanged(t *testing.T) {
 	afterFirst := atomic.LoadInt32(&embedCount)
 
 	// Re-open: same model, same backend → no re-embed, so embed count must not
-	// grow by the entry count.
-	mk()
+	// grow by the entry count. Draining via Close first ensures the
+	// housekeeping goroutine (decay only here) has fully finished.
+	m2 := mk()
+	_ = m2.Close()
 	afterReopen := atomic.LoadInt32(&embedCount)
 	if afterReopen > afterFirst {
 		t.Fatalf("re-open with unchanged model/backend re-embedded: embed calls grew %d→%d", afterFirst, afterReopen)
+	}
+}
+
+// TestRememberDoesNotClobberUpdatedEntry is a regression test for the ID
+// collision bug: IDs are content-addressed and kept through Update, so
+// Remembering the ORIGINAL content after that entry was updated used to
+// recompute the same ID and silently overwrite the updated entry (its tags,
+// importance and access stats were destroyed). The collision guard must nudge
+// instead of write.
+func TestRememberDoesNotClobberUpdatedEntry(t *testing.T) {
+	m := newUnitManager(t, nil)
+	ctx := context.Background()
+	original := "the build gate runs make before any release is tagged"
+	updated := "the build gate runs make AND go vet before any release is tagged"
+
+	// Store, then update: the ID stays that of the original content.
+	e, created, err := m.Remember(ctx, RememberArgs{Kind: KindFact, Content: original, Importance: 0.6, Tags: []string{"build"}})
+	if err != nil || !created {
+		t.Fatalf("Remember original: created=%v err=%v", created, err)
+	}
+	id := e.ID
+	updatedEntry, err := m.Update(ctx, id, UpdateArgs{Content: &updated})
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	// Re-remember the ORIGINAL content. Its hash collides with the live ID.
+	// (The updated content is lexically near enough that the dedup search may
+	// or may not fire depending on the stub embedder; the collision guard must
+	// protect us either way.)
+	if _, created, err := m.Remember(ctx, RememberArgs{Kind: KindFact, Content: original, Importance: 0.6}); err != nil {
+		t.Fatalf("re-Remember original: %v", err)
+	} else if created {
+		t.Fatal("re-remembering the original content after an update must not create a new entry")
+	}
+
+	// The live entry must still be the updated one, with its stats intact.
+	cur, err := m.GetEntry(id)
+	if err != nil {
+		t.Fatalf("GetEntry: %v", err)
+	}
+	if cur.ID != id || cur.Content != updated {
+		t.Fatalf("updated entry was clobbered: got content=%q (id=%s), want %q (id=%s)", cur.Content, cur.ID, updated, id)
+	}
+	_ = updatedEntry
+}
+
+// TestRememberForceBypassesDedupNudge verifies the force flag stores a
+// genuinely-different entry even when a near-duplicate would nudge.
+func TestRememberForceBypassesDedupNudge(t *testing.T) {
+	m := newUnitManager(t, nil)
+	ctx := context.Background()
+
+	first, created, err := m.Remember(ctx, RememberArgs{Kind: KindFact, Content: "api gateway listens on 8080", Importance: 0.5})
+	if err != nil || !created {
+		t.Fatalf("first Remember: created=%v err=%v", created, err)
+	}
+	// Near-duplicate: one extra word keeps raw cosine ~0.91 with the stub
+	// embedder — above the 0.85 dedup threshold, so the nudge fires.
+	nudged, created, err := m.Remember(ctx, RememberArgs{Kind: KindFact, Content: "api gateway listens on port 8080", Importance: 0.5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created {
+		t.Fatalf("near-duplicate should have nudged (stub similarity %.2f below expectation)", nudged.Similarity)
+	}
+	// Force the same near-duplicate: must bypass the nudge and create.
+	forced, created, err := m.Remember(ctx, RememberArgs{Kind: KindFact, Content: "api gateway listens on port 8080", Importance: 0.5, Force: true})
+	if err != nil {
+		t.Fatalf("forced Remember: %v", err)
+	}
+	if !created {
+		t.Fatalf("Force must create the entry; got nudge for id=%s sim=%.2f", forced.ID, forced.Similarity)
+	}
+	if forced.ID == first.ID {
+		t.Fatal("forced entry must have its own ID, distinct from the near-duplicate")
+	}
+}
+
+// TestRememberCollisionNudgeReportsPerfectSimilarity checks the collision-path
+// nudge reports similarity exactly 1.0 so tool output can tell the model the
+// match is exact. The guard path is reached by updating an entry to dissimilar
+// content (the vector is re-embedded under the kept ID) and then re-Remembering
+// the original content: the dedup search misses, the recomputed ID collides.
+func TestRememberCollisionNudgeReportsPerfectSimilarity(t *testing.T) {
+	m := newUnitManager(t, nil)
+	ctx := context.Background()
+	original := "alpha beta gamma delta collision nudge test"
+	rewritten := "completely different words with no overlap at all here"
+
+	e, created, err := m.Remember(ctx, RememberArgs{Kind: KindDecision, Content: original, Importance: 0.5})
+	if err != nil || !created {
+		t.Fatalf("first Remember: created=%v err=%v", created, err)
+	}
+	if _, err := m.Update(ctx, e.ID, UpdateArgs{Content: &rewritten}); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	again, created, err := m.Remember(ctx, RememberArgs{Kind: KindDecision, Content: original, Importance: 0.4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created {
+		t.Fatal("re-Remembering the original content after an update must not create a new entry")
+	}
+	if again.ID != e.ID {
+		t.Fatalf("collision nudge returned id=%s, want %s", again.ID, e.ID)
+	}
+	if got := again.Similarity; got != 1 {
+		t.Fatalf("collision nudge similarity = %.2f, want exactly 1.00", got)
+	}
+	// The live entry must still be the rewritten one.
+	if cur, err := m.GetEntry(e.ID); err != nil || cur.Content != rewritten {
+		t.Fatalf("entry content after collision nudge = %q (err %v), want %q", cur.Content, err, rewritten)
+	}
+}
+
+// TestDecayedEntriesDroppedFromRecall is a regression test for the missing
+// score floor: a decaying entry can pass the raw-similarity gate while its
+// blended score is near zero. Such entries must not surface just because
+// fewer than k better hits exist.
+func TestDecayedEntriesDroppedFromRecall(t *testing.T) {
+	m := newUnitManager(t, nil)
+	ctx := context.Background()
+
+	// One dead task: old enough that its decay factor is essentially zero.
+	old := "stale task about the old deployment workflow"
+	e, created, err := m.Remember(ctx, RememberArgs{Kind: KindTask, Content: old, Importance: 0.5})
+	if err != nil || !created {
+		t.Fatalf("Remember old task: created=%v err=%v", created, err)
+	}
+	// Age it: CreatedAt/LastAccessed 90 days ago → decay factor ≈ 2^-45 ≈ 0.
+	ageEntry(t, m, e.ID, 90*24*time.Hour)
+
+	// The exact same query text gives raw similarity ~1 — well above
+	// MinSimilarity — but the blended score must fall below the floor.
+	got := m.Recall(ctx, old, 5)
+	for _, r := range got {
+		if r.ID == e.ID {
+			t.Fatalf("decayed task (age 90d, blended score ~%.4f) leaked into recall", m.rank(r.Similarity, r, time.Now()))
+		}
+	}
+}
+
+// TestFreshTaskStillRecalled guards the floor change: a recent decaying entry
+// with a healthy blended score must still be recalled (the floor must not
+// start suppressing everything).
+func TestFreshTaskStillRecalled(t *testing.T) {
+	m := newUnitManager(t, nil)
+	ctx := context.Background()
+	content := "deploy via the blue green workflow staging first"
+	if _, created, err := m.Remember(ctx, RememberArgs{Kind: KindTask, Content: content, Importance: 0.7}); err != nil || !created {
+		t.Fatalf("Remember task: created=%v err=%v", created, err)
+	}
+	got := m.Recall(ctx, "deploy workflow staging", 5)
+	if len(got) == 0 {
+		t.Fatal("fresh task missing from recall; score floor is too aggressive")
+	}
+	if got[0].Content != content {
+		t.Fatalf("recalled %q, want %q", got[0].Content, content)
+	}
+}
+
+// TestLoadIndexSkipsNullAndEmptyEntries verifies a hand-edited or partially
+// written sidecar with null elements / empty IDs loads without panicking and
+// without creating phantom entries.
+func TestLoadIndexSkipsNullAndEmptyEntries(t *testing.T) {
+	dir := t.TempDir()
+	memDir := filepath.Join(dir, ".llamington", "memory")
+	if err := os.MkdirAll(memDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// One null, one empty-ID, one unknown-kind, one good entry.
+	sidecar := `[
+		null,
+		{"id":"", "kind":"fact", "content":"no id", "createdAt":"2026-01-01T00:00:00Z"},
+		{"id":"cafe1234", "kind":"weird-kind", "content":"unknown kind entry", "createdAt":"2026-01-01T00:00:00Z", "importance":0.5},
+		{"id":"dead5678", "kind":"decision", "content":"a real decision", "createdAt":"2026-01-01T00:00:00Z", "importance":0.5}
+	]`
+	if err := os.WriteFile(filepath.Join(memDir, "memory.json"), []byte(sidecar), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewManager(DefaultConfig())
+	m.newEmbeddingFunc = func(_, _ string) chromem.EmbeddingFunc {
+		return func(_ context.Context, text string) ([]float32, error) { return unitVector(text), nil }
+	}
+	if err := m.Open(context.Background(), dir); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+
+	if got := len(m.ListFiltered(Filter{}, 0)); got != 2 {
+		t.Fatalf("loaded %d entries, want 2 (null and empty-ID skipped)", got)
+	}
+	e, err := m.GetEntry("cafe1234")
+	if err != nil {
+		t.Fatalf("unknown-kind entry missing: %v", err)
+	}
+	if e.Kind != KindFact {
+		t.Fatalf("unknown kind %q not folded to fact", e.Kind)
+	}
+}
+
+// TestRememberRollsBackOnIndexSaveFailure verifies that when the sidecar write
+// fails, Remember undoes the index insertion AND deletes the vector it already
+// wrote, and reports the error instead of a false success.
+func TestRememberRollsBackOnIndexSaveFailure(t *testing.T) {
+	m := newUnitManager(t, nil)
+	ctx := context.Background()
+
+	before := len(m.ListFiltered(Filter{}, 0))
+	vectorsBefore := m.store.Count()
+
+	// Make every future saveIndex fail by pointing the sidecar at a directory.
+	m.mu.Lock()
+	m.indexPath = filepath.Join(t.TempDir(), "no-such-dir", "memory.json")
+	m.mu.Unlock()
+
+	_, created, err := m.Remember(ctx, RememberArgs{Kind: KindFact, Content: "must not leak when the sidecar fails", Importance: 0.5})
+	if err == nil {
+		t.Fatal("Remember must report the sidecar failure")
+	}
+	if created {
+		t.Fatal("Remember must not claim creation when persistence failed")
+	}
+
+	m.mu.RLock()
+	after := len(m.index)
+	m.mu.RUnlock()
+	if after != before {
+		t.Fatalf("index grew %d → %d despite failed save", before, after)
+	}
+	if got := m.store.Count(); got != vectorsBefore {
+		t.Fatalf("vector count %d → %d; the new vector was not rolled back", vectorsBefore, got)
+	}
+}
+
+// TestUpdateCanChangeKindAndTags verifies UpdateArgs can reclassify an entry
+// (task → fact) and replace its tag set, with the ID stable.
+func TestUpdateCanChangeKindAndTags(t *testing.T) {
+	m := newUnitManager(t, nil)
+	ctx := context.Background()
+
+	e, created, err := m.Remember(ctx, RememberArgs{Kind: KindTask, Content: "wire the deploy hook before friday", Importance: 0.4, Tags: []string{"chores"}})
+	if err != nil || !created {
+		t.Fatalf("Remember: created=%v err=%v", created, err)
+	}
+	fact := KindFact
+	tags := []string{"deploy", "infra"}
+	updated, err := m.Update(ctx, e.ID, UpdateArgs{Kind: &fact, Tags: &tags})
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if updated.Kind != KindFact {
+		t.Fatalf("kind not reclassified: %s", updated.Kind)
+	}
+	if len(updated.Tags) != 2 || updated.Tags[0] != "deploy" || updated.Tags[1] != "infra" {
+		t.Fatalf("tags not replaced: %v", updated.Tags)
+	}
+	if updated.ID != e.ID {
+		t.Fatalf("ID changed on update: %s → %s", e.ID, updated.ID)
+	}
+	// Kind filters must see the new kind.
+	if got := m.ListFiltered(Filter{Kind: KindFact}, 0); len(got) != 1 || got[0].ID != e.ID {
+		t.Fatalf("fact filter did not find the reclassified entry: %v", got)
+	}
+}
+
+// TestUpdateOmittedFieldsKeepExisting verifies UpdateArgs leaves unspecified
+// fields untouched.
+func TestUpdateOmittedFieldsKeepExisting(t *testing.T) {
+	m := newUnitManager(t, nil)
+	ctx := context.Background()
+	e, _, err := m.Remember(ctx, RememberArgs{Kind: KindPreference, Content: "prefer tabs over spaces", Importance: 0.7, Tags: []string{"style"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	imp := float32(0.9)
+	updated, err := m.Update(ctx, e.ID, UpdateArgs{Importance: &imp})
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if updated.Importance != 0.9 {
+		t.Fatalf("importance not updated: %.2f", updated.Importance)
+	}
+	if updated.Content != e.Content || updated.Kind != KindPreference || len(updated.Tags) != 1 || updated.Tags[0] != "style" {
+		t.Fatalf("unspecified fields changed: content=%q kind=%s tags=%v", updated.Content, updated.Kind, updated.Tags)
+	}
+}
+
+// TestPruneEvictsDecayingBeforeDurable verifies the blended-score eviction
+// order: a stale low-importance task is evicted over a much older durable
+// fact, and the entry Remember is returning is never pruned.
+func TestPruneEvictsDecayingBeforeDurable(t *testing.T) {
+	m := newUnitManager(t, func(c *Config) { c.MaxEntries = 3 })
+	ctx := context.Background()
+
+	// An old, high-importance durable fact.
+	old, _, err := m.Remember(ctx, RememberArgs{Kind: KindDecision, Content: "chose chromem over sqlite for local first storage", Importance: 0.8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Age the fact 2 years: under the old key (imp − age/365) it would be the
+	// FIRST eviction candidate (0.8 − 2 = −1.2); under blended-score eviction
+	// with durable-last, it must survive a stale task (blended ≈ 0).
+	ageEntry(t, m, old.ID, 2*365*24*time.Hour)
+
+	// A fresh task and a fresh fact to fill the cap.
+	if _, _, err := m.Remember(ctx, RememberArgs{Kind: KindTask, Content: "write the changelog entry today", Importance: 0.5}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.Remember(ctx, RememberArgs{Kind: KindFact, Content: "the api exposes jsonrpc over stdio", Importance: 0.5}); err != nil {
+		t.Fatal(err)
+	}
+
+	// One more entry forces a prune: the stale-ish task is the natural victim
+	// once we age it, since its decay factor tanks its blended score.
+	victim, _, err := m.Remember(ctx, RememberArgs{Kind: KindTask, Content: "follow up on the flaky test", Importance: 0.3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ageEntry(t, m, victim.ID, 60*24*time.Hour)
+
+	// This remember trips the cap (5 > 3) — pruning runs on this write.
+	fresh, created, err := m.Remember(ctx, RememberArgs{Kind: KindFact, Content: "a brand new fact that just fits", Importance: 0.5})
+	if err != nil || !created {
+		t.Fatalf("Remember: created=%v err=%v", created, err)
+	}
+
+	// The aged durable fact and the brand-new entry must both survive.
+	for _, want := range []string{old.ID, fresh.ID} {
+		if _, err := m.GetEntry(want); err != nil {
+			t.Errorf("expected entry %s to survive prune: %v", want, err)
+		}
+	}
+	// The store must be back at the cap.
+	if got := len(m.ListFiltered(Filter{}, 0)); got != 3 {
+		t.Errorf("post-prune entry count = %d, want 3", got)
+	}
+	// The 60-day-old task at importance 0.3 should have been evicted (blended
+	// score ≈ 0.72 × 2^-30 ≈ 0).
+	if _, err := m.GetEntry(victim.ID); err == nil {
+		t.Error("stale low-importance task survived prune over durable facts")
+	}
+}
+
+// TestSaveIndexMergesConcurrentProcessWrites simulates the cross-process case
+// (two Manager instances over the same dir, as two llamington processes would
+// have): manager B writes an entry to the sidecar while manager A still holds
+// a pre-write snapshot. A's next save must NOT drop B's entry — it must adopt
+// it under the flock + merge path.
+func TestSaveIndexMergesConcurrentProcessWrites(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+
+	newMgr := func() *Manager {
+		cfg := DefaultConfig()
+		cfg.EmbeddingModel = "granite-embedding"
+		mm := NewManager(cfg)
+		mm.newEmbeddingFunc = func(_, _ string) chromem.EmbeddingFunc {
+			return func(_ context.Context, text string) ([]float32, error) { return unitVector(text), nil }
+		}
+		if err := mm.Open(ctx, dir); err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		t.Cleanup(func() { _ = mm.Close() })
+		return mm
+	}
+
+	// Both managers load the same (empty) index.
+	a := newMgr()
+	b := newMgr()
+
+	if _, _, err := a.Remember(ctx, RememberArgs{Kind: KindFact, Content: "manager a wrote this", Importance: 0.5}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := b.Remember(ctx, RememberArgs{Kind: KindFact, Content: "manager b wrote this", Importance: 0.5}); err != nil {
+		t.Fatal(err)
+	}
+	// NOTE: b's Remember called saveIndex under the flock, which re-read the
+	// sidecar and adopted a's entry. But b's in-memory index snapshot came
+	// from ITS load — if the merge is missing, b's save would have dropped
+	// a's entry. Verify both entries are present on disk for a third party.
+
+	// A fresh manager (like a new process) must see BOTH entries.
+	c := newMgr()
+	aEntry, err := c.GetEntry(newID("manager a wrote this", KindFact))
+	if err != nil {
+		t.Fatalf("manager a's entry was dropped by b's concurrent write: %v", err)
+	}
+	if _, err := c.GetEntry(newID("manager b wrote this", KindFact)); err != nil {
+		t.Fatalf("manager b's entry missing: %v", err)
+	}
+	_ = aEntry
+}
+
+// TestForgetNotResurrectedByMerge is a regression test for the flock-merge
+// interaction: deleting an entry (Forget) and then writing again (Remember)
+// must not resurrect the forgotten entry from the stale on-disk sidecar via
+// the cross-process merge path.
+func TestForgetNotResurrectedByMerge(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+
+	newMgr := func() *Manager {
+		cfg := DefaultConfig()
+		cfg.EmbeddingModel = "granite-embedding"
+		mm := NewManager(cfg)
+		mm.newEmbeddingFunc = func(_, _ string) chromem.EmbeddingFunc {
+			return func(_ context.Context, text string) ([]float32, error) { return unitVector(text), nil }
+		}
+		if err := mm.Open(ctx, dir); err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		t.Cleanup(func() { _ = mm.Close() })
+		return mm
+	}
+
+	a := newMgr()
+	doomed, _, err := a.Remember(ctx, RememberArgs{Kind: KindFact, Content: "this entry will be forgotten", Importance: 0.5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keeper, _, err := a.Remember(ctx, RememberArgs{Kind: KindFact, Content: "this entry stays", Importance: 0.5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Forget(ctx, doomed.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Trigger another save (which runs the merge) and confirm the forgotten
+	// entry stays gone while the keeper persists.
+	if _, _, err := a.Remember(ctx, RememberArgs{Kind: KindFact, Content: "a later write forces a save", Importance: 0.5}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.GetEntry(doomed.ID); err == nil {
+		t.Error("forgotten entry was resurrected by the merge path")
+	}
+	if _, err := a.GetEntry(keeper.ID); err != nil {
+		t.Errorf("keeper entry missing: %v", err)
+	}
+	// And a fresh reader (new "process") must not see the forgotten entry.
+	fresh := newMgr()
+	if _, err := fresh.GetEntry(doomed.ID); err == nil {
+		t.Error("forgotten entry reappeared on disk after merge save")
+	}
+}
+
+// TestOpenHealsZombieEntries verifies the reconcile pass: an index entry whose
+// vector is missing (e.g. a crash between the vector write and the sidecar
+// save left the entry recorded but vector-less — or vice versa) is re-embedded
+// on open, making the sidecar the primary record.
+func TestOpenHealsZombieEntries(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+
+	// Build a store with one entry, then simulate a crash between the vector
+	// write and the sidecar save leaving a zombie (sidecar entry, no vector).
+	cfg := DefaultConfig()
+	cfg.EmbeddingModel = "granite-embedding"
+	m1 := NewManager(cfg)
+	m1.newEmbeddingFunc = func(_, _ string) chromem.EmbeddingFunc {
+		return func(_ context.Context, text string) ([]float32, error) { return unitVector(text), nil }
+	}
+	if err := m1.Open(ctx, dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m1.Close() })
+	content := "the zombie heal pass re-embeds this"
+	e, _, err := m1.Remember(ctx, RememberArgs{Kind: KindFact, Content: content, Importance: 0.5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a zombie: delete the vector but keep the sidecar entry.
+	if err := m1.store.Delete(ctx, e.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n := m1.store.Count(); n != 0 {
+		t.Fatalf("vector not deleted: count=%d", n)
+	}
+
+	// Re-open: the reconcile pass must re-embed the zombie entry.
+	m2 := NewManager(cfg)
+	m2.newEmbeddingFunc = m1.newEmbeddingFunc
+	if err := m2.Open(ctx, dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m2.Close() })
+	_ = m2.Close() // drain background reconcile
+
+	if got := m2.store.Count(); got != 1 {
+		t.Fatalf("zombie not healed: store count=%d, want 1", got)
+	}
+	hits := m2.Recall(ctx, content, 1)
+	if len(hits) == 0 || hits[0].ID != e.ID {
+		t.Fatal("healed entry not recallable after reopen")
+	}
+}
+
+// TestOpenSweepsOrphanedVectors verifies the orphan sweep: vector doc files
+// with no sidecar entry (e.g. a lost sidecar) are removed from the chromem
+// directory, keeping the vector store aligned with the primary sidecar.
+func TestOpenSweepsOrphanedVectors(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+
+	cfg := DefaultConfig()
+	cfg.EmbeddingModel = "granite-embedding"
+	mk := func() *Manager {
+		mm := NewManager(cfg)
+		mm.newEmbeddingFunc = func(_, _ string) chromem.EmbeddingFunc {
+			return func(_ context.Context, text string) ([]float32, error) { return unitVector(text), nil }
+		}
+		if err := mm.Open(ctx, dir); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = mm.Close() })
+		return mm
+	}
+
+	m1 := mk()
+	live, _, err := m1.Remember(ctx, RememberArgs{Kind: KindFact, Content: "live entry whose vector must survive", Importance: 0.5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Write an orphan: a plausible doc file for an ID that has no sidecar entry.
+	colDir := filepath.Join(dir, ".llamington", "memory", "chromem", chromemDocName("memory"))
+	orphanName := chromemDocName("no-such-entry-anywhere") + ".gob"
+	if err := os.WriteFile(filepath.Join(colDir, orphanName), []byte("orphan"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-open: reconcile must sweep the orphan but keep the live entry's doc.
+	m2 := mk()
+	_ = m2.Close() // drain background reconcile
+
+	if _, err := os.Stat(filepath.Join(colDir, chromemDocName(live.ID)+".gob")); err != nil {
+		t.Fatalf("live entry's vector file removed by sweep: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(colDir, orphanName)); err == nil {
+		t.Fatal("orphaned vector file survived the sweep")
+	}
+	if _, err := os.Stat(filepath.Join(colDir, "00000000.gob")); err != nil {
+		// Only meaningful if chromem wrote its metadata file; not fatal if absent.
+		t.Log("chromem metadata file missing (may not exist in this version)")
+	}
+}
+
+// TestOpenRebuildsCorruptChromem verifies the bricked-store recovery: a
+// chromem dir with an unreadable document file would normally fail the whole
+// open and soft-disable memory forever; now the dir is quarantined and the
+// vectors are rebuilt from the sidecar.
+func TestOpenRebuildsCorruptChromem(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+
+	cfg := DefaultConfig()
+	cfg.EmbeddingModel = "granite-embedding"
+	mk := func() *Manager {
+		mm := NewManager(cfg)
+		mm.newEmbeddingFunc = func(_, _ string) chromem.EmbeddingFunc {
+			return func(_ context.Context, text string) ([]float32, error) { return unitVector(text), nil }
+		}
+		if err := mm.Open(ctx, dir); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = mm.Close() })
+		return mm
+	}
+
+	m1 := mk()
+	content := "the corrupt store gets rebuilt from this sidecar entry"
+	e, _, err := m1.Remember(ctx, RememberArgs{Kind: KindDecision, Content: content, Importance: 0.7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = m1.Close()
+
+	// Corrupt every doc file in the collection dir (truncate to garbage).
+	colDir := filepath.Join(dir, ".llamington", "memory", "chromem", chromemDocName("memory"))
+	ents, err := os.ReadDir(colDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ent := range ents {
+		if strings.HasSuffix(ent.Name(), ".gob") {
+			if err := os.WriteFile(filepath.Join(colDir, ent.Name()), []byte("{corrupt gob"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// Re-open: must succeed by quarantining the corrupt dir and rebuilding.
+	m2 := mk()
+	if !m2.Enabled() {
+		t.Fatalf("memory not functional after corrupt-store recovery: %v", m2.loadErr)
+	}
+	_ = m2.Close() // drain background reconcile (re-embeds from sidecar)
+
+	hits := m2.Recall(ctx, content, 1)
+	if len(hits) == 0 || hits[0].ID != e.ID {
+		t.Fatal("entry not recallable after corrupt-store rebuild")
+	}
+	// A quarantine dir must exist.
+	quarantines, _ := filepath.Glob(filepath.Join(dir, ".llamington", "memory", "chromem.corrupt-*"))
+	if len(quarantines) == 0 {
+		t.Fatal("corrupt chromem dir was not quarantined")
 	}
 }

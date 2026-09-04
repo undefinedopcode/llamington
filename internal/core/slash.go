@@ -9,8 +9,23 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
 	"github.com/undefinedopcode/ollama-acp/internal/bridge"
 	"github.com/undefinedopcode/ollama-acp/internal/cron"
+	"github.com/undefinedopcode/ollama-acp/internal/memory"
 	"github.com/undefinedopcode/ollama-acp/internal/session"
 )
+
+// truncateRunes shortens s to at most max runes, appending "..." when it cut
+// anything. Rune-safe, unlike byte slicing, so multibyte characters are never
+// split mid-rune.
+func truncateRunes(s string, max int) string {
+	if max <= 0 {
+		return s
+	}
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max]) + "..."
+}
 
 // handleSlashCommand handles slash commands like /clear, /context. It runs the
 // interpreter, sends the resulting text to the client as command output (which
@@ -63,14 +78,17 @@ func (s *server) slashResult(ctx context.Context, sess *session.Session, text st
 		result += "  /models         - List all models from config (across providers)\n"
 		result += "  /rag            - Show RAG status\n"
 		result += "  /rag reload     - Reload knowledge from LLAMINGTON.md\n"
-		result += "  /rag search <q> - Debug: search for matching fragments"
+		result += "  /rag search <q> - Debug: search for matching fragments\n"
 		result += "  /memory         - Show memory status\n"
-		result += "  /memory list    - List stored memories\n"
+		result += "  /memory list [kind] - List stored memories, optionally one kind\n"
+		result += "  /memory show <id>   - Show one memory in full\n"
 		result += "  /memory search <q> - Search memories\n"
+		result += "  /memory forget <id> - Delete a memory by id\n"
 		result += "  /memory decay   - Remove stale memories\n"
 		result += "  /memory autorecall [on|off] - Show or toggle auto memory injection\n"
+		result += "  /memory reembed - Re-embed memories under the current model\n"
 		result += "  /auto [on|off]  - Show or toggle LLM auto-approval mode for bash\n"
-		result += "  /cron           - List scheduled prompts for this session"
+		result += "  /cron           - List scheduled prompts for this session\n"
 
 	case "clear":
 		// Clear the agent's message history
@@ -323,28 +341,79 @@ func (s *server) slashResult(ctx context.Context, sess *session.Session, text st
 				if memMgr == nil {
 					result = "Memory: not configured for this session"
 				} else {
-					entries := memMgr.List()
-					if len(entries) == 0 {
-						result = "No memories stored."
-					} else {
-						var sb strings.Builder
-						sb.WriteString(fmt.Sprintf("%d memories:\n\n", len(entries)))
-						for i, e := range entries {
-							if i >= 50 {
-								sb.WriteString(fmt.Sprintf("... and %d more (use /memory search <query> to filter)\n", len(entries)-50))
-								break
-							}
-							content := e.Content
-							if len(content) > 80 {
-								content = content[:80] + "..."
-							}
-							tags := ""
-							if len(e.Tags) > 0 {
-								tags = " [" + strings.Join(e.Tags, ", ") + "]"
-							}
-							sb.WriteString(fmt.Sprintf("- %s [%s] imp=%.2f%s: %s\n", e.ID, e.Kind, e.Importance, tags, content))
+					// Optional kind filter: /memory list [fact|preference|decision|task|episode]
+					filter := memory.Filter{}
+					if len(args) >= 2 && args[1] != "" {
+						k := memory.Kind(strings.ToLower(args[1]))
+						switch k {
+						case memory.KindFact, memory.KindPreference, memory.KindDecision, memory.KindTask, memory.KindEpisode:
+							filter.Kind = k
+						default:
+							result = fmt.Sprintf("Unknown kind %q. Use: fact, preference, decision, task, episode.", args[1])
 						}
-						result = strings.TrimRight(sb.String(), "\n")
+					}
+					if result == "" {
+						entries := memMgr.ListFiltered(filter, 0)
+						if len(entries) == 0 {
+							result = "No memories stored."
+						} else {
+							var sb strings.Builder
+							sb.WriteString(fmt.Sprintf("%d memories:\n\n", len(entries)))
+							for i, e := range entries {
+								if i >= 50 {
+									sb.WriteString(fmt.Sprintf("... and %d more (use /memory search <query> to filter)\n", len(entries)-50))
+									break
+								}
+								content := truncateRunes(e.Content, 80)
+								tags := ""
+								if len(e.Tags) > 0 {
+									tags = " [" + strings.Join(e.Tags, ", ") + "]"
+								}
+								sb.WriteString(fmt.Sprintf("- %s [%s] imp=%.2f%s: %s\n", e.ID, e.Kind, e.Importance, tags, content))
+							}
+							result = strings.TrimRight(sb.String(), "\n")
+						}
+					}
+				}
+			case "show":
+				// /memory show <id> — inspect one entry in full, including its
+				// bookkeeping fields, without asking the model.
+				if memMgr == nil {
+					result = "Memory: not configured for this session"
+				} else if len(args) < 2 || args[1] == "" {
+					result = "Usage: /memory show <id>"
+				} else {
+					e, err := memMgr.GetEntry(args[1])
+					if err != nil {
+						result = fmt.Sprintf("Not found: %v", err)
+					} else {
+						tags := "none"
+						if len(e.Tags) > 0 {
+							tags = strings.Join(e.Tags, ", ")
+						}
+						origin := e.Origin
+						if origin == "" {
+							origin = "unknown"
+						}
+						result = fmt.Sprintf("Memory %s\nKind: %s\nImportance: %.2f\nCreated: %s\nLast recalled: %s (%d times)\nOrigin: %s\nTags: %s\n\n%s",
+							e.ID, e.Kind, e.Importance,
+							e.CreatedAt.Format("2006-01-02 15:04"), e.LastAccessed.Format("2006-01-02 15:04"), e.AccessCount,
+							origin, tags, e.Content)
+					}
+				}
+			case "forget":
+				// /memory forget <id> — remove a bad memory directly, without
+				// routing a request through the model. Destructive but
+				// deliberate: it's an explicit user action on a specific id.
+				if memMgr == nil {
+					result = "Memory: not configured for this session"
+				} else if len(args) < 2 || args[1] == "" {
+					result = "Usage: /memory forget <id> (find ids with /memory list)"
+				} else {
+					if err := memMgr.Forget(ctx, args[1]); err != nil {
+						result = fmt.Sprintf("Forget failed: %v", err)
+					} else {
+						result = fmt.Sprintf("Forgot memory %s", args[1])
 					}
 				}
 			case "search":
@@ -361,10 +430,7 @@ func (s *server) slashResult(ctx context.Context, sess *session.Session, text st
 						var sb strings.Builder
 						sb.WriteString(fmt.Sprintf("Top %d memories for %q:\n\n", len(entries), query))
 						for i, e := range entries {
-							content := e.Content
-							if len(content) > 120 {
-								content = content[:120] + "..."
-							}
+							content := truncateRunes(e.Content, 120)
 							sb.WriteString(fmt.Sprintf("%d. %s [%s] %.2f\n   %s\n\n", i+1, e.ID, e.Kind, e.Similarity, content))
 						}
 						result = strings.TrimRight(sb.String(), "\n")
@@ -416,10 +482,12 @@ func (s *server) slashResult(ctx context.Context, sess *session.Session, text st
 					}
 				}
 			case "reembed":
-				// Manually re-embed all entries under the currently configured
-				// embedding model. Normally automatic on Open when the model
-				// changes; this forces a rebuild (e.g. after editing config
-				// mid-session, or to recover from a failed auto-migrate).
+				// Manually re-embed all entries under the model this process
+				// opened the store with. Normally automatic on Open when the
+				// model changes; this forces a rebuild (e.g. to recover from a
+				// failed auto-migrate). Note the store is shared per directory
+				// and pinned to the first opener's config, so a config edit
+				// takes effect for re-embedding only after a restart.
 				if memMgr == nil || !memMgr.Enabled() {
 					result = "Memory: not configured for this session"
 				} else {
@@ -431,7 +499,7 @@ func (s *server) slashResult(ctx context.Context, sess *session.Session, text st
 					}
 				}
 			default:
-				result = "Unknown memory subcommand. Use: /memory, /memory list, /memory search <query>, /memory decay, /memory autorecall [on|off], /memory reembed"
+				result = "Unknown memory subcommand. Use: /memory, /memory list [kind], /memory show <id>, /memory search <query>, /memory forget <id>, /memory decay, /memory autorecall [on|off], /memory reembed"
 			}
 		}
 

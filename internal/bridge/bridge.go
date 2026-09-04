@@ -1969,18 +1969,24 @@ func (b *Bridge) createMemoryRememberTool(m *memory.Manager, sessionID string) a
 					}
 				}
 			}
+			force := false
+			if v, ok := args["force"].(bool); ok {
+				force = v
+			}
 			entry, created, err := m.Remember(ctx, memory.RememberArgs{
 				Kind:       memory.Kind(kindStr),
 				Content:    content,
 				Importance: importance,
 				Tags:       tags,
 				Origin:     sessionID,
+				Force:      force,
 			})
 			if err != nil {
 				return "Error: " + err.Error(), nil
 			}
 			if !created {
-				return fmt.Sprintf("A similar memory already exists (id=%s, kind=%s). Use memory_update to revise it.\nExisting: %s", entry.ID, entry.Kind, entry.Content), nil
+				return fmt.Sprintf("A similar memory already exists (id=%s, kind=%s, similarity=%.2f). Its tags/importance already reflect this attempt. Use memory_update on that id to revise it, or re-call memory_remember with force=true if this content genuinely differs in substance.\nExisting: %s",
+					entry.ID, entry.Kind, entry.Similarity, entry.Content), nil
 			}
 			return fmt.Sprintf("Remembered (%s, id=%s):\n%s", entry.Kind, entry.ID, entry.Content), nil
 		},
@@ -2059,17 +2065,32 @@ func (b *Bridge) createMemoryUpdateTool(m *memory.Manager) agent.Tool {
 			if id == "" {
 				return "Error: id is required", nil
 			}
-			content, _ := args["content"].(string)
-			var importance *float32
+			var upd memory.UpdateArgs
+			if content, ok := args["content"].(string); ok && strings.TrimSpace(content) != "" {
+				upd.Content = &content
+			}
 			if v, ok := args["importance"].(float64); ok {
 				f := float32(v)
-				importance = &f
+				upd.Importance = &f
 			}
-			entry, err := m.Update(ctx, id, content, importance)
+			if k, ok := args["kind"].(string); ok && k != "" {
+				kk := memory.Kind(k)
+				upd.Kind = &kk
+			}
+			if raw, ok := args["tags"].([]any); ok {
+				tags := make([]string, 0, len(raw))
+				for _, t := range raw {
+					if s, ok := t.(string); ok && strings.TrimSpace(s) != "" {
+						tags = append(tags, strings.TrimSpace(s))
+					}
+				}
+				upd.Tags = &tags
+			}
+			entry, err := m.Update(ctx, id, upd)
 			if err != nil {
 				return "Error: " + err.Error(), nil
 			}
-			return fmt.Sprintf("Updated (id=%s):\n%s", entry.ID, entry.Content), nil
+			return fmt.Sprintf("Updated (id=%s, kind=%s):\n%s", entry.ID, entry.Kind, entry.Content), nil
 		},
 	}
 }

@@ -246,12 +246,32 @@ func (s *Store) Count() int {
 // nearest documents. Callers must ensure 1 <= nResults <= Count(); chromem
 // errors otherwise.
 func (s *Store) Query(ctx context.Context, text string, nResults int) ([]chromem.Result, error) {
-	if s.queryEmbed == nil {
-		return s.collection.Query(ctx, text, nResults, nil, nil)
-	}
-	vec, err := s.queryEmbed(ctx, text)
+	vec, err := s.EmbedQuery(ctx, text)
 	if err != nil {
 		return nil, err
 	}
-	return s.collection.QueryEmbedding(ctx, vec, nResults, nil, nil)
+	return s.Search(ctx, vec, nResults)
+}
+
+// EmbedQuery embeds text with the model's query prefix. Split from Query so
+// callers can run the (network) embedding outside a lock and do the in-memory
+// search under it.
+func (s *Store) EmbedQuery(ctx context.Context, text string) ([]float32, error) {
+	if s.queryEmbed == nil {
+		return nil, fmt.Errorf("store has no query embedding func")
+	}
+	return s.queryEmbed(ctx, text)
+}
+
+// Search runs the in-memory cosine search over an already-embedded query
+// vector. Pure CPU, no network: safe to call under a caller-held lock.
+// Callers must ensure 1 <= nResults <= Count(); chromem errors otherwise.
+func (s *Store) Search(ctx context.Context, queryEmbedding []float32, nResults int) ([]chromem.Result, error) {
+	if s.queryEmbed == nil {
+		return s.collection.Query(ctx, "", nResults, nil, nil)
+	}
+	if len(queryEmbedding) == 0 {
+		return nil, fmt.Errorf("query embedding is empty")
+	}
+	return s.collection.QueryEmbedding(ctx, queryEmbedding, nResults, nil, nil)
 }

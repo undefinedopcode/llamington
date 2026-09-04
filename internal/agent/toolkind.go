@@ -35,6 +35,7 @@ var defaultToolKinds = map[string]acp.ToolKind{
 	"memory_recall":   acp.ToolKindSearch, // read-only retrieval from memory store
 	"memory_list":     acp.ToolKindSearch, // read-only enumeration of memory store
 	"memory_remember": acp.ToolKindSearch, // writes to local memory store only, no project impact
+	"memory_update":   acp.ToolKindSearch, // rewrites local memory-store data only — same risk class as memory_remember; the remember description instructs the model to correct memories via update, so gating it trains the model to append near-duplicates instead (review F12). memory_forget stays gated below.
 	"glob":            acp.ToolKindSearch,
 	"grep":            acp.ToolKindSearch,
 	"tree":            acp.ToolKindSearch,
@@ -50,7 +51,6 @@ var defaultToolKinds = map[string]acp.ToolKind{
 	"str_replace_editor": acp.ToolKindEdit, // command-dispatched editor (view/create/str_replace/insert) — gate as edit, not fall through to execute
 	"undo_edit":          acp.ToolKindEdit, // reverts the last edit (journal-first); classified as edit — see note below
 	"memory_forget":      acp.ToolKindEdit, // destructive delete — keep gated
-	"memory_update":      acp.ToolKindEdit, // mutates stored content — gated for review
 
 	// Deletion — destructive, always gated
 	"delete": acp.ToolKindDelete,

@@ -1,0 +1,558 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>How Memory Works in Llamington</title>
+
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/reveal.js@5/dist/reset.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/reveal.js@5/dist/reveal.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/reveal.js@5/dist/theme/black.css" id="theme">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/reveal.js@5/plugin/highlight/monokai.css">
+
+  <style>
+    :root {
+      --accent: #f4b860;
+      --accent2: #7fd1ae;
+      --muted: #9aa4b2;
+      --panel: rgba(255, 255, 255, 0.06);
+      --panel-border: rgba(255, 255, 255, 0.14);
+    }
+    .reveal { font-size: 30px; }
+    .reveal h1, .reveal h2, .reveal h3 { text-transform: none; letter-spacing: -0.01em; }
+    .reveal h1 { font-size: 2.2em; }
+    .reveal h2 { font-size: 1.5em; margin-bottom: 0.5em; }
+    .reveal h3 { font-size: 1.05em; color: var(--accent); }
+    .reveal .eyebrow {
+      font-size: 0.55em; letter-spacing: 0.18em; text-transform: uppercase;
+      color: var(--accent); margin-bottom: 0.6em;
+    }
+    .reveal .muted { color: var(--muted); }
+    .reveal .small { font-size: 0.7em; }
+    .reveal .tiny { font-size: 0.55em; }
+    .reveal p, .reveal li { line-height: 1.35; }
+    .reveal ul { margin-left: 0.6em; }
+    .reveal li { margin: 0.25em 0; }
+    .reveal code { color: var(--accent2); font-size: 0.9em; }
+    .reveal pre { width: 100%; box-shadow: none; font-size: 0.55em; }
+    .reveal pre code { padding: 0.9em 1em; border-radius: 10px; max-height: 520px; }
+    .reveal table { font-size: 0.65em; }
+    .reveal table th { color: var(--accent); }
+    .reveal table td, .reveal table th { padding: 0.35em 0.7em; }
+
+    .grid { display: grid; gap: 0.8em; }
+    .grid-2 { grid-template-columns: 1fr 1fr; }
+    .grid-3 { grid-template-columns: 1fr 1fr 1fr; }
+    .card {
+      background: var(--panel); border: 1px solid var(--panel-border);
+      border-radius: 14px; padding: 0.7em 0.9em; text-align: left; font-size: 0.75em;
+    }
+    .card h4 { margin: 0 0 0.3em; color: var(--accent); font-size: 1em; }
+    .card p { margin: 0; }
+    .kind { border-left: 6px solid var(--accent); }
+    .kind.decay { border-left-color: #e77d7d; }
+    .pill {
+      display: inline-block; padding: 0.1em 0.6em; border-radius: 999px;
+      font-size: 0.6em; background: rgba(244, 184, 96, 0.18); color: var(--accent);
+      vertical-align: middle;
+    }
+    .pill.red { background: rgba(231, 125, 125, 0.18); color: #e77d7d; }
+    .pill.green { background: rgba(127, 209, 174, 0.18); color: var(--accent2); }
+
+    /* Flow diagram built from flex boxes */
+    .flow { display: flex; align-items: stretch; justify-content: center; gap: 0.35em; flex-wrap: wrap; margin: 0.6em 0; }
+    .flow .step {
+      background: var(--panel); border: 1px solid var(--panel-border); border-radius: 12px;
+      padding: 0.5em 0.7em; font-size: 0.6em; min-width: 6em; max-width: 9.5em; text-align: center;
+      display: flex; flex-direction: column; justify-content: center;
+    }
+    .flow .step b { color: var(--accent); display: block; margin-bottom: 0.2em; }
+    .flow .step.lock { border-color: var(--accent2); }
+    .flow .arrow { align-self: center; color: var(--muted); font-size: 1.2em; }
+    .legend { font-size: 0.5em; color: var(--muted); margin-top: 0.4em; }
+    .legend .sw { display: inline-block; width: 0.9em; height: 0.9em; border-radius: 3px; vertical-align: middle; margin-right: 0.3em; border: 1px solid var(--panel-border); }
+    .legend .sw.lock { border-color: var(--accent2); }
+
+    .formula {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      background: var(--panel); border: 1px solid var(--panel-border); border-radius: 12px;
+      padding: 0.6em 1em; font-size: 0.85em; margin: 0.5em auto; display: inline-block;
+    }
+    .formula .k { color: var(--accent); }
+    .formula .v { color: var(--accent2); }
+
+    .tree { text-align: left; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.6em; line-height: 1.5; }
+    .tree .c { color: var(--muted); }
+    .callout {
+      background: rgba(127, 209, 174, 0.1); border: 1px solid rgba(127, 209, 174, 0.35);
+      border-radius: 12px; padding: 0.5em 0.9em; font-size: 0.7em; text-align: left; margin-top: 0.6em;
+    }
+    .callout.warn { background: rgba(231, 125, 125, 0.1); border-color: rgba(231, 125, 125, 0.4); }
+    .callout b { color: var(--accent2); }
+    .callout.warn b { color: #e77d7d; }
+    .reveal .r-fit-text { text-align: left; }
+  </style>
+</head>
+<body>
+<div class="reveal">
+<div class="slides">
+
+<!-- ============================================================ -->
+<section>
+  <div class="eyebrow">Llamington internals</div>
+  <h1>How Memory Works</h1>
+  <p class="muted">A writable, cross-session memory store the model fills itself</p>
+  <p class="tiny muted"><code>internal/memory</code> · <code>internal/embedstore</code> · <code>internal/bridge</code> · <code>internal/agent</code></p>
+  <aside class="notes">
+    Deck walks the memory subsystem end to end: what it is, the tool surface, how remember and recall work, ranking and decay, storage, concurrency and housekeeping.
+  </aside>
+</section>
+
+<!-- ============================================================ -->
+<section>
+  <h2>Agenda</h2>
+  <div class="grid grid-2">
+    <div class="card"><h4>1. What memory is</h4><p>Memory vs RAG, the five kinds, the entry record</p></div>
+    <div class="card"><h4>2. The tool surface</h4><p>remember / recall / update / forget / list, permissions, auto-recall</p></div>
+    <div class="card"><h4>3. The write and read paths</h4><p>Dedup, content-addressed IDs, over-fetch, ranking, decay maths</p></div>
+    <div class="card"><h4>4. Under the hood</h4><p>On-disk layout, embeddings, concurrency, housekeeping, recovery</p></div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section>
+  <section>
+    <div class="eyebrow">Part 1</div>
+    <h2>Memory vs RAG</h2>
+    <div class="grid grid-2">
+      <div class="card">
+        <h4>RAG (<code>internal/rag</code>)</h4>
+        <p>Read-only knowledge fragments loaded at session start from project docs.</p>
+        <p class="muted">The <em>project</em> tells the model things.</p>
+      </div>
+      <div class="card">
+        <h4>Memory (<code>internal/memory</code>)</h4>
+        <p>A writable store the model populates itself via tools. Persists on disk across sessions.</p>
+        <p class="muted">The <em>model</em> tells its future self things.</p>
+      </div>
+    </div>
+    <p class="small" style="margin-top:0.8em">Both share one embedding pipeline (<code>internal/embedstore</code>), and memory inherits RAG's embedding model, URL, backend and API key when unset.</p>
+  </section>
+
+  <section>
+    <h2>Five kinds of memory</h2>
+    <div class="grid grid-3">
+      <div class="card kind"><h4>fact</h4><p>"The API gateway listens on :8080."</p><p><span class="pill">timeless</span></p></div>
+      <div class="card kind"><h4>preference</h4><p>"Prefers tabs over spaces."</p><p><span class="pill">timeless</span></p></div>
+      <div class="card kind"><h4>decision</h4><p>"SQLite over Postgres for local-first storage."</p><p><span class="pill">timeless</span></p></div>
+      <div class="card kind decay"><h4>task</h4><p>Transient state tied to ongoing work.</p><p><span class="pill red">half-life 2 days</span></p></div>
+      <div class="card kind decay"><h4>episode</h4><p>Short recap of a past interaction.</p><p><span class="pill red">half-life 14 days</span></p></div>
+      <div class="card"><h4>Unknown kind?</h4><p>Folded to <code>fact</code> by <code>normalizeKind</code> so decay and display stay predictable.</p></div>
+    </div>
+    <p class="tiny muted">The kind drives everything downstream: recall ranking, eviction order, and whether the entry can ever be garbage-collected.</p>
+  </section>
+
+  <section>
+    <h2>Anatomy of an entry</h2>
+    <pre><code class="language-go" data-trim data-noescape>
+type Entry struct {
+    ID           string    // sha256(kind + "\x00" + content)[:8], hex
+    Kind         Kind      // fact | preference | decision | task | episode
+    Content      string
+    Importance   float32   // 0.0–1.0, default 0.5
+    CreatedAt    time.Time
+    LastAccessed time.Time // bumped on every recall hit
+    AccessCount  int
+    Origin       string    // session ID that created it
+    Tags         []string
+    Similarity   float32   // only populated on recall results; never persisted
+}
+    </code></pre>
+    <p class="tiny muted">IDs are content-addressed, so the same fact stored twice under the same kind maps to the same ID.</p>
+  </section>
+</section>
+
+<!-- ============================================================ -->
+<section>
+  <section>
+    <div class="eyebrow">Part 2</div>
+    <h2>The tool surface</h2>
+    <table>
+      <thead><tr><th>Tool</th><th>Purpose</th><th>Permission class</th></tr></thead>
+      <tbody>
+        <tr><td><code>memory_remember</code></td><td>Store a fact/decision/preference; dedup nudge unless <code>force</code></td><td><span class="pill green">search (auto)</span></td></tr>
+        <tr><td><code>memory_recall</code></td><td>Relevance-ranked lookup, optional kind/tag filter</td><td><span class="pill green">search (auto)</span></td></tr>
+        <tr><td><code>memory_update</code></td><td>Edit content/importance/kind/tags by ID; ID stays stable</td><td><span class="pill green">search (auto)</span></td></tr>
+        <tr><td><code>memory_list</code></td><td>Newest-first enumeration, no vector search</td><td><span class="pill green">search (auto)</span></td></tr>
+        <tr><td><code>memory_forget</code></td><td>Permanent delete by ID</td><td><span class="pill red">edit (gated)</span></td></tr>
+      </tbody>
+    </table>
+    <div class="callout">
+      <b>Why is update auto-approved?</b> The remember description tells the model to correct memories via update. Gating update would train the model to append near-duplicates instead. Only the destructive delete stays gated (<code>internal/agent/toolkind.go</code>).
+    </div>
+  </section>
+
+  <section>
+    <h2>Registration per session</h2>
+    <pre><code class="language-go" data-trim data-noescape>
+// internal/bridge/bridge.go (session creation)
+memMgr := memory.OpenShared(ctx, memCfg, sess.CWD)   // one Manager per project dir
+sess.SetMemoryManager(memMgr)                        // so /memory can show status
+if memMgr.Enabled() {
+    tools = append(tools,
+        b.createMemoryRememberTool(memMgr, sess.ID), // Origin = session ID
+        b.createMemoryRecallTool(memMgr),
+        b.createMemoryUpdateTool(memMgr),
+        b.createMemoryForgetTool(memMgr),
+        b.createMemoryListTool(memMgr))
+    if memCfg.AutoRecall {
+        memOpts = append(memOpts,
+            agent.WithMemory(memoryRecallAdapter(memMgr), memCfg.MaxResults))
+    }
+}
+    </code></pre>
+    <p class="tiny muted">Tool names, descriptions and JSON schemas live in <code>internal/memory/schema.go</code>. The descriptions are the model's operating manual: recall first, update instead of duplicating, <code>force=true</code> only when content genuinely differs.</p>
+  </section>
+
+  <section>
+    <h2>Auto-recall (opt-in)</h2>
+    <ul class="small">
+      <li>Enabled by <code>memory.autoRecall</code> in config, or toggled live with <code>/memory autorecall on|off</code>.</li>
+      <li>Before each chat call the agent recalls the top <code>maxResults</code> memories for the user prompt.</li>
+      <li>Skipped for prompts shorter than 32 characters (greetings, "thanks") to save a vector query.</li>
+      <li>Injected as a <code>&lt;memories&gt;</code> block prepended to the user message, next to RAG's <code>&lt;context&gt;</code> block.</li>
+      <li>Baked into the stored message <em>once</em>, so every loop iteration and future turn sees identical history. This keeps prompt caching stable and stops the grounding from vanishing after turn one.</li>
+    </ul>
+    <pre><code class="language-text" data-trim data-noescape>
+&lt;memories&gt;
+1. [decision] (id=3f9a1c2e7b0d4a51) Use SQLite for local-first storage [storage]
+2. [preference] (id=a81e0c77d2b9f004) Commit only touched files, never git add -A
+(If anything you learn this turn contradicts a memory above, correct it with memory_update using its id.)
+&lt;/memories&gt;
+    </code></pre>
+  </section>
+</section>
+
+<!-- ============================================================ -->
+<section>
+  <section>
+    <div class="eyebrow">Part 3</div>
+    <h2>The write path: <code>Remember</code></h2>
+    <div class="flow">
+      <div class="step"><b>Normalise</b>trim content, clamp importance, normalise kind</div>
+      <div class="arrow">→</div>
+      <div class="step"><b>Embed</b>query vector for dedup, <em>outside</em> the lock</div>
+      <div class="arrow">→</div>
+      <div class="step lock"><b>Dedup search</b>top 5 by raw cosine; nudge if ≥ 0.85</div>
+      <div class="arrow">→</div>
+      <div class="step lock"><b>ID collision?</b>same kind+content already live → nudge</div>
+      <div class="arrow">→</div>
+      <div class="step lock"><b>Add vector</b>chromem doc with kind/origin metadata</div>
+      <div class="arrow">→</div>
+      <div class="step lock"><b>Index + prune</b>insert entry, evict over cap</div>
+      <div class="arrow">→</div>
+      <div class="step lock"><b>Save sidecar</b>roll back vector on failure</div>
+    </div>
+    <div class="legend"><span class="sw"></span>no lock &nbsp; <span class="sw lock"></span>holding <code>m.mu</code></div>
+    <div class="callout">
+      <b>Embedding calls never hold the lock.</b> They are network round trips to the embedder. Holding the manager mutex across them would serialise every remember and recall in the project behind each other.
+    </div>
+  </section>
+
+  <section>
+    <h2>The dedup nudge</h2>
+    <ul class="small">
+      <li>Compares <em>raw</em> cosine similarity, not the blended rank score. Otherwise an identical string at importance 0.5 could never hit the threshold.</li>
+      <li>Scans five candidates because blended ordering can rank an important-but-less-similar entry above the true near-duplicate.</li>
+      <li>On a hit the new call is not dropped: tags are unioned and the higher importance wins, then the existing entry is returned with <code>created=false</code>.</li>
+      <li>The model is told the existing ID and similarity so it can <code>memory_update</code> it, or retry with <code>force=true</code>.</li>
+    </ul>
+    <pre><code class="language-text" data-trim data-noescape>
+A similar memory already exists (id=3f9a1c2e7b0d4a51, kind=decision, similarity=0.91).
+Its tags/importance already reflect this attempt. Use memory_update on that id to revise it,
+or re-call memory_remember with force=true if this content genuinely differs in substance.
+Existing: Use SQLite for local-first storage
+    </code></pre>
+  </section>
+
+  <section>
+    <h2>The read path: <code>RecallFiltered</code></h2>
+    <div class="flow">
+      <div class="step"><b>Embed query</b>with the model's <em>query</em> prefix, outside the lock</div>
+      <div class="arrow">→</div>
+      <div class="step lock"><b>Over-fetch</b>k × 4 (min 10); whole store when a filter is set</div>
+      <div class="arrow">→</div>
+      <div class="step lock"><b>Gate</b>drop orphans, sim &lt; 0.35, filter misses</div>
+      <div class="arrow">→</div>
+      <div class="step lock"><b>Rank</b>blended score; drop below score floor</div>
+      <div class="arrow">→</div>
+      <div class="step lock"><b>Top k</b>sort by score, truncate</div>
+      <div class="arrow">→</div>
+      <div class="step lock"><b>Touch</b>bump LastAccessed and AccessCount</div>
+    </div>
+    <div class="legend"><span class="sw"></span>no lock &nbsp; <span class="sw lock"></span>holding <code>m.mu</code></div>
+    <ul class="small">
+      <li>Returned entries are copies carrying the raw similarity.</li>
+      <li>Access stats are persisted lazily: at most one sidecar rewrite per minute for pure recalls. Any mutation flushes them, as does <code>Close</code>.</li>
+      <li>The score floor is <code>MinSimilarity × 0.6</code>: the score a full-strength hit would earn at importance 0. It stops a month-old task at similarity 0.9 from sneaking into auto-recall when there are fewer than k better hits.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Ranking maths</h2>
+    <div class="formula">
+      <span class="k">score</span> = similarity × (0.6 + 0.4 × <span class="v">importance</span>) × <span class="v">decay</span>
+    </div>
+    <br>
+    <div class="formula">
+      <span class="k">decay</span> = exp(−ln 2 × <span class="v">age_days</span> / <span class="v">half_life</span>)
+      &nbsp;<span class="muted">for task, episode</span>
+      &nbsp;·&nbsp; <span class="k">decay</span> = 1 <span class="muted">for fact, preference, decision</span>
+    </div>
+    <ul class="small" style="margin-top:0.8em">
+      <li><b>Importance contributes up to 40%</b> of the score; similarity always dominates.</li>
+      <li><b>Age is anchored to the later of CreatedAt and LastAccessed.</b> An entry that keeps being recalled keeps its freshness, a spaced-repetition effect. Useful old episodes outlive abandoned ones.</li>
+      <li><b>Stored importance is never mutated.</b> Decay is applied virtually at rank, prune and decay-check time, so repeated runs are idempotent rather than compounding.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Decay and pruning</h2>
+    <div class="grid grid-2">
+      <div class="card">
+        <h4>Decay (garbage collection)</h4>
+        <p>Runs in the background on open and via <code>/memory decay</code>.</p>
+        <p>Removes a task or episode when<br><code>importance × decay &lt; 0.02</code>.</p>
+        <p class="muted">Facts, preferences and decisions are immune.</p>
+      </div>
+      <div class="card">
+        <h4>Prune (soft cap)</h4>
+        <p>Runs inside <code>Remember</code> when the index exceeds <code>maxEntries</code> (default 1000).</p>
+        <p>Eviction key: <code>(0.6 + 0.4 × importance) × decay</code>, the rank formula with similarity fixed at 1.</p>
+        <p>Decaying kinds are evicted before durable ones. The entry just remembered is protected.</p>
+      </div>
+    </div>
+    <div class="callout warn">
+      <b>Why the eviction order matters.</b> The old key (importance − age/365) slowly rotted durable facts while fresh low-value tasks survived. Now fresh-but-noise loses to useful-but-old.
+    </div>
+  </section>
+
+  <section>
+    <h2>Update and Forget</h2>
+    <div class="grid grid-2">
+      <div class="card">
+        <h4><code>Update(id, …)</code></h4>
+        <p>Omitted fields keep their values. Tags, when given, replace the whole set.</p>
+        <p>A content or kind change re-embeds: chromem has no in-place update, so the doc is deleted and re-added <em>under the same ID</em>. References stay stable.</p>
+        <p>If the re-add fails, the old vector is restored best-effort so the entry never goes unrecallable.</p>
+      </div>
+      <div class="card">
+        <h4><code>Forget(id)</code></h4>
+        <p>Removes from the index, records the ID in <code>pendingDeletes</code>, deletes the vector, saves the sidecar.</p>
+        <p>The pending-delete record stops the cross-process merge on save from resurrecting the entry from a stale on-disk file.</p>
+        <p class="muted">Also reachable as <code>/memory forget &lt;id&gt;</code> without going through the model.</p>
+      </div>
+    </div>
+    <div class="callout">
+      <b>Note on IDs after update.</b> The ID is content-addressed at creation but kept across updates, so an old ID may end up attached to new content. A later <code>Remember</code> of the original text would hash to that live ID; the collision guard treats it as a nudge rather than silently overwriting tags, importance and stats.
+    </div>
+  </section>
+</section>
+
+<!-- ============================================================ -->
+<section>
+  <section>
+    <div class="eyebrow">Part 4</div>
+    <h2>Storage on disk</h2>
+    <div class="tree">
+<b>.llamington/memory/</b>                <span class="c"># project-scoped; ~/.llamington/memory/ when no project dir</span>
+├── memory.json                <span class="c"># the sidecar index: every entry's full content + metadata (PRIMARY)</span>
+├── memory.meta.json           <span class="c"># marker: which embedding model/backend built the vectors</span>
+├── memory.lock                <span class="c"># advisory flock for cross-process saves (never deleted)</span>
+└── chromem/                   <span class="c"># chromem-go persistent vector DB (rebuildable CACHE)</span>
+    └── &lt;hash("memory")&gt;/       <span class="c"># the "memory" collection</span>
+        ├── 00000000.gob       <span class="c"># collection metadata (reserved name)</span>
+        └── &lt;hash(id)&gt;.gob      <span class="c"># one gob file per entry, name = hex(sha256(id)[:4])</span>
+    </div>
+    <div class="callout">
+      <b>The sidecar is authoritative.</b> chromem's collection cannot enumerate its documents, so listing, decay, status and prune all read <code>memory.json</code>. Vectors can always be rebuilt from it.
+    </div>
+  </section>
+
+  <section>
+    <h2>Embeddings via <code>embedstore</code></h2>
+    <ul class="small">
+      <li>One shared wrapper around chromem-go for both RAG and memory: backend selection, collection creation, and model-aware task prefixes.</li>
+      <li>Backends: <code>ollama</code> (default, <code>nomic-embed-text</code> at <code>localhost:11434</code>), <code>voyage</code>, <code>openai-compat</code>. Cloud backends resolve their own base URL.</li>
+      <li>Documents and queries get <em>different</em> prefixes where the model expects them:</li>
+    </ul>
+    <table>
+      <thead><tr><th>Model family</th><th>Document prefix</th><th>Query prefix</th></tr></thead>
+      <tbody>
+        <tr><td>nomic-embed-*</td><td><code>search_document: </code></td><td><code>search_query: </code></td></tr>
+        <tr><td>mxbai-embed-*</td><td>(none)</td><td><code>Represent this sentence for searching relevant passages: </code></td></tr>
+        <tr><td>granite, unknown</td><td>(none)</td><td>(none)</td></tr>
+      </tbody>
+    </table>
+    <p class="tiny muted">Remember embeds with the document prefix; recall and the dedup probe embed with the query prefix and match via <code>QueryEmbedding</code>.</p>
+  </section>
+
+  <section>
+    <h2>Concurrency: one manager per directory</h2>
+    <ul class="small">
+      <li><code>OpenShared</code> keeps a process-wide registry keyed by resolved memory dir. Two sessions in one project share one <code>Manager</code>; the first opener's config wins.</li>
+      <li>Open runs in a goroutine. The manager is returned immediately and reports <code>Enabled() == false</code> until open finishes, so session creation never blocks on a long re-embed.</li>
+      <li>A second session arriving mid-open waits on the in-flight open rather than racing it.</li>
+      <li><code>Close</code> only flushes pending stats. Shared managers are never shut down.</li>
+    </ul>
+    <div class="callout warn">
+      <b>Why share?</b> Each manager holds the whole index in memory and persists it with whole-file rewrites. Two independent managers over the same directory would silently drop each other's writes.
+    </div>
+  </section>
+
+  <section>
+    <h2>Concurrency: across processes</h2>
+    <p class="small">Separate Llamington processes on the same project still share the files. <code>saveIndex</code> defends against last-write-wins:</p>
+    <div class="flow">
+      <div class="step"><b>flock</b>exclusive advisory lock on <code>memory.lock</code></div>
+      <div class="arrow">→</div>
+      <div class="step"><b>Reload &amp; merge</b>adopt entries on disk we have never seen</div>
+      <div class="arrow">→</div>
+      <div class="step"><b>Skip pendingDeletes</b>do not resurrect what we just removed</div>
+      <div class="arrow">→</div>
+      <div class="step"><b>Atomic write</b>temp file, fsync, rename</div>
+      <div class="arrow">→</div>
+      <div class="step"><b>Clear</b>statsDirty, pendingDeletes</div>
+    </div>
+    <ul class="small">
+      <li>Our view wins for shared IDs: it carries the fresher importance, tags and access stats.</li>
+      <li>Locking is best-effort. A read-only dir or a platform without flock degrades to the old behaviour instead of failing every write.</li>
+      <li>The lock file is never deleted: unlinking a POSIX flock file is racy.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Housekeeping on open</h2>
+    <p class="small">A single background goroutine runs three passes after <code>Open</code>. Failures are logged, never fatal.</p>
+    <div class="grid grid-3">
+      <div class="card">
+        <h4>1. Reconcile</h4>
+        <p><b>Zombies</b> (index entry, no vector) are re-embedded from the sidecar's content.</p>
+        <p><b>Orphans</b> (vector, no index entry) are swept by scanning the collection dir for gob files whose name matches no live ID.</p>
+      </div>
+      <div class="card">
+        <h4>2. Re-embed on model change</h4>
+        <p><code>memory.meta.json</code> records the model and backend that built the vectors. A mismatch means a different vector space, so every entry is re-embedded in batches of 50 with concurrency 4.</p>
+        <p class="muted">Tag suffixes are stripped and URL-only changes ignored, so a tag bump or host move does not trigger a costly migration.</p>
+      </div>
+      <div class="card">
+        <h4>3. Decay</h4>
+        <p>Garbage-collects tasks and episodes whose age-discounted importance dropped below 0.02.</p>
+      </div>
+    </div>
+    <p class="tiny muted">The marker is only stamped after a successful re-embed, so a partial failure retries on the next process start. <code>/memory reembed</code> forces it manually.</p>
+  </section>
+
+  <section>
+    <h2>Corruption recovery</h2>
+    <ul class="small">
+      <li>chromem-go fails the <em>whole</em> open on a single unreadable document file, for example a gob truncated by a crash mid-write.</li>
+      <li>Instead of bricking memory for the project, <code>openMemoryStore</code> renames the directory to <code>chromem.corrupt-&lt;timestamp&gt;</code> and opens a fresh one.</li>
+      <li>The rebuilt store is empty, so every entry is now a zombie. The reconcile pass heals them all from the sidecar.</li>
+      <li>The model marker is stamped to the current model so the re-embed check does not fire a second, redundant migration.</li>
+    </ul>
+    <div class="callout">
+      <b>Design consequence.</b> Because the sidecar holds full content, losing the vector store is an inconvenience, not data loss. Losing the sidecar is the bad case: orphaned vectors are swept, and the entries are gone.
+    </div>
+  </section>
+
+  <section>
+    <h2>Configuration defaults</h2>
+    <table>
+      <thead><tr><th>Key</th><th>Default</th><th>Effect</th></tr></thead>
+      <tbody>
+        <tr><td><code>enabled</code></td><td>true</td><td>Turn the store on</td></tr>
+        <tr><td><code>embeddingModel</code></td><td>nomic-embed-text</td><td>Inherits RAG when unset</td></tr>
+        <tr><td><code>embeddingBackend</code></td><td>ollama</td><td>ollama · voyage · openai-compat</td></tr>
+        <tr><td><code>autoRecall</code></td><td>false</td><td>Inject top memories before each chat call</td></tr>
+        <tr><td><code>maxResults</code></td><td>5</td><td>Default k for recall and auto-recall</td></tr>
+        <tr><td><code>minSimilarity</code></td><td>0.35</td><td>Raw cosine gate on recall hits</td></tr>
+        <tr><td><code>halfLifeDays</code></td><td>14</td><td>Episode decay half-life</td></tr>
+        <tr><td><code>taskHalfLifeDays</code></td><td>2</td><td>Task decay half-life</td></tr>
+        <tr><td><code>dedupSimilarity</code></td><td>0.85</td><td>Remember nudge threshold</td></tr>
+        <tr><td><code>maxEntries</code></td><td>1000</td><td>Soft cap; prune evicts the least valuable</td></tr>
+      </tbody>
+    </table>
+    <p class="tiny muted">Zero-valued numeric fields are back-filled from defaults in <code>config.finalizeDefaults</code>. The shared manager pins the first opener's config, so edits take effect after a restart.</p>
+  </section>
+
+  <section>
+    <h2>Slash commands</h2>
+    <table>
+      <thead><tr><th>Command</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td><code>/memory</code></td><td>Status: enabled, functional, model, stored model, entry count, thresholds</td></tr>
+        <tr><td><code>/memory list [kind]</code></td><td>Newest-first listing, optionally one kind (first 50)</td></tr>
+        <tr><td><code>/memory show &lt;id&gt;</code></td><td>One entry in full, with origin, access count and tags</td></tr>
+        <tr><td><code>/memory search &lt;query&gt;</code></td><td>Top 5 by recall, showing raw similarity</td></tr>
+        <tr><td><code>/memory forget &lt;id&gt;</code></td><td>Delete directly, without routing through the model</td></tr>
+        <tr><td><code>/memory decay</code></td><td>Run the garbage-collection pass now</td></tr>
+        <tr><td><code>/memory autorecall [on|off]</code></td><td>Show or toggle auto-injection at runtime</td></tr>
+        <tr><td><code>/memory reembed</code></td><td>Rebuild every vector under the current model</td></tr>
+      </tbody>
+    </table>
+  </section>
+</section>
+
+<!-- ============================================================ -->
+<section>
+  <h2>How the model is expected to use it</h2>
+  <div class="grid grid-2">
+    <div class="card"><h4>Recall first</h4><p>Before asking the user or searching the web, <code>memory_recall</code>. Re-learning is more expensive than remembering.</p></div>
+    <div class="card"><h4>Remember when you learn</h4><p>Durable facts, decisions with rationale, user preferences, and short episodes that avoid a repeated dead end.</p></div>
+    <div class="card"><h4>Update, don't duplicate</h4><p>A nudge means an entry already covers it. Revise that ID. Reclassify a task that proved durable into a fact.</p></div>
+    <div class="card"><h4>Never store scratch state</h4><p>Todo lists, in-progress edits and temp values rot fast and clutter recall. That is what the plan tool is for.</p></div>
+  </div>
+  <p class="tiny muted" style="margin-top:0.8em">Write entries that stand alone: recall surfaces a snippet, not the conversation that produced it.</p>
+</section>
+
+<!-- ============================================================ -->
+<section>
+  <h2>The mental model in one slide</h2>
+  <ul class="small">
+    <li><b>Two stores, one truth.</b> <code>memory.json</code> is the record; chromem is a rebuildable index over it.</li>
+    <li><b>Kind decides fate.</b> Facts, preferences and decisions are forever. Tasks and episodes fade, unless recall keeps them fresh.</li>
+    <li><b>Score = similarity × importance blend × decay.</b> Similarity dominates; importance adds up to 40%; decay is virtual and idempotent.</li>
+    <li><b>Dedup by raw cosine, IDs by content hash.</b> Near-duplicates are nudged into updates, exact repeats collide safely.</li>
+    <li><b>Never block a session.</b> Embedding happens outside the lock; open, re-embed, reconcile and decay run in the background.</li>
+    <li><b>Assume concurrency.</b> One manager per directory in-process; flock plus reload-and-merge across processes; atomic writes everywhere.</li>
+  </ul>
+</section>
+
+<section>
+  <div class="eyebrow">Thanks</div>
+  <h2>Questions?</h2>
+  <p class="small muted">Source of truth:</p>
+  <p class="tiny"><code>internal/memory/memory.go</code> · <code>internal/memory/schema.go</code> · <code>internal/embedstore/embedstore.go</code><br>
+  <code>internal/bridge/bridge.go</code> (tool wiring) · <code>internal/agent/agent.go</code> (auto-recall) · <code>internal/core/slash.go</code> (<code>/memory</code>)</p>
+</section>
+
+</div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/reveal.js@5/dist/reveal.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/reveal.js@5/plugin/highlight/highlight.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/reveal.js@5/plugin/notes/notes.js"></script>
+<script>
+  Reveal.initialize({
+    hash: true,
+    slideNumber: 'c/t',
+    width: 1280,
+    height: 720,
+    margin: 0.06,
+    transition: 'slide',
+    plugins: [ RevealHighlight, RevealNotes ]
+  });
+</script>
+</body>
+</html>

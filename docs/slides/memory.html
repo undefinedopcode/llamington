@@ -81,8 +81,20 @@
     .formula .k { color: var(--accent); }
     .formula .v { color: var(--accent2); }
 
-    .tree { text-align: left; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.6em; line-height: 1.5; }
-    .tree .c { color: var(--muted); }
+    .reveal pre.tree {
+      text-align: left; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.55em; line-height: 1.55; white-space: pre; margin: 0.4em auto;
+      background: var(--panel); border: 1px solid var(--panel-border); border-radius: 12px;
+      padding: 0.8em 1.1em; width: auto; display: inline-block; text-align: left;
+    }
+    .reveal pre.tree b { color: var(--accent); }
+    .reveal pre.tree .c { color: var(--muted); }
+
+    /* Embedding illustration */
+    .vec { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.6em; color: var(--accent2); }
+    .simrow { display: grid; grid-template-columns: 1fr auto; gap: 0.6em; align-items: center; font-size: 0.7em; margin: 0.25em 0; text-align: left; }
+    .simrow .bar { height: 0.9em; border-radius: 6px; background: linear-gradient(90deg, var(--accent2), var(--accent)); }
+    .simrow .val { font-family: ui-monospace, Menlo, monospace; color: var(--accent); min-width: 3em; text-align: right; }
     .callout {
       background: rgba(127, 209, 174, 0.1); border: 1px solid rgba(127, 209, 174, 0.35);
       border-radius: 12px; padding: 0.5em 0.9em; font-size: 0.7em; text-align: left; margin-top: 0.6em;
@@ -364,18 +376,69 @@ Existing: Use SQLite for local-first storage
   <section>
     <div class="eyebrow">Part 4</div>
     <h2>Storage on disk</h2>
-    <div class="tree">
-<b>.llamington/memory/</b>                <span class="c"># project-scoped; ~/.llamington/memory/ when no project dir</span>
-├── memory.json                <span class="c"># the sidecar index: every entry's full content + metadata (PRIMARY)</span>
-├── memory.meta.json           <span class="c"># marker: which embedding model/backend built the vectors</span>
-├── memory.lock                <span class="c"># advisory flock for cross-process saves (never deleted)</span>
-└── chromem/                   <span class="c"># chromem-go persistent vector DB (rebuildable CACHE)</span>
-    └── &lt;hash("memory")&gt;/       <span class="c"># the "memory" collection</span>
-        ├── 00000000.gob       <span class="c"># collection metadata (reserved name)</span>
-        └── &lt;hash(id)&gt;.gob      <span class="c"># one gob file per entry, name = hex(sha256(id)[:4])</span>
-    </div>
+<pre class="tree"><b>.llamington/memory/</b>           <span class="c"># project-scoped; ~/.llamington/memory/ when no project dir</span>
+├── memory.json               <span class="c"># sidecar index: every entry's full content + metadata (PRIMARY)</span>
+├── memory.meta.json          <span class="c"># marker: which embedding model/backend built the vectors</span>
+├── memory.lock               <span class="c"># advisory flock for cross-process saves (never deleted)</span>
+└── chromem/                  <span class="c"># chromem-go persistent vector DB (rebuildable CACHE)</span>
+    └── &lt;hash("memory")&gt;/     <span class="c"># the "memory" collection</span>
+        ├── 00000000.gob      <span class="c"># collection metadata (reserved name)</span>
+        └── &lt;hash(id)&gt;.gob    <span class="c"># one gob file per entry, name = hex(sha256(id)[:4])</span></pre>
     <div class="callout">
       <b>The sidecar is authoritative.</b> chromem's collection cannot enumerate its documents, so listing, decay, status and prune all read <code>memory.json</code>. Vectors can always be rebuilt from it.
+    </div>
+  </section>
+
+  <section>
+    <h2>What is an embedding?</h2>
+    <p class="small">An embedding model turns a piece of text into a fixed-length list of numbers, a <em>vector</em>, chosen so that texts with similar meaning land close together.</p>
+    <div class="grid grid-2">
+      <div class="card">
+        <h4>Text in</h4>
+        <p>"Use SQLite for local-first storage"</p>
+        <p class="muted" style="margin-top:0.4em">→ <code>nomic-embed-text</code> →</p>
+        <p class="vec" style="margin-top:0.4em">[0.021, −0.113, 0.087, 0.004, … , 0.056]</p>
+        <p class="muted" style="margin-top:0.3em">768 floats. The numbers themselves mean nothing; only their <em>distance</em> from other vectors does.</p>
+      </div>
+      <div class="card">
+        <h4>Closeness = cosine similarity</h4>
+        <p class="tiny muted">Angle between two vectors, 1.0 = identical direction, 0 = unrelated.</p>
+        <div class="simrow"><span>"Why did we pick SQLite over Postgres?"</span><span class="val">0.91</span></div>
+        <div class="simrow"><div class="bar" style="width:91%"></div><span></span></div>
+        <div class="simrow"><span>"Which database does the project use?"</span><span class="val">0.78</span></div>
+        <div class="simrow"><div class="bar" style="width:78%"></div><span></span></div>
+        <div class="simrow"><span>"Prefers tabs over spaces"</span><span class="val">0.22</span></div>
+        <div class="simrow"><div class="bar" style="width:22%"></div><span></span></div>
+        <p class="tiny muted" style="margin-top:0.3em">Illustrative values. Memory drops hits below 0.35 and treats 0.85+ as a near-duplicate.</p>
+      </div>
+    </div>
+    <div class="callout">
+      <b>Why this beats keyword search.</b> A recall query never has to share words with the memory. "Why SQLite?" finds a decision phrased entirely differently, and a tag or kind filter can still narrow it.
+    </div>
+  </section>
+
+  <section>
+    <h2>What is a vector store?</h2>
+    <p class="small">A database whose primary question is "which stored vectors are nearest to this one?". Llamington uses <a href="https://github.com/philippgille/chromem-go">chromem-go</a>, an embedded Go library with no server.</p>
+    <div class="grid grid-3">
+      <div class="card">
+        <h4>Stores</h4>
+        <p>One document per memory: <code>ID</code>, the vector, the original content, and metadata (<code>kind</code>, <code>origin</code>).</p>
+        <p class="muted">Adding a document with an existing ID replaces it.</p>
+      </div>
+      <div class="card">
+        <h4>Searches</h4>
+        <p>Exhaustive cosine scan over every vector in the collection, parallelised across cores. No approximate index.</p>
+        <p class="muted">Fine at the 1000-entry cap: a full scan is microseconds.</p>
+      </div>
+      <div class="card">
+        <h4>Persists</h4>
+        <p>Each document is a gob file under <code>.llamington/memory/chromem/</code>, loaded fully into RAM on open.</p>
+        <p class="muted">It cannot enumerate its own documents, hence the JSON sidecar.</p>
+      </div>
+    </div>
+    <div class="callout warn">
+      <b>Vectors are tied to the model that made them.</b> Two models produce incompatible spaces, even with the same dimension count. Switch embedding models and every stored vector must be regenerated, which is why memory tracks the model in <code>memory.meta.json</code> and re-embeds on a mismatch.
     </div>
   </section>
 

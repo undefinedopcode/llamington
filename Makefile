@@ -9,7 +9,7 @@ build: webui
 
 # Build the web UI frontend (requires npm)
 webui:
-	cd internal/webui/frontend && npm install --silent && npx vite build
+	cd internal/webui/frontend && npm install --no-audit --no-fund --prefer-offline && npx vite build
 
 # Run tests
 test:

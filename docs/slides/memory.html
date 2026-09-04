@@ -446,18 +446,17 @@ Existing: Use SQLite for local-first storage
     <h2>Embeddings via <code>embedstore</code></h2>
     <ul class="small">
       <li>One shared wrapper around chromem-go for both RAG and memory: backend selection, collection creation, and model-aware task prefixes.</li>
-      <li>Backends: <code>ollama</code> (default, <code>nomic-embed-text</code> at <code>localhost:11434</code>), <code>voyage</code>, <code>openai-compat</code>. Cloud backends resolve their own base URL.</li>
-      <li>Documents and queries get <em>different</em> prefixes where the model expects them:</li>
+      <li>Backends: <code>ollama</code> (default, local at <code>localhost:11434</code>), <code>voyage</code> (Voyage AI's OpenAI-compatible API, key from <code>VOYAGE_API_KEY</code>), and <code>openai-compat</code> for any other compatible endpoint.</li>
+      <li>Some models are trained with distinct task prefixes for indexed text versus queries. embedstore applies them by model name so callers never have to:</li>
     </ul>
     <table>
-      <thead><tr><th>Model family</th><th>Document prefix</th><th>Query prefix</th></tr></thead>
+      <thead><tr><th>Backend</th><th>Example model</th><th>Document prefix</th><th>Query prefix</th></tr></thead>
       <tbody>
-        <tr><td>nomic-embed-*</td><td><code>search_document: </code></td><td><code>search_query: </code></td></tr>
-        <tr><td>mxbai-embed-*</td><td>(none)</td><td><code>Represent this sentence for searching relevant passages: </code></td></tr>
-        <tr><td>granite, unknown</td><td>(none)</td><td>(none)</td></tr>
+        <tr><td><code>ollama</code></td><td><code>nomic-embed-text</code></td><td><code>search_document: </code></td><td><code>search_query: </code></td></tr>
+        <tr><td><code>voyage</code></td><td><code>voyage-3</code>, <code>voyage-code-3</code></td><td>(none)</td><td>(none)</td></tr>
       </tbody>
     </table>
-    <p class="tiny muted">Remember embeds with the document prefix; recall and the dedup probe embed with the query prefix and match via <code>QueryEmbedding</code>.</p>
+    <p class="tiny muted">Remember embeds with the document prefix; recall and the dedup probe embed with the query prefix and match via <code>QueryEmbedding</code>. Voyage models need no prefixes, so the same text embeds identically on both paths. Matching is by name prefix, so <code>nomic-embed-text:latest</code> still gets the nomic treatment.</p>
   </section>
 
   <section>

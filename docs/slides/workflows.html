@@ -363,8 +363,8 @@ model_else: fable</code></pre>
         <h4>First-match routes</h4>
         <pre><code class="language-yaml" data-trim>model: glm-5.2
 model_routes:
-  - when: 'contains(card.labels "grok")'
-    model: grok
+  - when: 'contains(card.labels "kimi")'
+    model: kimi
   - model: opus     # empty when = default</code></pre>
         <p>Takes precedence over the two-way form. No match falls back to <code>model</code>.</p>
       </div>
@@ -642,7 +642,7 @@ reschedules:
       </div>
       <div class="card">
         <h4>Model routing</h4>
-        <p>Default <code>glm-5.2</code>, with a first-match route sending any card labelled <code>grok</code> to the grok model, in triage, implement and review alike.</p>
+        <p>Default <code>glm-5.2</code>, with a first-match route sending any card labelled <code>kimi</code> to the kimi model, in triage, implement and review alike.</p>
       </div>
       <div class="card">
         <h4>Unattended by design</h4>

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -357,6 +358,64 @@ func TestOpenSharedReturnsSameManagerPerDir(t *testing.T) {
 		_ = a1.Close()
 		_ = b.Close()
 	})
+}
+
+// TestOpenSharedOpensAsyncAndGatesAtCallTime pins the contract the bridge
+// depends on when it registers the memory_* tools. OpenShared returns before
+// Open has run, so Enabled() is normally still false at session-construction
+// time — a caller that gates tool REGISTRATION on it loses the tools for the
+// whole session (the regression from 66fbac5). Readiness is therefore a
+// call-time gate: an unopened manager must reject every operation with an
+// error rather than panicking, and the manager must report Enabled once the
+// background open settles. The concurrent probes below also cover the
+// underlying data race — Open mutates enabled/store/index on its own
+// goroutine while callers read them.
+func TestOpenSharedOpensAsyncAndGatesAtCallTime(t *testing.T) {
+	ctx := context.Background()
+	cfg := DefaultConfig()
+	cfg.EmbeddingModel = "granite-embedding"
+
+	// A manager that was never opened rejects operations instead of panicking
+	// on its nil store.
+	unopened := NewManager(cfg)
+	if unopened.Enabled() {
+		t.Fatal("manager reports enabled before Open")
+	}
+	if _, _, err := unopened.Remember(ctx, RememberArgs{Kind: KindFact, Content: "unopened"}); err == nil {
+		t.Fatal("Remember on an unopened manager: want error, got nil")
+	}
+	if _, err := unopened.Update(ctx, "id", UpdateArgs{}); err == nil {
+		t.Fatal("Update on an unopened manager: want error, got nil")
+	}
+	if err := unopened.Forget(ctx, "id"); err == nil {
+		t.Fatal("Forget on an unopened manager: want error, got nil")
+	}
+	if got := unopened.Recall(ctx, "anything at all", 3); got != nil {
+		t.Fatalf("Recall on an unopened manager: want nil, got %v", got)
+	}
+
+	m := OpenShared(ctx, cfg, t.TempDir())
+	// Read the fields Open mutates while Open is still running.
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			m.Enabled()
+			m.Status()
+			m.List()
+		}()
+	}
+	wg.Wait()
+
+	// Close drains the in-flight Open (and the housekeeping goroutine it
+	// spawns) without shutting the manager down.
+	if err := m.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if !m.Enabled() {
+		t.Fatalf("manager not enabled after open settled: %+v", m.Status())
+	}
 }
 
 // TestAccessStatsThrottledAndFlushedOnClose verifies pure recalls don't

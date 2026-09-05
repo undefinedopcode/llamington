@@ -288,8 +288,69 @@ var opening = make(map[string]chan struct{})
 // ~/.llamington/memory/. Most callers should prefer OpenShared so concurrent
 // sessions over the same directory share one index.
 func (m *Manager) Open(ctx context.Context, projectDir string) error {
+	// The state-mutating part runs under m.mu: OpenShared calls Open from a
+	// goroutine while the session that triggered it is already serving tool
+	// calls, so every write here (enabled, store, index, paths, stored) races
+	// the readiness checks and the index reads on the calling goroutine unless
+	// it is locked. Callers see "memory not enabled" until this completes.
+	m.mu.Lock()
+	opened := m.openLocked(projectDir)
+	m.mu.Unlock()
+	if !opened {
+		return nil // Soft-disabled; don't fail session creation.
+	}
+
+	// Housekeeping (background): reconcile the two stores, re-embed on
+	// model/backend change, then decay stale task/episode entries. All take
+	// the manager lock themselves and mutate vectors through the store, so
+	// they are safe alongside normal traffic; failures are non-fatal. Close
+	// drains the goroutine via m.bg so a test's TempDir teardown cannot race
+	// its writes.
+	bg := make(chan struct{})
+	m.bgMu.Lock()
+	m.bg = bg
+	m.bgMu.Unlock()
+	go func() {
+		defer close(bg)
+		if m.reconcilePending {
+			m.reconcilePending = false
+			healed, swept, err := m.reconcile(context.Background())
+			if err != nil {
+				slog.Warn("memory: reconcile pass failed", "error", err)
+			}
+			if healed > 0 {
+				slog.Info("memory: healed zombie entries (re-embedded missing vectors)", "count", healed)
+			}
+			if swept > 0 {
+				slog.Info("memory: swept orphaned vectors", "count", swept)
+			}
+		}
+		if m.reembedPending {
+			m.reembedPending = false
+			if n, err := m.ReEmbed(context.Background()); err != nil {
+				slog.Warn("memory: re-embed failed; recall may be stale until /memory reembed",
+					"reembedded", n, "error", err)
+			} else {
+				slog.Info("memory: re-embed complete", "entries", n)
+			}
+		}
+		if removed, err := m.Decay(context.Background()); err != nil {
+			slog.Debug("memory: background decay failed", "error", err)
+		} else if removed > 0 {
+			slog.Info("memory: background decay removed stale entries", "removed", removed)
+		}
+	}()
+
+	return nil
+}
+
+// openLocked performs the state-mutating half of Open. It reports whether the
+// manager came up usable (false when memory is disabled or soft-disabled by a
+// failure, in which case no housekeeping goroutine should start). The caller
+// must hold m.mu.
+func (m *Manager) openLocked(projectDir string) bool {
 	if !m.enabled {
-		return nil
+		return false
 	}
 
 	dir := resolveDir(projectDir)
@@ -297,7 +358,7 @@ func (m *Manager) Open(ctx context.Context, projectDir string) error {
 		m.loadErr = fmt.Errorf("create memory dir: %w", err)
 		m.enabled = false
 		slog.Warn("memory disabled: cannot create dir", "error", m.loadErr)
-		return nil // Don't fail session creation
+		return false // Don't fail session creation
 	}
 
 	// Open the persistent vector store. embedstore builds the model-aware
@@ -309,7 +370,7 @@ func (m *Manager) Open(ctx context.Context, projectDir string) error {
 		m.loadErr = fmt.Errorf("create collection: %w", err)
 		m.enabled = false
 		slog.Warn("memory disabled: persistent DB failed", "error", m.loadErr)
-		return nil
+		return false
 	}
 	m.store = store
 
@@ -368,48 +429,7 @@ func (m *Manager) Open(ctx context.Context, projectDir string) error {
 
 	slog.Debug("memory opened", "entries", len(m.index), "dir", dir)
 
-	// Housekeeping (background): reconcile the two stores, re-embed on
-	// model/backend change, then decay stale task/episode entries. All take
-	// the manager lock themselves and mutate vectors through the store, so
-	// they are safe alongside normal traffic; failures are non-fatal. Close
-	// drains the goroutine via m.bg so a test's TempDir teardown cannot race
-	// its writes.
-	bg := make(chan struct{})
-	m.bgMu.Lock()
-	m.bg = bg
-	m.bgMu.Unlock()
-	go func() {
-		defer close(bg)
-		if m.reconcilePending {
-			m.reconcilePending = false
-			healed, swept, err := m.reconcile(context.Background())
-			if err != nil {
-				slog.Warn("memory: reconcile pass failed", "error", err)
-			}
-			if healed > 0 {
-				slog.Info("memory: healed zombie entries (re-embedded missing vectors)", "count", healed)
-			}
-			if swept > 0 {
-				slog.Info("memory: swept orphaned vectors", "count", swept)
-			}
-		}
-		if m.reembedPending {
-			m.reembedPending = false
-			if n, err := m.ReEmbed(context.Background()); err != nil {
-				slog.Warn("memory: re-embed failed; recall may be stale until /memory reembed",
-					"reembedded", n, "error", err)
-			} else {
-				slog.Info("memory: re-embed complete", "entries", n)
-			}
-		}
-		if removed, err := m.Decay(context.Background()); err != nil {
-			slog.Debug("memory: background decay failed", "error", err)
-		} else if removed > 0 {
-			slog.Info("memory: background decay removed stale entries", "removed", removed)
-		}
-	}()
-
-	return nil
+	return true
 }
 
 // reconcile aligns the vector store with the sidecar index, making the sidecar
@@ -419,7 +439,7 @@ func (m *Manager) Open(ctx context.Context, projectDir string) error {
 // weight that eats recall slots and disk) are deleted. Returns (healed,
 // swept, error); partial progress is kept on error.
 func (m *Manager) reconcile(ctx context.Context) (healed, swept int, err error) {
-	if !m.enabled || m.store == nil {
+	if !m.ready() {
 		return 0, 0, fmt.Errorf("memory not enabled")
 	}
 	m.mu.Lock()
@@ -884,7 +904,7 @@ type RememberArgs struct {
 // returned entry carries the raw similarity of the match on the nudge path
 // (Entry.Similarity), so callers can tell the model how close the match was.
 func (m *Manager) Remember(ctx context.Context, args RememberArgs) (*Entry, bool, error) {
-	if !m.enabled || m.store == nil {
+	if !m.ready() {
 		return nil, false, fmt.Errorf("memory not enabled")
 	}
 	args.Content = strings.TrimSpace(args.Content)
@@ -1054,7 +1074,7 @@ func (m *Manager) Recall(ctx context.Context, query string, k int) []*Entry {
 // lock, so concurrent sessions in one project do not serialize behind each
 // other's embedding calls.
 func (m *Manager) RecallFiltered(ctx context.Context, query string, k int, filter Filter) []*Entry {
-	if !m.enabled || m.store == nil {
+	if !m.ready() {
 		return nil
 	}
 	if strings.TrimSpace(query) == "" {
@@ -1245,7 +1265,7 @@ type UpdateArgs struct {
 // re-embedding when the content or kind changed. The ID is kept so references
 // stay stable.
 func (m *Manager) Update(ctx context.Context, id string, args UpdateArgs) (*Entry, error) {
-	if !m.enabled || m.store == nil {
+	if !m.ready() {
 		return nil, fmt.Errorf("memory not enabled")
 	}
 	newContent := strings.TrimSpace(derefOr(args.Content, ""))
@@ -1339,7 +1359,7 @@ func derefOr[T any](p *T, def T) T {
 
 // Forget permanently deletes an entry by ID.
 func (m *Manager) Forget(ctx context.Context, id string) error {
-	if !m.enabled || m.store == nil {
+	if !m.ready() {
 		return fmt.Errorf("memory not enabled")
 	}
 	m.mu.Lock()
@@ -1371,7 +1391,7 @@ func (m *Manager) notePendingDelete(id string) {
 // embedded concurrently to keep a model switch over a full store from taking N
 // sequential round trips.
 func (m *Manager) ReEmbed(ctx context.Context) (int, error) {
-	if !m.enabled || m.store == nil {
+	if !m.ready() {
 		return 0, fmt.Errorf("memory not enabled")
 	}
 	m.mu.Lock()
@@ -1482,7 +1502,7 @@ func (m *Manager) GetEntry(id string) (*Entry, error) {
 // rather than compounding. Safe to call periodically (e.g. on session start)
 // or via a dedicated slash command.
 func (m *Manager) Decay(ctx context.Context) (int, error) {
-	if !m.enabled {
+	if !m.ready() {
 		return 0, nil
 	}
 	m.mu.Lock()
@@ -1578,6 +1598,15 @@ func (m *Manager) pruneLocked(protect *Entry) map[string]*Entry {
 
 // Enabled reports whether memory is currently enabled and functional.
 func (m *Manager) Enabled() bool {
+	return m.ready()
+}
+
+// ready reports whether the manager is open and usable. It is the guard every
+// operation runs before touching the store, and it takes the read lock itself
+// because Open may still be running on another goroutine (OpenShared opens in
+// the background). Callers that go on to take m.mu must call this BEFORE
+// locking — it is not re-entrant.
+func (m *Manager) ready() bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.enabled && m.store != nil
@@ -1743,11 +1772,17 @@ func (m *Manager) Close() error {
 	//    (one per session on a shared manager) are safe.
 	// Both receives are outside m.mu: the goroutines themselves take the lock.
 	m.bgMu.Lock()
-	openDone, bg := m.openDone, m.bg
+	openDone := m.openDone
 	m.bgMu.Unlock()
 	if openDone != nil {
 		<-openDone
 	}
+	// Re-read m.bg only AFTER the open has finished: Open assigns it on the
+	// way out, so a snapshot taken alongside openDone above would still be nil
+	// for an early Close and skip the drain entirely.
+	m.bgMu.Lock()
+	bg := m.bg
+	m.bgMu.Unlock()
 	if bg != nil {
 		<-bg
 	}

@@ -997,21 +997,24 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 		memMgr := memory.OpenShared(ctx, memCfg, sess.CWD)
 		// Always store so /memory can show status.
 		sess.SetMemoryManager(memMgr)
-		if memMgr.Enabled() {
-			slog.Debug("memory enabled for session", "session", sess.ID, "entries", memMgr.Status().EntryCount)
-			// Register the memory tools.
-			tools = append(tools, b.createMemoryRememberTool(memMgr, sess.ID))
-			tools = append(tools, b.createMemoryRecallTool(memMgr))
-			tools = append(tools, b.createMemoryUpdateTool(memMgr))
-			tools = append(tools, b.createMemoryForgetTool(memMgr))
-			tools = append(tools, b.createMemoryListTool(memMgr))
-			// Opt-in auto-recall: inject top memories before each chat call.
-			if memCfg.AutoRecall {
-				memOpts = append(memOpts, agent.WithMemory(memoryRecallAdapter(memMgr), memCfg.MaxResults))
-			}
-		} else {
-			s := memMgr.Status()
-			slog.Warn("memory not functional", "error", s.Error)
+		// Register the tools unconditionally, WITHOUT consulting Enabled():
+		// OpenShared opens the store in the background so session creation
+		// never blocks on a re-embed, which means Enabled() is still false
+		// here for a manager that becomes fully functional a moment later.
+		// Gating registration on it would drop the tools for the whole
+		// session. Every memory operation re-checks readiness on each call and
+		// reports "memory not enabled" until the open completes (or
+		// permanently, if it failed), so the gate lives at call time.
+		slog.Debug("memory configured for session", "session", sess.ID, "dir", sess.CWD)
+		tools = append(tools, b.createMemoryRememberTool(memMgr, sess.ID))
+		tools = append(tools, b.createMemoryRecallTool(memMgr))
+		tools = append(tools, b.createMemoryUpdateTool(memMgr))
+		tools = append(tools, b.createMemoryForgetTool(memMgr))
+		tools = append(tools, b.createMemoryListTool(memMgr))
+		// Opt-in auto-recall: inject top memories before each chat call.
+		// Recall is a no-op until the open completes.
+		if memCfg.AutoRecall {
+			memOpts = append(memOpts, agent.WithMemory(memoryRecallAdapter(memMgr), memCfg.MaxResults))
 		}
 	}
 

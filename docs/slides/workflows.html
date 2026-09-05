@@ -1,0 +1,707 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>How Workflows Work in Llamington</title>
+
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/reveal.js@5/dist/reset.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/reveal.js@5/dist/reveal.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/reveal.js@5/dist/theme/black.css" id="theme">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/reveal.js@5/plugin/highlight/monokai.css">
+
+  <style>
+    :root {
+      --accent: #8ab4f8;
+      --accent2: #7fd1ae;
+      --warn: #e77d7d;
+      --muted: #9aa4b2;
+      --panel: rgba(255, 255, 255, 0.06);
+      --panel-border: rgba(255, 255, 255, 0.14);
+    }
+    .reveal { font-size: 30px; }
+    .reveal h1, .reveal h2, .reveal h3 { text-transform: none; letter-spacing: -0.01em; }
+    .reveal h1 { font-size: 2.2em; }
+    .reveal h2 { font-size: 1.5em; margin-bottom: 0.5em; }
+    .reveal h3 { font-size: 1.05em; color: var(--accent); }
+    .reveal .eyebrow {
+      font-size: 0.55em; letter-spacing: 0.18em; text-transform: uppercase;
+      color: var(--accent); margin-bottom: 0.6em;
+    }
+    .reveal .muted { color: var(--muted); }
+    .reveal .small { font-size: 0.7em; }
+    .reveal .tiny { font-size: 0.55em; }
+    .reveal p, .reveal li { line-height: 1.35; }
+    .reveal ul { margin-left: 0.6em; }
+    .reveal li { margin: 0.25em 0; }
+    .reveal code { color: var(--accent2); font-size: 0.9em; }
+    .reveal pre { width: 100%; box-shadow: none; font-size: 0.5em; }
+    .reveal pre code { padding: 0.9em 1em; border-radius: 10px; max-height: 560px; }
+    .reveal table { font-size: 0.62em; }
+    .reveal table th { color: var(--accent); }
+    .reveal table td, .reveal table th { padding: 0.3em 0.6em; }
+
+    .grid { display: grid; gap: 0.8em; }
+    .grid-2 { grid-template-columns: 1fr 1fr; }
+    .grid-3 { grid-template-columns: 1fr 1fr 1fr; }
+    .card {
+      background: var(--panel); border: 1px solid var(--panel-border);
+      border-radius: 14px; padding: 0.7em 0.9em; text-align: left; font-size: 0.72em;
+    }
+    .card h4 { margin: 0 0 0.3em; color: var(--accent); font-size: 1em; }
+    .card p { margin: 0; }
+    .card pre { font-size: 0.75em; margin: 0.3em 0; }
+    .pill {
+      display: inline-block; padding: 0.1em 0.6em; border-radius: 999px;
+      font-size: 0.6em; background: rgba(138, 180, 248, 0.18); color: var(--accent);
+      vertical-align: middle;
+    }
+    .pill.red { background: rgba(231, 125, 125, 0.18); color: var(--warn); }
+    .pill.green { background: rgba(127, 209, 174, 0.18); color: var(--accent2); }
+
+    /* Flow diagram built from flex boxes */
+    .flow { display: flex; align-items: stretch; justify-content: center; gap: 0.35em; flex-wrap: wrap; margin: 0.6em 0; }
+    .flow .step {
+      background: var(--panel); border: 1px solid var(--panel-border); border-radius: 12px;
+      padding: 0.5em 0.7em; font-size: 0.58em; min-width: 6em; max-width: 10em; text-align: center;
+      display: flex; flex-direction: column; justify-content: center;
+    }
+    .flow .step b { color: var(--accent); display: block; margin-bottom: 0.2em; }
+    .flow .step.alt { border-color: var(--accent2); }
+    .flow .step.warn { border-color: var(--warn); }
+    .flow .step.term { border-color: var(--accent); border-width: 2px; }
+    .flow .arrow { align-self: center; color: var(--muted); font-size: 1.2em; }
+
+    /* State graph */
+    .graph { display: flex; align-items: center; justify-content: center; gap: 0.3em; flex-wrap: wrap; margin: 0.5em 0; }
+    .graph .node {
+      border: 2px solid var(--accent); border-radius: 999px; padding: 0.3em 0.9em;
+      font-size: 0.62em; font-family: ui-monospace, Menlo, monospace; background: var(--panel);
+    }
+    .graph .node.noop { border-style: dashed; color: var(--muted); }
+    .graph .node.fan { border-color: var(--accent2); }
+    .graph .node.term { border-color: var(--accent); background: rgba(138, 180, 248, 0.18); }
+    .graph .edge { color: var(--muted); font-size: 0.9em; }
+    .graph .edge small { display: block; font-size: 0.45em; text-align: center; }
+
+    .callout {
+      background: rgba(127, 209, 174, 0.1); border: 1px solid rgba(127, 209, 174, 0.35);
+      border-radius: 12px; padding: 0.5em 0.9em; font-size: 0.68em; text-align: left; margin-top: 0.6em;
+    }
+    .callout.warn { background: rgba(231, 125, 125, 0.1); border-color: rgba(231, 125, 125, 0.4); }
+    .callout b { color: var(--accent2); }
+    .callout.warn b { color: var(--warn); }
+
+    .reveal pre.tree {
+      text-align: left; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.55em; line-height: 1.55; white-space: pre; margin: 0.4em auto;
+      background: var(--panel); border: 1px solid var(--panel-border); border-radius: 12px;
+      padding: 0.8em 1.1em; width: auto; display: inline-block;
+    }
+    .reveal pre.tree b { color: var(--accent); }
+    .reveal pre.tree .c { color: var(--muted); }
+    .two-col { display: grid; grid-template-columns: 1.1fr 1fr; gap: 0.8em; align-items: start; }
+    .two-col pre { margin: 0; font-size: 0.46em; }
+    .two-col pre code { max-height: none; }
+  </style>
+</head>
+<body>
+<div class="reveal">
+<div class="slides">
+
+<!-- ============================================================ -->
+<section>
+  <div class="eyebrow">Llamington internals</div>
+  <h1>How Workflows Work</h1>
+  <p class="muted">Stateful, resumable, multi-step agent processes defined in YAML</p>
+  <p class="tiny muted"><code>internal/workflows</code> · <code>internal/bridge/workflow_tools.go</code> · <code>internal/core/workflow_reschedule.go</code> · <code>internal/llamington/dialog_workflow.go</code></p>
+  <aside class="notes">
+    Deck walks the workflow engine end to end: the definition format, how a state's action runs, captures and submit_result, fanout, the expression language, the runtime loop, concurrency, notifications, self-rescheduling, and the tool and TUI surfaces.
+  </aside>
+</section>
+
+<!-- ============================================================ -->
+<section>
+  <h2>Agenda</h2>
+  <div class="grid grid-2">
+    <div class="card"><h4>1. What a workflow is</h4><p>State graph, context bag, where definitions live, anatomy of a YAML file</p></div>
+    <div class="card"><h4>2. Actions</h4><p>Prompt steps, captures and submit_result, foreach fanout, model routing</p></div>
+    <div class="card"><h4>3. Conditions and templates</h4><p>The when-expression language and prompt templating</p></div>
+    <div class="card"><h4>4. The runtime</h4><p>Start, the step loop, concurrency caps, notifications, self-rescheduling via cron</p></div>
+    <div class="card"><h4>5. Using it</h4><p>Agent tools, the /workflows dialog, config, two real definitions, current limits</p></div>
+  </div>
+</section>
+<!-- ============================================================ -->
+<section>
+  <section>
+    <div class="eyebrow">Part 1</div>
+    <h2>A workflow is a state graph</h2>
+    <div class="graph">
+      <span class="node noop">start</span><span class="edge">→</span>
+      <span class="node">collect</span>
+      <span class="edge">→<small>len(findings) &gt; 0</small></span>
+      <span class="node">summarize</span><span class="edge">→</span>
+      <span class="node term">done</span>
+    </div>
+    <div class="grid grid-3">
+      <div class="card"><h4>Definition</h4><p>A parsed, validated YAML file: named states, each with an <code>on_enter</code> action and ordered transitions. Loaded into the engine's catalog.</p></div>
+      <div class="card"><h4>Instance</h4><p>One run of a definition. Has an id, a status, a current state, a step history, and a mutable <em>context bag</em>.</p></div>
+      <div class="card"><h4>The loop</h4><p>Enter state → run its action → evaluate transitions in order → move to the first match → repeat until a terminal state.</p></div>
+    </div>
+    <div class="callout">
+      <b>The context bag is the only memory between states.</b> Every step's output is captured into it, and every later prompt and condition reads from it.
+    </div>
+  </section>
+
+  <section>
+    <h2>Where definitions live</h2>
+<pre class="tree"><b>~/.llamington/workflows/</b>          <span class="c"># global catalog (override root with workflows.dir)</span>
+├── code-review.yaml
+└── …
+<b>&lt;project&gt;/.llamington/workflows/</b> <span class="c"># project-local; wins on a name collision</span>
+├── board-dev-loop.yaml
+└── code-review.yaml</pre>
+    <ul class="small">
+      <li>Files may be <code>.yaml</code>, <code>.yml</code> or <code>.json</code>. YAML is a superset of JSON, so one parser handles both.</li>
+      <li>Global is loaded first, then project-local, so a project can shadow a global definition of the same name.</li>
+      <li>The engine's <code>Open</code> runs at every session creation for that session's working directory, so a new project's definitions appear without a restart.</li>
+      <li>Each file is validated on load. One bad file fails the whole directory load, which is logged, not fatal.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Anatomy of a definition</h2>
+    <div class="two-col">
+      <pre><code class="language-yaml" data-trim data-noescape>
+name: code-review
+description: Review a change and summarise findings.
+
+inputs:
+  - { name: target, type: string, default: "" }
+
+context:            # seeds the bag at Start
+  findings: []
+
+preamble: |         # optional, prepended to every prompt
+  You are acting unattended. Never force-push.
+
+max_concurrent: 1   # optional singleton cap
+mcp_servers: []     # optional workflow-wide default
+
+states:
+  start:
+    on_enter: { tool: noop }
+    transitions: [ { to: collect } ]
+  collect:
+    on_enter:
+      prompt: "Review {{ .inputs.target }} …"
+      capture: { as: context.findings, parse: json }
+      tools_allowed: [read, grep, glob]
+    transitions:
+      - { to: summarize, when: "len(context.findings) > 0" }
+      - { to: done,      when: "len(context.findings) == 0" }
+  summarize:
+    on_enter: { prompt: "Summarise {{ .context.findings }}" }
+    transitions: [ { to: done } ]
+  done:
+    terminal: true
+      </code></pre>
+      <div>
+        <ul class="small">
+          <li><b>inputs</b> are named, typed values with defaults. Caller values override at start.</li>
+          <li><b>context</b> is the initial bag. Captures overwrite keys in it.</li>
+          <li><b>states</b> is a map, but document order is preserved. The <em>start state is the first non-terminal state in document order</em>.</li>
+          <li><b>transitions</b> are evaluated top to bottom. An empty <code>when</code> is unconditional. No match is a failure, not a silent stop.</li>
+          <li><b>terminal</b> states may not have transitions.</li>
+        </ul>
+        <div class="callout">
+          <b>Validation catches:</b> missing name, no states, unknown transition targets, terminal states with transitions, foreach without <code>over</code>/<code>as</code>/<code>prompt</code>, negative caps, reschedule rules without a schedule.
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Three kinds of action</h2>
+    <div class="grid grid-3">
+      <div class="card">
+        <h4><code>tool: noop</code></h4>
+        <p>Does nothing, then evaluates transitions. Used for start states and routers that only branch on the bag. An empty <code>on_enter</code> is also a noop.</p>
+      </div>
+      <div class="card">
+        <h4><code>prompt:</code></h4>
+        <p>Renders a template and runs it as an agent in a fresh child session. Output can be captured into the bag.</p>
+      </div>
+      <div class="card">
+        <h4><code>foreach:</code></h4>
+        <p>Runs the prompt once per item of a list from the bag, serially or in parallel, and collects the results into a list.</p>
+      </div>
+    </div>
+    <p class="tiny muted" style="margin-top:0.8em">The action kind is inferred from which fields are present. <code>foreach</code> wins over <code>prompt</code>; anything other than <code>tool: noop</code> is rejected at validation.</p>
+  </section>
+</section>
+<!-- ============================================================ -->
+<section>
+  <section>
+    <div class="eyebrow">Part 2</div>
+    <h2>A prompt step, end to end</h2>
+    <div class="flow">
+      <div class="step"><b>Render</b>text/template over <code>.inputs</code> and <code>.context</code></div>
+      <div class="arrow">→</div>
+      <div class="step"><b>Preamble</b>workflow-level policy prepended</div>
+      <div class="arrow">→</div>
+      <div class="step alt"><b>submit_result</b>injected if capture is JSON with a schema</div>
+      <div class="arrow">→</div>
+      <div class="step"><b>Pick model</b>static, or routed by condition</div>
+      <div class="arrow">→</div>
+      <div class="step"><b>Run child session</b>depth-1 subagent, allowlisted tools, MCP servers, max turns, system prompt</div>
+      <div class="arrow">→</div>
+      <div class="step alt"><b>Capture</b>write result into the bag</div>
+      <div class="arrow">→</div>
+      <div class="step"><b>Transitions</b>first match wins</div>
+    </div>
+    <table>
+      <thead><tr><th>Field</th><th>Effect on the child session</th></tr></thead>
+      <tbody>
+        <tr><td><code>tools_allowed</code></td><td>Allowlist of tool names. Patterns like <code>kandoo__*</code> work. Empty list means no tools.</td></tr>
+        <tr><td><code>model</code></td><td>A name from <code>config.Models</code>. Empty means the server default.</td></tr>
+        <tr><td><code>mcp_servers</code></td><td>Step list overrides the workflow default, which overrides config. An explicit empty list suppresses all.</td></tr>
+        <tr><td><code>max_turns</code></td><td>Caps the agent loop. 0 means the server default of 300.</td></tr>
+        <tr><td><code>system_prompt</code></td><td>Replaces the child's default system prompt for this step.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Capturing output</h2>
+    <pre><code class="language-yaml" data-trim data-noescape>
+capture:
+  as: context.syncResult          # dotted key in the bag ("context." prefix optional)
+  parse: json                     # text (default) or json
+  schema: [repoClean, cards, report]   # required top-level fields, object results only
+    </code></pre>
+    <ul class="small">
+      <li><b>text</b> stores the raw final assistant message.</li>
+      <li><b>json</b> parses it. Parsing is lenient: if the whole message is not JSON, the first balanced <code>[…]</code> or <code>{…}</code> is extracted, respecting string literals. Empty output becomes <code>[]</code>.</li>
+      <li>A parse failure fails the step. A raw string would silently corrupt downstream <code>len()</code> checks, so this is deliberate.</li>
+      <li><b>schema</b> is a list of required field names, not full JSON Schema. Enough to catch malformed output without a dependency.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>submit_result: validate inside the turn</h2>
+    <p class="small">When a capture is <code>parse: json</code> <em>and</em> has a schema, the engine injects a step-only tool. Validation moves from "fail the step afterwards" to "tool error the agent can fix right now".</p>
+    <div class="flow">
+      <div class="step"><b>Prompt wrapped</b>instruction at top and a reminder at the bottom: call the tool, do not print JSON</div>
+      <div class="arrow">→</div>
+      <div class="step alt"><b>Agent calls submit_result</b>string-encoded JSON is unwrapped; required fields checked</div>
+      <div class="arrow">→</div>
+      <div class="step alt"><b>Slot filled</b>engine writes the validated value straight into the bag</div>
+    </div>
+    <div class="flow">
+      <div class="step warn"><b>Tool never called</b></div>
+      <div class="arrow">→</div>
+      <div class="step"><b>Fallback</b>lenient parse of the final text</div>
+      <div class="arrow">→</div>
+      <div class="step warn"><b>Still nothing</b></div>
+      <div class="arrow">→</div>
+      <div class="step"><b>Nudge</b>fresh 10-turn session: "here is your previous output, extract it and call the tool"</div>
+      <div class="arrow">→</div>
+      <div class="step warn"><b>Fail the step</b></div>
+    </div>
+    <div class="callout">
+      <b>Why a side channel.</b> Tool closures cannot cross the JSON-RPC boundary, so the bridge registers them in a process-local map and passes a tag through session creation. They are appended <em>after</em> the allowlist filter, so <code>tools_allowed</code> never hides submit_result.
+    </div>
+  </section>
+
+  <section>
+    <h2>Fanout with foreach</h2>
+    <div class="two-col">
+      <pre><code class="language-yaml" data-trim data-noescape>
+triage:
+  on_enter:
+    prompt: |
+      Card: "{{ .card.title }}" (id {{ .card.id }})
+      …
+    tools_allowed: [read, grep, glob, "kandoo__*"]
+    foreach:
+      over: context.syncResult.cards   # context.* or inputs.*
+      as: card                         # binding name in prompt + filter
+      parallel: true
+      filter: 'card.decision == "implement"'
+      collect:
+        as: context.triaged
+        parse: json
+        schema: [cardId, decision, plan]
+      </code></pre>
+      <ul class="small">
+        <li><b>over</b> must resolve to a list. A missing key means zero iterations, not an error.</li>
+        <li><b>filter</b> is a when-expression with the item bound by name. Non-matching items are skipped.</li>
+        <li><b>parallel: true</b> runs every iteration in its own goroutine. Serial mode is required when steps share a working tree.</li>
+        <li><b>collect</b> appends each iteration's result to a list. With <code>parse: json</code> plus a schema, every iteration gets its own submit_result slot.</li>
+        <li><b>Errors:</b> serial mode stops at the first failing item. Parallel mode waits for all, then reports the first error. A per-item <em>parse</em> failure is non-fatal and stores the raw text.</li>
+        <li>Cancellation is checked between serial iterations only.</li>
+      </ul>
+    </div>
+  </section>
+  <section>
+    <h2>Routing steps to models</h2>
+    <div class="grid grid-3">
+      <div class="card">
+        <h4>Static</h4>
+        <pre><code class="language-yaml" data-trim>model: glm-5.2</code></pre>
+        <p>The common case. Empty means the server default.</p>
+      </div>
+      <div class="card">
+        <h4>Two-way</h4>
+        <pre><code class="language-yaml" data-trim>model: opus
+model_when: 'contains(card.labels "technical")'
+model_else: fable</code></pre>
+        <p>If the condition is true use <code>model_else</code>, otherwise <code>model</code>. Yes, the naming is inverted from what you would guess.</p>
+      </div>
+      <div class="card">
+        <h4>First-match routes</h4>
+        <pre><code class="language-yaml" data-trim>model: glm-5.2
+model_routes:
+  - when: 'contains(card.labels "grok")'
+    model: grok
+  - model: opus     # empty when = default</code></pre>
+        <p>Takes precedence over the two-way form. No match falls back to <code>model</code>.</p>
+      </div>
+    </div>
+    <p class="tiny muted" style="margin-top:0.8em">Conditions see the context bag, inputs, and the current foreach item, so one fanout step can send each card to a different model. A condition error fails the step loudly rather than routing to the wrong model.</p>
+  </section>
+</section>
+
+<!-- ============================================================ -->
+<section>
+  <section>
+    <div class="eyebrow">Part 3</div>
+    <h2>The when-expression language</h2>
+    <p class="small">A tiny recursive-descent evaluator over the bag. Deterministic, sandboxed, no model involved.</p>
+    <table>
+      <thead><tr><th>Syntax</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>context.a.b</code>, <code>inputs.x</code>, <code>card.labels</code></td><td>Dotted path into the bag, the inputs, or a foreach item. Missing paths are <code>nil</code>.</td></tr>
+        <tr><td><code>len(x)</code></td><td>Length of a list, map or string. <code>nil</code> is 0.</td></tr>
+        <tr><td><code>contains(x, y)</code></td><td>Case-insensitive substring for strings, membership for lists, key presence for maps. The comma is optional.</td></tr>
+        <tr><td><code>==</code> <code>!=</code></td><td>Equality with numeric coercion, else string comparison.</td></tr>
+        <tr><td><code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code></td><td>Numeric only. Comparing non-numbers is an error.</td></tr>
+        <tr><td><code>&amp;&amp;</code> <code>||</code> <code>!</code> <code>( )</code></td><td>Boolean logic and grouping.</td></tr>
+        <tr><td><code>"text"</code>, <code>42</code>, <code>3.14</code>, <code>true</code></td><td>Literals. A quoted string that looks like <code>context.x</code> is resolved as a path.</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn">
+      <b>Truthiness:</b> <code>nil</code>, <code>0</code>, <code>""</code>, <code>"false"</code> and <code>"0"</code> are false. Everything else, including a non-empty list, is true. So <code>when: context.findings</code> works but <code>len(context.findings) > 0</code> is clearer.
+    </div>
+  </section>
+
+  <section>
+    <h2>Prompt templates</h2>
+    <p class="small">Prompts, the preamble and reschedule delays are Go <code>text/template</code> strings. The root exposes <code>.inputs</code>, <code>.context</code>, and the foreach item under its binding name.</p>
+    <pre><code class="language-text" data-trim data-noescape>
+Card: "{{ .card.title }}" in "{{ .inputs.feederList }}"
+{{ if .card.note }}Context from notifications: {{ .card.note }}{{ end }}
+Triage plan: {{ .item.plan | default "(derive a plan from the card)" }}
+
+Built cards:
+{{ range .context.built }}- card {{ .cardId }} on branch {{ .branch }}
+{{ end }}
+You found {{ len .context.findings }} finding(s).
+    </code></pre>
+    <table>
+      <thead><tr><th>Function</th><th>Use</th></tr></thead>
+      <tbody>
+        <tr><td><code>len</code></td><td>Length of a list, map or string</td></tr>
+        <tr><td><code>default "x"</code></td><td>Fallback when the piped value is nil, empty string, empty list or empty map</td></tr>
+        <tr><td><code>contains</code></td><td>Same semantics as the expression language, for <code>{{ if }}</code> branches</td></tr>
+        <tr><td><code>lower</code>, <code>upper</code>, <code>join</code></td><td>String helpers</td></tr>
+      </tbody>
+    </table>
+    <p class="tiny muted">Only these functions exist. There is no file access or shell escape from a template.</p>
+  </section>
+</section>
+<!-- ============================================================ -->
+<section>
+  <section>
+    <div class="eyebrow">Part 4</div>
+    <h2>Starting an instance</h2>
+    <div class="flow">
+      <div class="step"><b>Look up</b>definition by name in the catalog</div>
+      <div class="arrow">→</div>
+      <div class="step"><b>Resolve inputs</b>defaults, then caller overrides</div>
+      <div class="arrow">→</div>
+      <div class="step"><b>Seed the bag</b>copy of the definition's <code>context</code></div>
+      <div class="arrow">→</div>
+      <div class="step alt"><b>Admit</b>check both concurrency caps in one critical section</div>
+      <div class="arrow">→</div>
+      <div class="step"><b>Register</b>id <code>wf_&lt;16 hex&gt;</code>, status running</div>
+      <div class="arrow">→</div>
+      <div class="step alt"><b>Go</b>step loop in its own goroutine; return the id immediately</div>
+    </div>
+    <div class="grid grid-2">
+      <div class="card">
+        <h4>Statuses</h4>
+        <p><span class="pill">running</span> <span class="pill green">succeeded</span> <span class="pill red">failed</span> <span class="pill">cancelled</span> <span class="pill">paused</span></p>
+        <p class="muted" style="margin-top:0.3em">Paused is reserved for gates, which are parsed but not yet enforced.</p>
+      </div>
+      <div class="card">
+        <h4>Stamped on the instance</h4>
+        <p>The parent session id, a notifier, and the working directory. These route the completion message and any scheduled re-run back to where the workflow came from.</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>The step loop</h2>
+    <div class="flow">
+      <div class="step warn"><b>Cancelled?</b>checked between states only</div>
+      <div class="arrow">→</div>
+      <div class="step term"><b>Terminal?</b>succeeded, notify, maybe reschedule</div>
+      <div class="arrow">→</div>
+      <div class="step"><b>Run action</b>noop, prompt or foreach</div>
+      <div class="arrow">→</div>
+      <div class="step alt"><b>StepLog</b>state, timings, raw output, next state or error</div>
+      <div class="arrow">→</div>
+      <div class="step"><b>Advance</b>current state = next</div>
+      <div class="arrow">↺</div>
+    </div>
+    <ul class="small">
+      <li>The raw assistant text of every step is kept verbatim in the history, even on failure, so a viewer can show what the agent actually said rather than only what was parsed.</li>
+      <li>Any action error fails the instance: unknown state, render error, runner error, capture failure, or no matching transition.</li>
+      <li>A cancelled instance keeps its concurrency slot until its in-flight step returns. The child session is not interrupted mid-turn.</li>
+    </ul>
+    <div class="callout warn">
+      <b>Persistence is a checkpoint stub.</b> <code>persist</code> only bumps <code>UpdatedAt</code> today. Instances live in memory and are lost on restart. The call sites are already in place for a one-function swap.
+    </div>
+  </section>
+
+  <section>
+    <h2>Concurrency caps</h2>
+    <div class="grid grid-2">
+      <div class="card">
+        <h4>Per workflow: <code>max_concurrent</code></h4>
+        <p>In the definition. <code>1</code> makes it a singleton, which a self-rescheduling loop usually wants so a slow run cannot pile up on its own next tick. <code>0</code> means no per-workflow cap.</p>
+      </div>
+      <div class="card">
+        <h4>Engine-wide: <code>workflows.maxConcurrent</code></h4>
+        <p>In config. Default 8 across all definitions. Negative disables the engine-wide cap. The stricter of the two wins.</p>
+      </div>
+    </div>
+    <ul class="small" style="margin-top:0.6em">
+      <li><b>Start never queues.</b> Over the cap it returns a concurrency-limit error naming the cap and telling the caller to wait or cancel. The model, or a cron re-run, decides what to do.</li>
+      <li>Counters are guarded by the engine mutex and released by a deferred call in the step loop, so every exit path gives the slot back exactly once.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Three seams keep the dependency graph acyclic</h2>
+    <div class="grid grid-3">
+      <div class="card">
+        <h4>StepRunner</h4>
+        <p>Runs one prompt in a child session. The bridge adapts its subagent runner to this interface, so workflows never imports bridge.</p>
+      </div>
+      <div class="card">
+        <h4>Notifier</h4>
+        <p>Delivers a message to the parent session. The adapter closes over the core engine's cron-enqueue path, so a completion arrives as a full new turn in the session that started the workflow.</p>
+      </div>
+      <div class="card">
+        <h4>Rescheduler</h4>
+        <p>Schedules a future run. The composition root supplies a cron-backed implementation. Nil means reschedule rules are silently a no-op.</p>
+      </div>
+    </div>
+    <pre><code class="language-text" data-trim data-noescape>
+[Workflow notification] Workflow "board-dev-loop" (instance id=wf_9f3a…) finished with status succeeded.
+Final state: done. If this workflow produced an outcome you need to act on, call workflow_status
+with id=wf_9f3a… for the full history and captured context.
+    </code></pre>
+    <p class="tiny muted">Notifications are best-effort: if the parent session is gone, the failure is logged and dropped. The workflow has already finished and must never block on delivery.</p>
+  </section>
+  <section>
+    <h2>Self-rescheduling: a workflow that runs itself</h2>
+    <pre><code class="language-yaml" data-trim data-noescape>
+reschedules:
+  - when: "len(context.triaged) == 0"
+    schedule: "30m"                 # nothing to do: check again later
+  - schedule: "5m"                  # unconditional last rule: work was done, come back soon
+    inputs: { maxCardsPerRun: 5 }   # optional input overrides for the next run
+    </code></pre>
+    <div class="flow">
+      <div class="step term"><b>Terminal</b>succeeded or failed, never cancelled</div>
+      <div class="arrow">→</div>
+      <div class="step"><b>First matching rule</b>same evaluator as transitions</div>
+      <div class="arrow">→</div>
+      <div class="step"><b>Render schedule</b>template → Go duration or 5-field crontab</div>
+      <div class="arrow">→</div>
+      <div class="step alt"><b>One-off cron entry</b>prompt = <code>WORKFLOW:RESTART:{json}</code></div>
+      <div class="arrow">→</div>
+      <div class="step alt"><b>Cron fires</b>directive recognised, fresh instance started directly</div>
+      <div class="arrow">↺</div>
+    </div>
+    <div class="callout">
+      <b>No model in the loop.</b> The cron prompt is a machine-readable restart directive carrying the definition name, input overrides and working directory. The fire path parses it and calls <code>Start</code> instead of enqueuing a text turn, so the loop stays fully unattended. A malformed directive is logged as an error rather than downgraded to a prompt.
+    </div>
+  </section>
+</section>
+
+<!-- ============================================================ -->
+<section>
+  <section>
+    <div class="eyebrow">Part 5</div>
+    <h2>Agent tools</h2>
+    <table>
+      <thead><tr><th>Tool</th><th>Purpose</th></tr></thead>
+      <tbody>
+        <tr><td><code>workflow_start</code></td><td>Start a named definition with inputs. Returns the id at once. Tells the model it will be notified on completion when a notifier is wired.</td></tr>
+        <tr><td><code>workflow_status</code></td><td>Snapshot of one instance: status, current state, numbered step history with truncated output, and the context bag.</td></tr>
+        <tr><td><code>workflow_list</code></td><td>Instances newest-updated first, plus the definition catalog with descriptions and state counts.</td></tr>
+        <tr><td><code>workflow_cancel</code></td><td>Signal the step loop to stop between states. Destructive to in-flight work.</td></tr>
+      </tbody>
+    </table>
+    <ul class="small">
+      <li>Registered per session by the bridge when a workflow store is injected and enabled. The store is shared process-wide, so instances are visible from every session.</li>
+      <li>Steps run as depth-1 subagents. Nesting depth is capped by the subagent limit like any other child session.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Watching a run in the TUI</h2>
+    <p class="small">The <code>/workflows</code> command opens a three-level dialog. It refreshes on a poll tick, so a running instance is at most a second or so stale.</p>
+    <div class="grid grid-3">
+      <div class="card">
+        <h4>1. List</h4>
+        <p>Every instance with its definition, status, current state and last update.</p>
+      </div>
+      <div class="card">
+        <h4>2. Detail</h4>
+        <p>The step history of one instance, including the in-flight step, with a preview of the selected step's output underneath.</p>
+      </div>
+      <div class="card">
+        <h4>3. Reader</h4>
+        <p>A scrollable document over one step's full captured output, or the instance's inputs and context bags. Yankable to the clipboard.</p>
+      </div>
+    </div>
+    <p class="tiny muted" style="margin-top:0.8em">Cancelling takes two keys, <code>x</code> then <code>y</code>, because it throws away a run that may be many minutes in. The web UI intercepts the same workflow browser requests over its websocket.</p>
+  </section>
+
+  <section>
+    <h2>Configuration</h2>
+    <table>
+      <thead><tr><th>Key</th><th>Default</th><th>Effect</th></tr></thead>
+      <tbody>
+        <tr><td><code>workflows.enabled</code></td><td>true</td><td>Turn the engine and its tools on</td></tr>
+        <tr><td><code>workflows.dir</code></td><td><code>~/.llamington/workflows</code></td><td>Global definition root</td></tr>
+        <tr><td><code>workflows.maxConcurrent</code></td><td>8</td><td>Engine-wide running-instance cap; negative disables</td></tr>
+      </tbody>
+    </table>
+    <ul class="small" style="margin-top:0.6em">
+      <li>The composition root wires the engine with the subagent runner as its step runner, the cron-enqueue path as its notifier, and a cron-backed rescheduler.</li>
+      <li>Without a cron scheduler, reschedule rules are a no-op and the workflow still completes normally.</li>
+      <li>Without a step runner, noop-only router workflows still run, but any prompt action fails at run time.</li>
+    </ul>
+  </section>
+  <section>
+    <h2>Example 1: code-review</h2>
+    <div class="graph">
+      <span class="node noop">start</span><span class="edge">→</span>
+      <span class="node">collect</span>
+      <span class="edge">→<small>len(context.findings) &gt; 0</small></span>
+      <span class="node">summarize</span><span class="edge">→</span>
+      <span class="node term">done</span>
+    </div>
+    <p class="tiny muted" style="margin-top:0">collect → done when len(context.findings) == 0</p>
+    <ul class="small">
+      <li>One input, <code>target</code>. One seeded context key, <code>findings: []</code>.</li>
+      <li><b>collect</b> is a read-only review: tools limited to read, glob, grep, stat, tree, symbols. Captures a JSON array of findings.</li>
+      <li><b>summarize</b> gets no tools at all and renders the findings into a bulleted summary.</li>
+      <li>Because the capture has no schema, there is no submit_result tool. The prompt instead insists the very last message be raw JSON, and the lenient parser copes with a stray sentence.</li>
+    </ul>
+    <p class="tiny muted">Intended as the smoke test for the engine: inputs, capture, a condition, a templated follow-up, and a terminal state.</p>
+  </section>
+
+  <section>
+    <h2>Example 2: board-dev-loop</h2>
+    <div class="graph">
+      <span class="node noop">start</span><span class="edge">→</span>
+      <span class="node">sync</span><span class="edge">→</span>
+      <span class="node fan">triage ∥</span><span class="edge">→</span>
+      <span class="node fan">implement →</span><span class="edge">→</span>
+      <span class="node fan">review ∥</span><span class="edge">→</span>
+      <span class="node">deploy</span><span class="edge">→</span>
+      <span class="node term">done</span>
+    </div>
+    <p class="tiny muted" style="margin-top:0">∥ parallel fanout · → serial fanout · sync and triage short-circuit to done when there is nothing to do</p>
+    <div class="grid grid-2">
+      <div class="card">
+        <h4>Every engine feature in one file</h4>
+        <p>Eight inputs with defaults. A <b>preamble</b> carrying the standing safety policy into every prompt. Schema-validated JSON captures on every step. Per-step model, turn cap, tool allowlist and system prompt.</p>
+      </div>
+      <div class="card">
+        <h4>Fanout shapes</h4>
+        <p><b>triage</b> runs one agent per card in parallel. <b>implement</b> runs serially with a filter on <code>item.decision == "implement"</code> because it shares one working tree. <b>review</b> is parallel again and reads diffs without checking out.</p>
+      </div>
+      <div class="card">
+        <h4>Model routing</h4>
+        <p>Default <code>glm-5.2</code>, with a first-match route sending any card labelled <code>grok</code> to the grok model, in triage, implement and review alike.</p>
+      </div>
+      <div class="card">
+        <h4>Unattended by design</h4>
+        <p>The preamble forbids force-push, branch deletion and card deletion, requires a comment for every action, and treats a blocked action as a stop. Cards flow from the feeder list to Testing only after the integration branch builds clean.</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Where the edges are today</h2>
+    <ul class="small">
+      <li><b>No persistence.</b> Instances are in memory only. A restart forgets running and finished runs alike. The checkpoint call sites exist for a later swap.</li>
+      <li><b>Gates are parsed, not enforced.</b> A <code>gate:</code> block on a state is accepted by the parser and ignored by the loop. The <code>paused</code> status is reserved for it.</li>
+      <li><b>Only <code>noop</code> is a tool action.</b> Anything else under <code>tool:</code> fails validation. Real work goes through prompt steps.</li>
+      <li><b>Cancellation is coarse.</b> It is observed between states and between serial foreach iterations, never inside a child session's turn.</li>
+      <li><b>Schema means required field names.</b> There is no type checking of captured values beyond "is it an object".</li>
+      <li><b>Reschedules live in the cron store.</b> A re-run is a one-off cron entry, so it survives only as long as that store does.</li>
+    </ul>
+  </section>
+</section>
+
+<!-- ============================================================ -->
+<section>
+  <h2>The mental model in one slide</h2>
+  <ul class="small">
+    <li><b>A definition is a graph, an instance is a walk over it.</b> The context bag is the only state that crosses an edge.</li>
+    <li><b>Every prompt step is a fresh subagent.</b> It knows only what its rendered prompt, preamble and allowlisted tools give it.</li>
+    <li><b>Captures are the contract.</b> JSON plus a schema gets a validating submit_result tool, a lenient fallback and one nudge before the step fails.</li>
+    <li><b>Conditions are deterministic.</b> A tiny expression language over the bag decides transitions, filters, model routes and reschedules. No model in the loop.</li>
+    <li><b>The runtime is small and honest.</b> Start admits or refuses, the loop checkpoints every step, and terminal completion notifies the parent and may schedule its own successor through cron.</li>
+    <li><b>Three seams, no cycles.</b> StepRunner, Notifier and Rescheduler are defined in the workflows package and implemented by the bridge and core.</li>
+  </ul>
+</section>
+
+<section>
+  <div class="eyebrow">Thanks</div>
+  <h2>Questions?</h2>
+  <p class="small muted">Source of truth:</p>
+  <p class="tiny"><code>internal/workflows/definition.go</code> · <code>engine.go</code> · <code>expr.go</code> · <code>submit_result.go</code> · <code>directive.go</code> · <code>schema.go</code><br>
+  <code>internal/bridge/workflow_tools.go</code> · <code>internal/core/workflow_reschedule.go</code> · <code>internal/core/cron_enqueue.go</code> · <code>internal/llamington/dialog_workflow.go</code><br>
+  Examples: <code>.llamington/workflows/code-review.yaml</code> · <code>.llamington/workflows/board-dev-loop.yaml</code></p>
+</section>
+
+</div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/reveal.js@5/dist/reveal.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/reveal.js@5/plugin/highlight/highlight.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/reveal.js@5/plugin/notes/notes.js"></script>
+<script>
+  Reveal.initialize({
+    hash: true,
+    slideNumber: 'c/t',
+    width: 1280,
+    height: 720,
+    margin: 0.06,
+    transition: 'slide',
+    plugins: [ RevealHighlight, RevealNotes ]
+  });
+</script>
+</body>
+</html>

@@ -3,6 +3,7 @@ package llamington
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -713,5 +714,310 @@ func TestSettingsEditsShowInTheRow(t *testing.T) {
 	s, _ := settingByKey("rag.enabled")
 	if row := settingRowText(s, m.config, inner); !strings.Contains(row, "off") {
 		t.Errorf("row does not show the new value: %q", row)
+	}
+}
+
+// --- step 4: the inline editor -----------------------------------------
+
+// typeInto sends each rune of s to the open inline editor.
+func typeInto(t *testing.T, m Model, s string) Model {
+	t.Helper()
+	for _, r := range s {
+		if r == ' ' {
+			m = sendSettingsKey(t, m, tea.KeySpace)
+			continue
+		}
+		m = sendSettingsRune(t, m, string(r))
+	}
+	return m
+}
+
+// TestSettingsEditorOpensSeeded checks Enter on a typed value opens the editor
+// pre-filled, so a small correction does not mean retyping the whole thing.
+func TestSettingsEditorOpensSeeded(t *testing.T) {
+	for _, key := range []string{"rag.maxFragments", "rag.embeddingModel"} {
+		m := settingsTestModel(t)
+		m = openAt(t, m, key)
+		s, _ := settingByKey(key)
+
+		m = sendSettingsKey(t, m, tea.KeyEnter)
+		d := m.settingsDialog
+		if d.editing != key {
+			t.Fatalf("%s: Enter did not open the editor (editing=%q)", key, d.editing)
+		}
+		want := s.FormatValue(m.config)
+		if s.Kind == KindString && want == "(auto)" {
+			want = "" // FormatValue shows a placeholder; the buffer holds the real value
+		}
+		if d.buffer != want {
+			t.Errorf("%s: editor seeded with %q, want %q", key, d.buffer, want)
+		}
+	}
+}
+
+// TestSettingsEditorCommitsInt checks a typed number is parsed, written and
+// saved.
+func TestSettingsEditorCommitsInt(t *testing.T) {
+	m := settingsTestModel(t)
+	m = openAt(t, m, "rag.maxFragments")
+	s, _ := settingByKey("rag.maxFragments")
+
+	m = sendSettingsKey(t, m, tea.KeyEnter)
+	m = sendSettingsKey(t, m, tea.KeyCtrlU)
+	m = typeInto(t, m, "11")
+	m = sendSettingsKey(t, m, tea.KeyEnter)
+
+	if m.settingsDialog.editing != "" {
+		t.Error("editor stayed open after a valid commit")
+	}
+	if got := s.Get(m.config).(int); got != 11 {
+		t.Errorf("value is %d, want 11", got)
+	}
+	reloaded, err := LoadConfig(m.config.ConfigPath())
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if got := s.Get(reloaded).(int); got != 11 {
+		t.Errorf("on disk %d, want 11", got)
+	}
+}
+
+// TestSettingsEditorCommitsString checks free text, including spaces — which
+// must reach the buffer rather than being swallowed as a toggle.
+func TestSettingsEditorCommitsString(t *testing.T) {
+	m := settingsTestModel(t)
+	m = openAt(t, m, "transcriptDir")
+	s, _ := settingByKey("transcriptDir")
+
+	m = sendSettingsKey(t, m, tea.KeyEnter)
+	m = sendSettingsKey(t, m, tea.KeyCtrlU)
+	m = typeInto(t, m, "/tmp/my logs")
+	m = sendSettingsKey(t, m, tea.KeyEnter)
+
+	if got := s.Get(m.config).(string); got != "/tmp/my logs" {
+		t.Errorf("value is %q, want %q", got, "/tmp/my logs")
+	}
+}
+
+// TestSettingsEditorRejectsBadInput checks a non-numeric or out-of-range entry
+// keeps the editor open, explains itself, and changes nothing.
+func TestSettingsEditorRejectsBadInput(t *testing.T) {
+	s, _ := settingByKey("rag.maxFragments")
+
+	cases := []struct{ typed, wantErr string }{
+		{"abc", "not a number"},
+		{strconv.Itoa(s.Max + 1), "out of range"},
+		{"", "not a number"},
+	}
+	for _, tc := range cases {
+		m := settingsTestModel(t)
+		m = openAt(t, m, "rag.maxFragments")
+		before := s.Get(m.config).(int)
+
+		m = sendSettingsKey(t, m, tea.KeyEnter)
+		m = sendSettingsKey(t, m, tea.KeyCtrlU)
+		m = typeInto(t, m, tc.typed)
+		m = sendSettingsKey(t, m, tea.KeyEnter)
+
+		d := m.settingsDialog
+		if d.editing == "" {
+			t.Errorf("%q: editor closed on a rejected value", tc.typed)
+			continue
+		}
+		if !strings.Contains(d.editErr, tc.wantErr) {
+			t.Errorf("%q: editErr is %q, want it to mention %q", tc.typed, d.editErr, tc.wantErr)
+		}
+		if d.buffer != tc.typed {
+			t.Errorf("%q: buffer became %q; a rejected value must not be discarded", tc.typed, d.buffer)
+		}
+		if got := s.Get(m.config).(int); got != before {
+			t.Errorf("%q: value changed to %d despite being rejected", tc.typed, got)
+		}
+		// The reason is shown where the user is looking.
+		if !strings.Contains(ansi.Strip(d.Render(m)), "⚠") {
+			t.Errorf("%q: the rejection is not shown in the dialog", tc.typed)
+		}
+	}
+}
+
+// TestSettingsEditorCancelDiscards checks Esc closes the editor and leaves the
+// value alone.
+func TestSettingsEditorCancelDiscards(t *testing.T) {
+	m := settingsTestModel(t)
+	m = openAt(t, m, "rag.maxFragments")
+	s, _ := settingByKey("rag.maxFragments")
+	before := s.Get(m.config).(int)
+
+	m = sendSettingsKey(t, m, tea.KeyEnter)
+	m = sendSettingsKey(t, m, tea.KeyCtrlU)
+	m = typeInto(t, m, "42")
+	m = sendSettingsKey(t, m, tea.KeyEsc)
+
+	if m.settingsDialog.editing != "" {
+		t.Error("Esc did not close the editor")
+	}
+	if got := s.Get(m.config).(int); got != before {
+		t.Errorf("Esc committed the value anyway (%d, want %d)", got, before)
+	}
+	if m.settingsDialog.inSection() != true {
+		t.Error("Esc from the editor left the section as well; it should close only the editor")
+	}
+}
+
+// TestSettingsEditorOwnsItsKeys is the trap this guards: while the editor is
+// open, Space and the bracket keys are text, not navigation. A key that both
+// typed a character and cycled the row would corrupt a neighbouring setting.
+func TestSettingsEditorOwnsItsKeys(t *testing.T) {
+	m := settingsTestModel(t)
+	m = openAt(t, m, "rag.embeddingModel")
+	enabled, _ := settingByKey("rag.enabled")
+	beforeEnabled := enabled.Get(m.config).(bool)
+	beforeSelected := m.settingsDialog.Selected
+
+	m = sendSettingsKey(t, m, tea.KeyEnter)
+	m = sendSettingsKey(t, m, tea.KeyCtrlU)
+	m = typeInto(t, m, "a b")
+	m = sendSettingsRune(t, m, "]")
+	m = sendSettingsRune(t, m, "r")
+
+	d := m.settingsDialog
+	if d.buffer != "a b]r" {
+		t.Errorf("buffer is %q, want %q — editor keys leaked to navigation", d.buffer, "a b]r")
+	}
+	if d.Selected != beforeSelected {
+		t.Errorf("cursor moved to %d while editing", d.Selected)
+	}
+	if got := enabled.Get(m.config).(bool); got != beforeEnabled {
+		t.Error("a keystroke in the editor changed a different setting")
+	}
+
+	// Arrow keys must not move the cursor out from under the open editor.
+	m = sendSettingsKey(t, m, tea.KeyDown)
+	if m.settingsDialog.Selected != beforeSelected {
+		t.Error("Down moved the cursor while the editor was open")
+	}
+}
+
+// TestSettingsEditorHidesTheListFromTheMouse pins the selectList contract: a
+// zero Total means "no list right now", so hovering cannot silently retarget
+// the edit in progress. Render must still draw the list.
+func TestSettingsEditorHidesTheListFromTheMouse(t *testing.T) {
+	m := settingsTestModel(t)
+	m = openAt(t, m, "rag.maxFragments")
+
+	if got := m.settingsDialog.listCursor().Total; got == 0 {
+		t.Fatal("list is hidden from the mouse before the editor is even open")
+	}
+	m = sendSettingsKey(t, m, tea.KeyEnter)
+	d := m.settingsDialog
+
+	if got := d.listCursor().Total; got != 0 {
+		t.Errorf("listCursor reports %d rows while editing, want 0", got)
+	}
+	if got := d.listState().Total; got == 0 {
+		t.Error("listState reports no rows while editing; Render needs them")
+	}
+	for y := 0; y < m.frameHeight(); y++ {
+		if idx := m.listRowAt(d, y); idx >= 0 {
+			t.Fatalf("screen row %d still maps to list index %d while editing", y, idx)
+		}
+	}
+	// The list is still on screen.
+	out := ansi.Strip(d.Render(m))
+	if !strings.Contains(out, "Chunk size") {
+		t.Errorf("the list is not drawn while editing:\n%s", out)
+	}
+}
+
+// TestSettingsEditorRowShowsTheBuffer checks the row under edit displays what
+// is being typed, with the tail visible for a value longer than the column.
+func TestSettingsEditorRowShowsTheBuffer(t *testing.T) {
+	m := settingsTestModel(t)
+	m.width = 100
+	m = openAt(t, m, "transcriptDir")
+	m = sendSettingsKey(t, m, tea.KeyEnter)
+	m = sendSettingsKey(t, m, tea.KeyCtrlU)
+	m = typeInto(t, m, "/short")
+
+	out := ansi.Strip(m.settingsDialog.Render(m))
+	if !strings.Contains(out, "/short") {
+		t.Errorf("editor row does not show the buffer:\n%s", out)
+	}
+
+	// A buffer longer than the field keeps its tail, not its head.
+	s, _ := settingByKey("transcriptDir")
+	inner := m.dialogContentWidthCapped(dialogReferenceCap) - 2
+	long := "/very/long/path/that/will/not/fit/in/the/value/column/at/all/end"
+	row := editRowText(s, long, inner)
+	if !strings.Contains(row, "end") {
+		t.Errorf("long buffer lost its tail: %q", row)
+	}
+	if lipgloss.Width(row) > inner {
+		t.Errorf("edit row is %d cols, inner column is %d", lipgloss.Width(row), inner)
+	}
+}
+
+// TestSettingsEditorRowsNeverWrap extends the layout guard to the edit row,
+// which borrows the badge column and so has its own width arithmetic.
+func TestSettingsEditorRowsNeverWrap(t *testing.T) {
+	for _, width := range []int{40, 60, 80, 120, 200} {
+		m := settingsTestModel(t)
+		m.width = width
+		inner := m.dialogContentWidthCapped(dialogReferenceCap) - 2
+
+		for _, s := range settingsRegistry {
+			if s.Kind != KindInt && s.Kind != KindString {
+				continue
+			}
+			for _, buf := range []string{"", "12", strings.Repeat("x", 200)} {
+				row := editRowText(s, buf, inner)
+				if strings.Contains(row, "\n") {
+					t.Errorf("width %d: %s edit row wrapped", width, s.Key)
+				}
+				if got := lipgloss.Width(row); got > inner {
+					t.Errorf("width %d: %s edit row is %d cols, inner is %d", width, s.Key, got, inner)
+				}
+			}
+		}
+	}
+}
+
+// TestSettingsEditorHintAndRange checks the editor advertises its own keys and
+// shows an int's permitted range, which is otherwise invisible until rejected.
+func TestSettingsEditorHintAndRange(t *testing.T) {
+	m := settingsTestModel(t)
+	m = openAt(t, m, "rag.maxFragments")
+	m = sendSettingsKey(t, m, tea.KeyEnter)
+
+	hint := m.settingsDialog.hint()
+	for _, want := range []string{"Save", "Cancel"} {
+		if !strings.Contains(hint, want) {
+			t.Errorf("editor hint %q does not offer %q", hint, want)
+		}
+	}
+	s, _ := settingByKey("rag.maxFragments")
+	footer := m.settingsDialog.footerLine(m)
+	if !strings.Contains(footer, strconv.Itoa(s.Min)) || !strings.Contains(footer, strconv.Itoa(s.Max)) {
+		t.Errorf("editor footer %q does not show the %d..%d range", footer, s.Min, s.Max)
+	}
+}
+
+// TestSettingsEnterOnBoolAndEnumDoesNotOpenAnEditor checks Enter keeps doing
+// the in-place thing for kinds that have one.
+func TestSettingsEnterOnBoolAndEnumDoesNotOpenAnEditor(t *testing.T) {
+	for _, key := range []string{"rag.enabled", "browser.headless"} {
+		m := settingsTestModel(t)
+		m = openAt(t, m, key)
+		s, _ := settingByKey(key)
+		before := s.Get(m.config)
+
+		m = sendSettingsKey(t, m, tea.KeyEnter)
+
+		if m.settingsDialog.editing != "" {
+			t.Errorf("%s: Enter opened a text editor on a %s", key, s.Kind)
+		}
+		if got := s.Get(m.config); got == before {
+			t.Errorf("%s: Enter did not change the value in place", key)
+		}
 	}
 }

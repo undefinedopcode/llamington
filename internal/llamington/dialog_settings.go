@@ -2,6 +2,7 @@ package llamington
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -9,12 +10,17 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// SettingsDialog browses the curated setting registry in settings_schema.go.
+// SettingsDialog browses and edits the curated setting registry in
+// settings_schema.go.
 //
-// It has two levels: a list of sections, and the settings within one section.
-// Values are displayed but not yet editable — the editors arrive next. The
-// navigation, column layout, windowing and mouse hit-testing are all in place
-// now, which is the part that has to agree with the shared list substrate.
+// It has three levels: a list of sections, the settings within one section,
+// and — for a value that has to be typed rather than toggled — an inline
+// editor on the row itself. Bools and enums never reach the third level; they
+// change in place.
+//
+// Every edit is written, applied and saved immediately, the way /theme
+// already behaves, so what the dialog shows and what is on disk never
+// disagree.
 type SettingsDialog struct {
 	// Section is the section being viewed, or "" for the section list.
 	Section string
@@ -24,6 +30,17 @@ type SettingsDialog struct {
 	// section is open, so going back returns to where you were rather than
 	// to the top.
 	sectionCursor int
+
+	// editing is the key of the setting whose inline editor is open, or ""
+	// when none is. Keyed rather than a bool so the editor can never end up
+	// applied to a different row than the one it was opened on.
+	editing string
+	// buffer is the text typed so far in the inline editor.
+	buffer string
+	// editErr is the rejection message from the last attempt to commit the
+	// buffer. It replaces the help line while it is set, so the reason a
+	// value was refused is shown where the user is already looking.
+	editErr string
 }
 
 // showSettingsDialog opens the settings browser at the section list.
@@ -44,6 +61,12 @@ func (d *SettingsDialog) rowCount() int {
 }
 
 func (d *SettingsDialog) Update(m Model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// The inline editor owns every key while it is open, including Space and
+	// the bracket keys — a path or a model name may well contain them, and a
+	// keystroke that edited the value *and* cycled the row would be a trap.
+	if d.editing != "" {
+		return d.updateEditor(m, msg)
+	}
 	switch msg.Type {
 	case tea.KeyUp:
 		d.moveTo(d.Selected - 1)
@@ -129,6 +152,82 @@ func (d *SettingsDialog) reset(m Model) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.listenForMessages(), clear)
 	}
 	return d.commit(m, s, s.DefaultValue())
+}
+
+// beginEdit opens the inline editor on a setting, seeded with its current
+// value so the common case is a small correction rather than a retype.
+func (d *SettingsDialog) beginEdit(s Setting, c *Config) {
+	d.editing = s.Key
+	d.editErr = ""
+	switch s.Kind {
+	case KindInt:
+		d.buffer = strconv.Itoa(s.Get(c).(int))
+	default:
+		d.buffer = s.Get(c).(string)
+	}
+}
+
+// cancelEdit closes the editor without writing anything.
+func (d *SettingsDialog) cancelEdit() {
+	d.editing, d.buffer, d.editErr = "", "", ""
+}
+
+// updateEditor handles a key while the inline editor is open.
+func (d *SettingsDialog) updateEditor(m Model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.KeyEsc:
+		d.cancelEdit()
+	case tea.KeyEnter:
+		return d.commitEdit(m)
+	case tea.KeyBackspace:
+		if r := []rune(d.buffer); len(r) > 0 {
+			d.buffer = string(r[:len(r)-1])
+			d.editErr = ""
+		}
+	case tea.KeyCtrlU:
+		d.buffer, d.editErr = "", ""
+	case tea.KeySpace:
+		d.buffer += " "
+		d.editErr = ""
+	case tea.KeyRunes:
+		d.buffer += string(msg.Runes)
+		d.editErr = ""
+	}
+	return m, m.listenForMessages()
+}
+
+// commitEdit parses the buffer and writes it, or leaves the editor open with
+// the reason it was refused.
+//
+// A rejected value keeps the editor open rather than discarding what was
+// typed: the user is one keystroke from fixing a typo, and closing on error
+// would throw away the attempt along with the explanation.
+func (d *SettingsDialog) commitEdit(m Model) (tea.Model, tea.Cmd) {
+	s, ok := settingByKey(d.editing)
+	if !ok {
+		d.cancelEdit()
+		return m, m.listenForMessages()
+	}
+
+	var v any = d.buffer
+	if s.Kind == KindInt {
+		n, err := strconv.Atoi(strings.TrimSpace(d.buffer))
+		if err != nil {
+			d.editErr = fmt.Sprintf("%q is not a number", d.buffer)
+			return m, m.listenForMessages()
+		}
+		v = n
+	}
+
+	// Validate before closing, so a range failure lands in the editor rather
+	// than as a toast over a dialog that has already moved on.
+	if err := s.Set(FinalizedDefaults(), v); err != nil {
+		d.editErr = err.Error()
+		return m, m.listenForMessages()
+	}
+
+	d.cancelEdit()
+	return d.commit(m, s, v)
 }
 
 // cycleEnum steps through an enum's members, wrapping at both ends. An
@@ -237,11 +336,23 @@ func (d *SettingsDialog) back() {
 	d.Selected = d.sectionCursor
 }
 
-// activate descends into the section under the cursor. Within a section it
-// does nothing yet; the value editors are the next step.
+// activate is Enter: it descends into a section from the top level, and does
+// the obvious thing to the row under the cursor inside one — toggling a bool,
+// stepping an enum, and opening the inline editor for a value that has to be
+// typed.
 func (d *SettingsDialog) activate(m Model) (tea.Model, tea.Cmd) {
 	if d.inSection() {
-		return m, m.listenForMessages()
+		s, ok := d.currentSetting()
+		if !ok {
+			return m, m.listenForMessages()
+		}
+		switch s.Kind {
+		case KindInt, KindString:
+			d.beginEdit(s, m.config)
+			return m, m.listenForMessages()
+		default:
+			return d.cycle(m, +1)
+		}
 	}
 	sections := settingSections()
 	if len(sections) == 0 {
@@ -254,7 +365,8 @@ func (d *SettingsDialog) activate(m Model) (tea.Model, tea.Cmd) {
 	return m, m.listenForMessages()
 }
 
-// listCursor reports the list state for whichever level is showing.
+// listState is the real list state: what Render draws and what the cursor
+// moves through.
 //
 // Header rows are the title and the blank beneath it. Body rows are every
 // other non-list row: the three trailing rows (blank, footer line, hint) plus
@@ -266,13 +378,28 @@ func (d *SettingsDialog) activate(m Model) (tea.Model, tea.Cmd) {
 // so every extra fixed row is one the dialog can overflow the frame by on a
 // small screen; at four trailing rows this dialog overflowed at heights where
 // the model picker still fit.
-func (d *SettingsDialog) listCursor() listCursor {
+func (d *SettingsDialog) listState() listCursor {
 	return listCursor{
 		Total:      d.rowCount(),
 		Selected:   d.Selected,
 		HeaderRows: 2,
 		BodyRows:   7,
 	}
+}
+
+// listCursor is the mouse's view of the list, and is deliberately not the same
+// as listState.
+//
+// While the inline editor is open it reports no list at all, which is what
+// selectList documents a zero Total to mean. Without that, hovering the mouse
+// would move a cursor the user cannot see — silently retargeting the edit in
+// progress at whichever row the pointer happened to be over. Render keeps
+// using listState, so the list is still drawn while editing.
+func (d *SettingsDialog) listCursor() listCursor {
+	if d.editing != "" {
+		return listCursor{}
+	}
+	return d.listState()
 }
 
 func (d *SettingsDialog) moveTo(idx int) {
@@ -369,13 +496,17 @@ func (d *SettingsDialog) Render(m Model) string {
 	b.WriteString(m.styles.DialogTitle.Render(title))
 	b.WriteString("\n\n")
 
-	w := m.listWindowOf(d.listCursor())
+	w := m.listWindowOf(d.listState())
 	b.WriteString(m.renderMoreAbove(w))
 
 	if d.inSection() {
 		list := settingsIn(d.Section)
 		for i := w.Start; i < w.End && i < len(list); i++ {
-			b.WriteString(m.renderListRow(settingRowText(list[i], m.config, inner), i == d.Selected, cw))
+			text := settingRowText(list[i], m.config, inner)
+			if d.editing != "" && d.editing == list[i].Key {
+				text = editRowText(list[i], d.buffer, inner)
+			}
+			b.WriteString(m.renderListRow(text, i == d.Selected, cw))
 			b.WriteString("\n")
 		}
 	} else {
@@ -405,6 +536,9 @@ func (d *SettingsDialog) Render(m Model) string {
 // advertising [Space] Toggle on a text field would be a lie, and the line is
 // too narrow to list every key unconditionally.
 func (d *SettingsDialog) hint() string {
+	if d.editing != "" {
+		return "[Enter] Save  [Esc] Cancel  [Ctrl+U] Clear"
+	}
 	if !d.inSection() {
 		return "[↑↓] Move  [Enter] Open  [Esc] Close"
 	}
@@ -439,5 +573,34 @@ func (d *SettingsDialog) footerLine(m Model) string {
 		return ""
 	}
 	s := list[clampIndex(d.Selected, len(list))]
+	if d.editing == s.Key && d.editErr != "" {
+		return "⚠ " + d.editErr
+	}
+	if d.editing == s.Key && s.Kind == KindInt {
+		return fmt.Sprintf("%s — %d to %d", s.Key, s.Min, s.Max)
+	}
 	return s.Key + " — " + s.Help
+}
+
+// editRowText renders a row whose value column is the inline editor: the
+// label, then the buffer with a block cursor after it.
+//
+// The buffer is truncated from the left rather than the right, so what is
+// visible is the end of what is being typed. A long path truncated the usual
+// way would hide the characters the user is actually entering.
+func editRowText(s Setting, buffer string, inner int) string {
+	labelW, valueW, scopeW := settingsColumns(inner)
+	// The editor borrows the badge column: the scope is on every other row in
+	// the section anyway, and the extra width is worth more here.
+	field := valueW + scopeW
+	if scopeW > 0 {
+		field += settingsColGap
+	}
+
+	shown := buffer + "▏"
+	if field > 1 && lipgloss.Width(shown) > field {
+		r := []rune(shown)
+		shown = "…" + string(r[len(r)-field+1:])
+	}
+	return padOrTrunc(s.Label, labelW) + strings.Repeat(" ", settingsColGap) + padOrTrunc(shown, field)
 }

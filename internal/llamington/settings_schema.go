@@ -2,7 +2,9 @@ package llamington
 
 import (
 	"errors"
+
 	"fmt"
+	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"sort"
 	"strings"
 )
@@ -740,15 +742,34 @@ var settingsRegistry = []Setting{
 		func(c *Config) int { return workflowsRead(c).MaxConcurrent },
 		func(c *Config, v int) { workflowsBlock(c).MaxConcurrent = v }),
 
-	// Notifications exposes only the master switch. The three per-event
-	// toggles cannot currently be persisted as false — see the note on
-	// TestNotificationPerEventTogglesCannotPersistFalse — so surfacing them
-	// would mean shipping a control that silently reverts.
-	boolSetting("notifications.enabled", "Subsystems", "Desktop notifications",
-		"Notify on turn end, questions, and permission prompts.",
+	// All four notification switches. The three per-event ones were held back
+	// until the config could tell an explicit false from an absent field;
+	// they are optional bools now, so switching one off survives a restart.
+	boolSetting("notifications.enabled", "Notifications", "Enabled",
+		"Master switch. Off silences every notification regardless of the toggles below.",
 		ApplyNextSession,
-		func(c *Config) bool { return notificationsRead(c).Enabled },
-		func(c *Config, v bool) { notificationsBlock(c).Enabled = v }),
+		func(c *Config) bool { return notificationsRead(c).On() },
+		func(c *Config, v bool) { notificationsBlock(c).Enabled = config.BoolPtr(v) }),
+
+	boolSetting("notifications.turnEnd", "Notifications", "Turn finished",
+		"Notify when an agent turn ends. Cancelling a turn yourself is not announced.",
+		ApplyNextSession,
+		func(c *Config) bool { return config.BoolOr(notificationsRead(c).TurnEnd, true) },
+		func(c *Config, v bool) { notificationsBlock(c).TurnEnd = config.BoolPtr(v) }),
+
+	boolSetting("notifications.askQuestion", "Notifications", "Question asked",
+		"Notify when the agent asks you something and is waiting on the answer.",
+		ApplyNextSession,
+		func(c *Config) bool { return config.BoolOr(notificationsRead(c).AskQuestion, true) },
+		func(c *Config, v bool) { notificationsBlock(c).AskQuestion = config.BoolPtr(v) }),
+
+	boolSetting("notifications.permissionRequest", "Notifications", "Permission needed",
+		"Notify when the agent needs a decision it could not resolve on its own.",
+		ApplyNextSession,
+		func(c *Config) bool { return config.BoolOr(notificationsRead(c).PermissionRequest, true) },
+		func(c *Config, v bool) {
+			notificationsBlock(c).PermissionRequest = config.BoolPtr(v)
+		}),
 }
 
 // settingKeys returns every registered key, sorted. Test and diagnostic

@@ -465,51 +465,80 @@ func TestSetWritesExpectedJSONPath(t *testing.T) {
 	}
 }
 
-// TestNotificationPerEventTogglesCannotPersistFalse documents why the three
-// per-event notification toggles are absent from the registry.
+// TestNotificationTogglesPersistWhenOff is the regression guard for the bug
+// that kept these three settings out of the registry.
 //
-// finalizeDefaults treats a false per-event flag as "unset" and restores it
-// from the defaults, because the config has no way to distinguish an absent
-// JSON field from an explicit false. Turning one off is therefore not
-// persistable, and exposing it in the dialog would ship a control that
-// silently reverts on the next launch.
-//
-// If this test ever starts failing, the underlying limitation has been fixed
-// (most likely by moving those fields to *bool) and the toggles can be added
-// to the registry.
-func TestNotificationPerEventTogglesCannotPersistFalse(t *testing.T) {
-	cfg := tempConfig(t)
-	cfg.Notifications.TurnEnd = false
-	if err := cfg.Save(); err != nil {
-		t.Fatalf("Save: %v", err)
+// The fields were plain bools, so an explicit false and an absent field were
+// the same value, and the load-time defaulting restored anything it saw as
+// false. Switching an event off therefore could not survive a restart. They
+// are optional bools now; this pins that each of the four switches persists
+// in both directions, independently of the others.
+func TestNotificationTogglesPersistWhenOff(t *testing.T) {
+	keys := []string{
+		"notifications.enabled",
+		"notifications.turnEnd",
+		"notifications.askQuestion",
+		"notifications.permissionRequest",
 	}
-	reloaded, err := LoadConfig(cfg.ConfigPath())
-	if err != nil {
-		t.Fatalf("reload: %v", err)
+	for _, key := range keys {
+		for _, want := range []bool{false, true} {
+			s, ok := settingByKey(key)
+			if !ok {
+				t.Fatalf("%s is not registered", key)
+			}
+			cfg := tempConfig(t)
+			if err := s.Set(cfg, want); err != nil {
+				t.Fatalf("%s: Set(%v): %v", key, want, err)
+			}
+			if err := cfg.Save(); err != nil {
+				t.Fatalf("%s: Save: %v", key, err)
+			}
+			back, err := LoadConfig(cfg.ConfigPath())
+			if err != nil {
+				t.Fatalf("%s: reload: %v", key, err)
+			}
+			if got := s.Get(back).(bool); got != want {
+				t.Errorf("%s: set %v, reloaded as %v", key, want, got)
+			}
+		}
 	}
-	if !reloaded.Notifications.TurnEnd {
-		t.Skip("notifications.turnEnd now persists as false; add the per-event toggles to the registry and delete this test")
+}
+
+// TestNotificationMasterSwitchGatesTheEvents checks the master switch still
+// silences the individual events, which is what ToNotify feeds the notifier.
+func TestNotificationMasterSwitchGatesTheEvents(t *testing.T) {
+	cfg := FinalizedDefaults()
+	if !cfg.Notifications.TurnEndOn() {
+		t.Fatal("turn-end notifications are off by default")
+	}
+	off := false
+	cfg.Notifications.Enabled = &off
+	if cfg.Notifications.TurnEndOn() || cfg.Notifications.AskQuestionOn() || cfg.Notifications.PermissionRequestOn() {
+		t.Error("an event still fires with the master switch off")
+	}
+}
+
+// TestNotificationsUnsetMeansOn checks the three states an absent block can
+// take — nil, empty, and partially set — all resolve to the documented
+// defaults rather than to Go's zero values.
+func TestNotificationsUnsetMeansOn(t *testing.T) {
+	var nilCfg *NotificationsConfig
+	if !nilCfg.On() || !nilCfg.TurnEndOn() {
+		t.Error("a nil notifications block does not default to on")
 	}
 
-	// The master switch, by contrast, does survive — which is why it is the
-	// one notification setting the registry exposes.
-	s, ok := settingByKey("notifications.enabled")
-	if !ok {
-		t.Fatal("notifications.enabled missing from the registry")
+	empty := &NotificationsConfig{}
+	if !empty.On() || !empty.TurnEndOn() || !empty.AskQuestionOn() || !empty.PermissionRequestOn() {
+		t.Error("an empty notifications block does not default to on")
 	}
-	cfg2 := tempConfig(t)
-	if err := s.Set(cfg2, false); err != nil {
-		t.Fatalf("Set: %v", err)
+
+	off := false
+	partial := &NotificationsConfig{TurnEnd: &off}
+	if partial.TurnEndOn() {
+		t.Error("an explicitly disabled event reads as on")
 	}
-	if err := cfg2.Save(); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
-	back, err := LoadConfig(cfg2.ConfigPath())
-	if err != nil {
-		t.Fatalf("reload: %v", err)
-	}
-	if s.Get(back).(bool) {
-		t.Error("notifications.enabled did not persist as false")
+	if !partial.AskQuestionOn() || !partial.PermissionRequestOn() {
+		t.Error("disabling one event disabled the others")
 	}
 }
 

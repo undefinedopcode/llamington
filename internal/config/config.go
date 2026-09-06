@@ -335,20 +335,58 @@ type ClaudeCodeConfig struct {
 // NotificationsConfig controls OS-level desktop notifications. Each toggle
 // gates one event; Enabled is the master switch (false disables all). A nil
 // config falls back to the defaults via finalizeDefaults.
+// Every field is a *bool so that "absent" and "explicitly false" are
+// different states. With plain bools they are the same value, and the
+// load-time defaulting could not tell a user who had switched an event off
+// from one who had never mentioned it — so it restored the default and the
+// toggle silently reverted on the next launch. Use the accessors below rather
+// than reading the pointers; all four default to on.
 type NotificationsConfig struct {
 	// Enabled is the master switch. When false no notifications fire at all.
-	Enabled bool `json:"enabled" yaml:"enabled"`
+	Enabled *bool `json:"enabled,omitempty" yaml:"enabled"`
 
 	// TurnEnd fires when an agent turn finishes — success, refusal, or error.
 	// User cancellation is treated as an expected outcome and is skipped.
-	TurnEnd bool `json:"turnEnd,omitempty" yaml:"turnEnd"`
+	TurnEnd *bool `json:"turnEnd,omitempty" yaml:"turnEnd"`
 
 	// AskQuestion fires when the ask_user_question tool is invoked.
-	AskQuestion bool `json:"askQuestion,omitempty" yaml:"askQuestion"`
+	AskQuestion *bool `json:"askQuestion,omitempty" yaml:"askQuestion"`
 
 	// PermissionRequest fires when the agent needs an interactive permission
 	// decision it could not auto-resolve.
-	PermissionRequest bool `json:"permissionRequest,omitempty" yaml:"permissionRequest"`
+	PermissionRequest *bool `json:"permissionRequest,omitempty" yaml:"permissionRequest"`
+}
+
+// BoolOr resolves an optional bool, returning def when it is unset.
+func BoolOr(p *bool, def bool) bool {
+	if p == nil {
+		return def
+	}
+	return *p
+}
+
+// BoolPtr returns a pointer to v, for setting an optional bool.
+func BoolPtr(v bool) *bool { return &v }
+
+// On reports the master switch. A nil config, or an unset field, is on.
+func (n *NotificationsConfig) On() bool {
+	return n == nil || BoolOr(n.Enabled, true)
+}
+
+// TurnEndOn reports whether turn-end notifications fire, honouring the master
+// switch.
+func (n *NotificationsConfig) TurnEndOn() bool {
+	return n.On() && (n == nil || BoolOr(n.TurnEnd, true))
+}
+
+// AskQuestionOn reports whether question notifications fire.
+func (n *NotificationsConfig) AskQuestionOn() bool {
+	return n.On() && (n == nil || BoolOr(n.AskQuestion, true))
+}
+
+// PermissionRequestOn reports whether permission notifications fire.
+func (n *NotificationsConfig) PermissionRequestOn() bool {
+	return n.On() && (n == nil || BoolOr(n.PermissionRequest, true))
 }
 
 // ToNotify converts the config to the internal/notify.Config the Notifier
@@ -356,10 +394,10 @@ type NotificationsConfig struct {
 // first so an unset (nil) config still resolves to the enabled-by-defaults.
 func (n *NotificationsConfig) ToNotify() notify.Config {
 	return notify.Config{
-		Enabled:           n.Enabled,
-		TurnEnd:           n.TurnEnd,
-		AskQuestion:       n.AskQuestion,
-		PermissionRequest: n.PermissionRequest,
+		Enabled:           n.On(),
+		TurnEnd:           n.TurnEndOn(),
+		AskQuestion:       n.AskQuestionOn(),
+		PermissionRequest: n.PermissionRequestOn(),
 	}
 }
 
@@ -597,12 +635,10 @@ func DefaultConfig() *Config {
 		Browser: &BrowserConfig{
 			Enabled: true,
 		},
-		Notifications: &NotificationsConfig{
-			Enabled:           true,
-			TurnEnd:           true,
-			AskQuestion:       true,
-			PermissionRequest: true,
-		},
+		// Left unset rather than spelled out: every field defaults to on, so
+		// an empty block is both the default and the honest representation of
+		// "the user has overridden nothing".
+		Notifications: &NotificationsConfig{},
 		TUI: &TUIConfig{
 			InlineImages: true,
 			MaxImageRows: 18,
@@ -739,29 +775,14 @@ func finalizeDefaults(cfg *Config) {
 		}
 	}
 
-	// Notifications default to enabled for all events; a nil entry or a config
-	// that only flips the master switch still gets the per-event defaults.
+	// Notifications need no defaulting pass beyond existing: every field is an
+	// optional bool that reads as on when unset, so an absent block, an empty
+	// one, and one that only flips a single event all resolve correctly
+	// through the accessors. This used to be a special case that could not
+	// distinguish "off" from "unmentioned" and so kept resurrecting disabled
+	// events.
 	if cfg.Notifications == nil {
 		cfg.Notifications = defaults.Notifications
-	} else if d := defaults.Notifications; d != nil {
-		// Only honour the master switch if the user set Enabled explicitly
-		// (false); an absent Enabled with per-event toggles set should still
-		// enable. Because Enabled defaults to false in a zero-value struct,
-		// we treat a fully-zero NotificationsConfig as "use defaults" so a
-		// user who writes `notifications: {}` still gets toast notifications.
-		if !cfg.Notifications.Enabled && !cfg.Notifications.TurnEnd && !cfg.Notifications.AskQuestion && !cfg.Notifications.PermissionRequest {
-			cfg.Notifications = d
-		} else {
-			if !cfg.Notifications.TurnEnd {
-				cfg.Notifications.TurnEnd = d.TurnEnd
-			}
-			if !cfg.Notifications.AskQuestion {
-				cfg.Notifications.AskQuestion = d.AskQuestion
-			}
-			if !cfg.Notifications.PermissionRequest {
-				cfg.Notifications.PermissionRequest = d.PermissionRequest
-			}
-		}
 	}
 
 	// TUI defaults: a nil block enables inline image previews with the default

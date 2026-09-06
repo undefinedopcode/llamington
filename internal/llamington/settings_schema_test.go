@@ -109,6 +109,40 @@ func TestGetKindAgreement(t *testing.T) {
 	}
 }
 
+// TestGetNeverMutates pins reads as pure.
+//
+// The dialog calls Get for every visible row on every repaint. If a read
+// allocated its block the way a write does, merely opening the dialog on a
+// sparse config would materialise every default into it, and the next edit
+// would save a file full of values the user never chose.
+func TestGetNeverMutates(t *testing.T) {
+	for _, name := range []string{"empty", "defaults"} {
+		cfg := &Config{}
+		if name == "defaults" {
+			cfg = DefaultConfig()
+		}
+		before, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		for _, s := range settingsRegistry {
+			_ = s.Get(cfg)
+			_ = s.FormatValue(cfg)
+			_ = s.IsDefault(cfg)
+		}
+		for _, section := range settingSections() {
+			_ = changedInSection(cfg, section)
+		}
+		after, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		if string(before) != string(after) {
+			t.Errorf("%s config: reading every setting mutated it\nbefore: %s\nafter:  %s", name, before, after)
+		}
+	}
+}
+
 // TestRoundTripInMemory verifies Set-then-Get for every editable setting.
 func TestRoundTripInMemory(t *testing.T) {
 	for _, s := range settingsRegistry {

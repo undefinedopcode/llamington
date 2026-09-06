@@ -202,11 +202,43 @@ func changedInSection(c *Config, section string) int {
 
 // --- sub-struct accessors ----------------------------------------------
 //
-// Each returns the named block, allocating it from DefaultConfig when nil so
-// the other fields in the block keep their defaults instead of being zeroed.
-// LoadTUI's finalizeDefaults already guarantees non-nil for a loaded config;
-// these exist for configs built in memory (tests, a first run) and to make the
-// invariant local to the write rather than an assumption about the caller.
+// Two families, and the split matters.
+//
+// The *Block writers allocate the named block from DefaultConfig when it is
+// nil, so the other fields in the block keep their defaults instead of being
+// zeroed. LoadTUI's finalizeDefaults already guarantees non-nil for a loaded
+// config; these exist for configs built in memory (tests, a first run) and to
+// make the invariant local to the write rather than an assumption about the
+// caller.
+//
+// The *Read readers never mutate. Get is called for every visible row on
+// every repaint, so if reads allocated too, merely opening the dialog on a
+// sparse config would materialise every default into it — and the next edit
+// would then save a file full of values the user never chose. Reads fall back
+// to a throwaway defaults instance instead.
+
+// readOr returns have when it is set, and the default block otherwise. The
+// returned pointer must never be stored into a config: it may belong to a
+// throwaway DefaultConfig.
+func readOr[T any](have, def *T) *T {
+	if have == nil {
+		return def
+	}
+	return have
+}
+
+func ragRead(c *Config) *RAGConfig             { return readOr(c.RAG, DefaultConfig().RAG) }
+func memoryRead(c *Config) *MemoryConfig       { return readOr(c.Memory, DefaultConfig().Memory) }
+func browserRead(c *Config) *BrowserConfig     { return readOr(c.Browser, DefaultConfig().Browser) }
+func tuiRead(c *Config) *TUIConfig             { return readOr(c.TUI, DefaultConfig().TUI) }
+func visionRead(c *Config) *VisionProxyConfig  { return readOr(c.VisionProxy, &VisionProxyConfig{}) }
+func autoModeRead(c *Config) *AutoModeConfig   { return readOr(c.AutoMode, &AutoModeConfig{}) }
+func artifactsRead(c *Config) *ArtifactsConfig { return readOr(c.Artifacts, DefaultConfig().Artifacts) }
+func cronRead(c *Config) *CronConfig           { return readOr(c.Cron, DefaultConfig().Cron) }
+func workflowsRead(c *Config) *WorkflowsConfig { return readOr(c.Workflows, DefaultConfig().Workflows) }
+func notificationsRead(c *Config) *NotificationsConfig {
+	return readOr(c.Notifications, DefaultConfig().Notifications)
+}
 
 func ragBlock(c *Config) *RAGConfig {
 	if c.RAG == nil {
@@ -436,13 +468,13 @@ var settingsRegistry = []Setting{
 	boolSetting("tui.inlineImages", "Appearance", "Inline image previews",
 		"Render images in the transcript instead of a [image] badge. Off suits terminals without truecolor.",
 		ApplyLive,
-		func(c *Config) bool { return tuiBlock(c).InlineImages },
+		func(c *Config) bool { return tuiRead(c).InlineImages },
 		func(c *Config, v bool) { tuiBlock(c).InlineImages = v }),
 
 	intSetting("tui.maxImageRows", "Appearance", "Max image height (rows)",
 		"Caps an inline preview so a screenshot cannot eat the whole viewport.",
 		ApplyLive, 1, 100,
-		func(c *Config) int { return tuiBlock(c).MaxImageRows },
+		func(c *Config) int { return tuiRead(c).MaxImageRows },
 		func(c *Config, v int) { tuiBlock(c).MaxImageRows = v }),
 
 	// Agent — read by the bridge when a session is built.
@@ -486,14 +518,14 @@ var settingsRegistry = []Setting{
 	boolSetting("rag.enabled", "RAG", "Enabled",
 		"Retrieve relevant fragments from project knowledge before each turn.",
 		ApplyNextSession,
-		func(c *Config) bool { return ragBlock(c).Enabled },
+		func(c *Config) bool { return ragRead(c).Enabled },
 		func(c *Config, v bool) { ragBlock(c).Enabled = v }),
 
 	enumSetting("rag.embeddingBackend", "RAG", "Embedding backend",
 		"ollama embeds locally; voyage and openai-compat call a cloud API and need a key.",
 		ApplyNextSession, []string{"ollama", "voyage", "openai-compat"},
 		func(c *Config) string {
-			if b := ragBlock(c).EmbeddingBackend; b != "" {
+			if b := ragRead(c).EmbeddingBackend; b != "" {
 				return b
 			}
 			return "ollama"
@@ -503,192 +535,192 @@ var settingsRegistry = []Setting{
 	stringSetting("rag.embeddingModel", "RAG", "Embedding model",
 		"Model used to embed fragments. Changing it re-embeds the corpus on next load.",
 		ApplyNextSession,
-		func(c *Config) string { return ragBlock(c).EmbeddingModel },
+		func(c *Config) string { return ragRead(c).EmbeddingModel },
 		func(c *Config, v string) { ragBlock(c).EmbeddingModel = v }),
 
 	stringSetting("rag.embeddingUrl", "RAG", "Embedding URL",
 		"Endpoint for the embedding backend. Empty lets a cloud backend resolve its own base URL.",
 		ApplyNextSession,
-		func(c *Config) string { return ragBlock(c).EmbeddingURL },
+		func(c *Config) string { return ragRead(c).EmbeddingURL },
 		func(c *Config, v string) { ragBlock(c).EmbeddingURL = v }),
 
 	intSetting("rag.maxFragments", "RAG", "Fragments per query",
 		"How many knowledge fragments are injected into a turn.",
 		ApplyNextSession, 1, 50,
-		func(c *Config) int { return ragBlock(c).MaxFragments },
+		func(c *Config) int { return ragRead(c).MaxFragments },
 		func(c *Config, v int) { ragBlock(c).MaxFragments = v }),
 
 	intSetting("rag.chunkSize", "RAG", "Chunk size (chars)",
 		"Fragments longer than this are split before embedding.",
 		ApplyNextSession, 200, 20_000,
-		func(c *Config) int { return ragBlock(c).ChunkSize },
+		func(c *Config) int { return ragRead(c).ChunkSize },
 		func(c *Config, v int) { ragBlock(c).ChunkSize = v }),
 
 	intSetting("rag.embedConcurrency", "RAG", "Embed concurrency",
 		"Parallel embedding requests while indexing. Lower it if the endpoint rate-limits.",
 		ApplyNextSession, 1, 32,
-		func(c *Config) int { return ragBlock(c).EmbedConcurrency },
+		func(c *Config) int { return ragRead(c).EmbedConcurrency },
 		func(c *Config, v int) { ragBlock(c).EmbedConcurrency = v }),
 
 	secretSetting("rag.embeddingApiKey", "RAG", "Embedding API key",
 		"Used by the voyage and openai-compat backends. Falls back to VOYAGE_API_KEY / OPENAI_API_KEY.",
-		func(c *Config) string { return ragBlock(c).EmbeddingAPIKey }),
+		func(c *Config) string { return ragRead(c).EmbeddingAPIKey }),
 
 	// Memory — the writable cross-session store.
 	boolSetting("memory.enabled", "Memory", "Enabled",
 		"Give the agent the memory_* tools and a persistent store.",
 		ApplyNextSession,
-		func(c *Config) bool { return memoryBlock(c).Enabled },
+		func(c *Config) bool { return memoryRead(c).Enabled },
 		func(c *Config, v bool) { memoryBlock(c).Enabled = v }),
 
 	boolSetting("memory.autoRecall", "Memory", "Auto-recall",
 		"Inject the most relevant memories before every turn, not just on an explicit recall.",
 		ApplyNextSession,
-		func(c *Config) bool { return memoryBlock(c).AutoRecall },
+		func(c *Config) bool { return memoryRead(c).AutoRecall },
 		func(c *Config, v bool) { memoryBlock(c).AutoRecall = v }),
 
 	intSetting("memory.maxResults", "Memory", "Results per recall",
 		"How many memories a recall returns by default.",
 		ApplyNextSession, 1, 50,
-		func(c *Config) int { return memoryBlock(c).MaxResults },
+		func(c *Config) int { return memoryRead(c).MaxResults },
 		func(c *Config, v int) { memoryBlock(c).MaxResults = v }),
 
 	intSetting("memory.maxEntries", "Memory", "Max stored entries",
 		"Soft cap; oldest low-importance entries are pruned past it.",
 		ApplyNextSession, 10, 100_000,
-		func(c *Config) int { return memoryBlock(c).MaxEntries },
+		func(c *Config) int { return memoryRead(c).MaxEntries },
 		func(c *Config, v int) { memoryBlock(c).MaxEntries = v }),
 
 	// Browser — the CDP-driven Chrome subsystem.
 	boolSetting("browser.enabled", "Browser", "Enabled",
 		"Expose the browser_* tools and allow launching Chrome.",
 		ApplyNextSession,
-		func(c *Config) bool { return browserBlock(c).Enabled },
+		func(c *Config) bool { return browserRead(c).Enabled },
 		func(c *Config, v bool) { browserBlock(c).Enabled = v }),
 
 	boolSetting("browser.headed", "Browser", "Visible window",
 		"Run Chrome in a real window instead of headless. Needs a display server; BROWSER_HEADED=1 forces it on.",
 		ApplyNextSession,
-		func(c *Config) bool { return browserBlock(c).Headed },
+		func(c *Config) bool { return browserRead(c).Headed },
 		func(c *Config, v bool) { browserBlock(c).Headed = v }),
 
 	enumSetting("browser.headless", "Browser", "Headless mode",
 		"Chrome's headless implementation. Empty passes plain --headless. Ignored when Visible window is on.",
 		ApplyNextSession, []string{"", "new", "old"},
-		func(c *Config) string { return browserBlock(c).Headless },
+		func(c *Config) string { return browserRead(c).Headless },
 		func(c *Config, v string) { browserBlock(c).Headless = v }),
 
 	intSetting("browser.viewportWidth", "Browser", "Viewport width",
 		"Forced per tab for deterministic screenshots. 0 uses 1366; -1 tracks the real window.",
 		ApplyNextSession, -1, 7680,
-		func(c *Config) int { return browserBlock(c).ViewportWidth },
+		func(c *Config) int { return browserRead(c).ViewportWidth },
 		func(c *Config, v int) { browserBlock(c).ViewportWidth = v }),
 
 	intSetting("browser.viewportHeight", "Browser", "Viewport height",
 		"Forced per tab for deterministic screenshots. 0 uses 768; -1 tracks the real window.",
 		ApplyNextSession, -1, 4320,
-		func(c *Config) int { return browserBlock(c).ViewportHeight },
+		func(c *Config) int { return browserRead(c).ViewportHeight },
 		func(c *Config, v int) { browserBlock(c).ViewportHeight = v }),
 
 	intSetting("browser.navTimeoutMs", "Browser", "Navigation timeout (ms)",
 		"Bounds navigation and wait operations. 0 uses 30000.",
 		ApplyNextSession, 0, 300_000,
-		func(c *Config) int { return browserBlock(c).NavTimeoutMs },
+		func(c *Config) int { return browserRead(c).NavTimeoutMs },
 		func(c *Config, v int) { browserBlock(c).NavTimeoutMs = v }),
 
 	// Vision — the captioning proxy for non-vision models.
 	boolSetting("visionProxy.enabled", "Vision", "Enabled",
 		"Caption images with a vision model so a non-vision chat model can 'see' them.",
 		ApplyNextSession,
-		func(c *Config) bool { return visionBlock(c).Enabled },
+		func(c *Config) bool { return visionRead(c).Enabled },
 		func(c *Config, v bool) { visionBlock(c).Enabled = v }),
 
 	stringSetting("visionProxy.captionModel", "Vision", "Caption model",
 		"The vision model used to describe images.",
 		ApplyNextSession,
-		func(c *Config) string { return visionBlock(c).CaptionModel },
+		func(c *Config) string { return visionRead(c).CaptionModel },
 		func(c *Config, v string) { visionBlock(c).CaptionModel = v }),
 
 	boolSetting("visionProxy.alwaysProxy", "Vision", "Always proxy",
 		"Caption images even when the chat model has native vision.",
 		ApplyNextSession,
-		func(c *Config) bool { return visionBlock(c).AlwaysProxy },
+		func(c *Config) bool { return visionRead(c).AlwaysProxy },
 		func(c *Config, v bool) { visionBlock(c).AlwaysProxy = v }),
 
 	intSetting("visionProxy.maxImages", "Vision", "Max images per turn",
 		"Upper bound on images captioned in a single turn. 0 means no cap.",
 		ApplyNextSession, 0, 20,
-		func(c *Config) int { return visionBlock(c).MaxImages },
+		func(c *Config) int { return visionRead(c).MaxImages },
 		func(c *Config, v int) { visionBlock(c).MaxImages = v }),
 
 	secretSetting("visionProxy.captionApiKey", "Vision", "Caption API key",
 		"Authenticates the caption provider when it is not the local Ollama endpoint.",
-		func(c *Config) string { return visionBlock(c).CaptionAPIKey }),
+		func(c *Config) string { return visionRead(c).CaptionAPIKey }),
 
 	// Auto-approval — LLM risk assessment for bash.
 	boolSetting("autoMode.enabled", "Auto-approval", "Enabled",
 		"Let an assessor model auto-approve low-risk bash instead of prompting.",
 		ApplyNextSession,
-		func(c *Config) bool { return autoModeBlock(c).Enabled },
+		func(c *Config) bool { return autoModeRead(c).Enabled },
 		func(c *Config, v bool) { autoModeBlock(c).Enabled = v }),
 
 	stringSetting("autoMode.assessorModel", "Auto-approval", "Assessor model",
 		"Model that judges each command. A small fast model is the usual choice.",
 		ApplyNextSession,
-		func(c *Config) string { return autoModeBlock(c).AssessorModel },
+		func(c *Config) string { return autoModeRead(c).AssessorModel },
 		func(c *Config, v string) { autoModeBlock(c).AssessorModel = v }),
 
 	intSetting("autoMode.timeoutMs", "Auto-approval", "Assessor timeout (ms)",
 		"How long to wait for a verdict before falling back to prompting.",
 		ApplyNextSession, 0, 120_000,
-		func(c *Config) int { return autoModeBlock(c).TimeoutMs },
+		func(c *Config) int { return autoModeRead(c).TimeoutMs },
 		func(c *Config, v int) { autoModeBlock(c).TimeoutMs = v }),
 
 	secretSetting("autoMode.assessorApiKey", "Auto-approval", "Assessor API key",
 		"Authenticates the assessor provider when it is not local.",
-		func(c *Config) string { return autoModeBlock(c).AssessorAPIKey }),
+		func(c *Config) string { return autoModeRead(c).AssessorAPIKey }),
 
 	// Subsystems with a single meaningful switch plus a cap.
 	boolSetting("artifacts.enabled", "Subsystems", "Artifacts",
 		"Let the agent publish self-contained HTML documents.",
 		ApplyNextSession,
-		func(c *Config) bool { return artifactsBlock(c).Enabled },
+		func(c *Config) bool { return artifactsRead(c).Enabled },
 		func(c *Config, v bool) { artifactsBlock(c).Enabled = v }),
 
 	intSetting("artifacts.maxSizeKb", "Subsystems", "Artifact size cap (KB)",
 		"Soft cap on a single artifact's HTML body.",
 		ApplyNextSession, 16, 4096,
-		func(c *Config) int { return artifactsBlock(c).MaxSizeKB },
+		func(c *Config) int { return artifactsRead(c).MaxSizeKB },
 		func(c *Config, v int) { artifactsBlock(c).MaxSizeKB = v }),
 
 	boolSetting("cron.enabled", "Subsystems", "Scheduled prompts",
 		"Let the agent schedule prompts that fire as full turns in this session.",
 		ApplyNextSession,
-		func(c *Config) bool { return cronBlock(c).Enabled },
+		func(c *Config) bool { return cronRead(c).Enabled },
 		func(c *Config, v bool) { cronBlock(c).Enabled = v }),
 
 	intSetting("cron.maxSchedules", "Subsystems", "Max schedules",
 		"Upper bound on concurrently registered cron entries.",
 		ApplyNextSession, 1, 512,
-		func(c *Config) int { return cronBlock(c).MaxSchedules },
+		func(c *Config) int { return cronRead(c).MaxSchedules },
 		func(c *Config, v int) { cronBlock(c).MaxSchedules = v }),
 
 	boolSetting("cron.allowInterrupt", "Subsystems", "Allow cron interrupt",
 		"Permit a fired schedule to cancel an in-flight turn. Off queues it instead.",
 		ApplyNextSession,
-		func(c *Config) bool { return cronBlock(c).AllowInterrupt },
+		func(c *Config) bool { return cronRead(c).AllowInterrupt },
 		func(c *Config, v bool) { cronBlock(c).AllowInterrupt = v }),
 
 	boolSetting("workflows.enabled", "Subsystems", "Workflows",
 		"Let the agent run codified multi-step workflow definitions.",
 		ApplyNextSession,
-		func(c *Config) bool { return workflowsBlock(c).Enabled },
+		func(c *Config) bool { return workflowsRead(c).Enabled },
 		func(c *Config, v bool) { workflowsBlock(c).Enabled = v }),
 
 	intSetting("workflows.maxConcurrent", "Subsystems", "Max concurrent workflows",
 		"Upper bound on simultaneously running workflow instances.",
 		ApplyNextSession, 1, 64,
-		func(c *Config) int { return workflowsBlock(c).MaxConcurrent },
+		func(c *Config) int { return workflowsRead(c).MaxConcurrent },
 		func(c *Config, v int) { workflowsBlock(c).MaxConcurrent = v }),
 
 	// Notifications exposes only the master switch. The three per-event
@@ -698,7 +730,7 @@ var settingsRegistry = []Setting{
 	boolSetting("notifications.enabled", "Subsystems", "Desktop notifications",
 		"Notify on turn end, questions, and permission prompts.",
 		ApplyNextSession,
-		func(c *Config) bool { return notificationsBlock(c).Enabled },
+		func(c *Config) bool { return notificationsRead(c).Enabled },
 		func(c *Config, v bool) { notificationsBlock(c).Enabled = v }),
 }
 

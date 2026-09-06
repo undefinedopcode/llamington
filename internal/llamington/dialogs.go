@@ -78,6 +78,8 @@ func (m Model) activeDialog() Dialog {
 		return m.searchDialog
 	case m.helpDialog != nil:
 		return m.helpDialog
+	case m.settingsDialog != nil:
+		return m.settingsDialog
 	}
 	return nil
 }

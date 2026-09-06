@@ -185,6 +185,9 @@ type Model struct {
 	// Keyboard/mouse cheatsheet (nil if not showing)
 	helpDialog *HelpDialog
 
+	// Settings browser (nil if not showing)
+	settingsDialog *SettingsDialog
+
 	// Path to ollama-acp binary for model switching
 	acpPath string
 

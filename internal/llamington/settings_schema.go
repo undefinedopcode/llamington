@@ -1,0 +1,714 @@
+package llamington
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+)
+
+// The declarative registry of user-editable settings behind the settings
+// dialog.
+//
+// config.Config carries fifteen-odd optional sub-structs and well over a
+// hundred JSON fields. Exposing that by walking it reflectively would produce
+// a screen with no help text, no validation, no ordering and no way to tell
+// which changes actually take effect — so the exposed surface is curated by
+// hand here instead, and the dialog is a pure renderer over this slice.
+//
+// Adding a setting is a one-line change in this file and nothing else.
+//
+// Get/Set are closures rather than reflected field paths for one concrete
+// reason: every interesting sub-struct is a nil-able pointer with omitempty.
+// Setting rag.maxFragments on a config whose RAG block is nil has to allocate
+// that block *with its defaults* first, or the write produces a config that
+// silently drops the rest of the RAG settings. A reflective walker needs a
+// special case for exactly that; a closure just calls the section helper.
+
+// SettingKind is how a setting's value is displayed and edited.
+type SettingKind int
+
+const (
+	// KindBool is a toggle. Enter/Space flips it in place.
+	KindBool SettingKind = iota
+	// KindEnum is a fixed set of string values, cycled in place.
+	KindEnum
+	// KindInt is a bounded integer, typed into an inline editor.
+	KindInt
+	// KindString is free text, typed into an inline editor.
+	KindString
+	// KindSecret is an API key. Displayed masked and never editable from the
+	// TUI — see the note on secretSetting.
+	KindSecret
+)
+
+// String renders the kind for diagnostics and tests.
+func (k SettingKind) String() string {
+	switch k {
+	case KindBool:
+		return "bool"
+	case KindEnum:
+		return "enum"
+	case KindInt:
+		return "int"
+	case KindString:
+		return "string"
+	case KindSecret:
+		return "secret"
+	}
+	return "unknown"
+}
+
+// ApplyScope is when a change to a setting actually takes effect.
+//
+// This exists because most of the config is read once, by the bridge, at
+// session setup. Flipping such a value at runtime updates a struct field that
+// nothing will read again until a new session starts. A settings screen that
+// does not say so reads as broken, so every row carries its scope and the
+// dialog shows it.
+type ApplyScope int
+
+const (
+	// ApplyLive takes effect on the next repaint. Only TUI-local display
+	// state qualifies.
+	ApplyLive ApplyScope = iota
+	// ApplyNextSession is read by the bridge at SetupSession, so an existing
+	// session keeps the old value.
+	ApplyNextSession
+	// ApplyRestart is read once during process startup.
+	ApplyRestart
+)
+
+// String renders the scope as the badge text the dialog shows on each row.
+func (s ApplyScope) String() string {
+	switch s {
+	case ApplyLive:
+		return "live"
+	case ApplyNextSession:
+		return "next session"
+	case ApplyRestart:
+		return "restart"
+	}
+	return "unknown"
+}
+
+// Setting is one editable configuration value.
+type Setting struct {
+	// Key is the dotted config path ("browser.headed"). It is the stable
+	// identity of the setting: unique across the registry, used by tests and
+	// shown on the row.
+	Key string
+	// Section groups the setting on the first level of the dialog.
+	Section string
+	// Label is the human-readable name shown in the list.
+	Label string
+	// Help is the single line shown beneath the cursor row. It should say
+	// what the setting does and, where relevant, what overrides it.
+	Help string
+	// Kind selects the editor and the display format.
+	Kind SettingKind
+	// Enum is the permitted value set for KindEnum, in cycling order.
+	Enum []string
+	// Min and Max bound a KindInt, inclusive.
+	Min, Max int
+	// Scope is when a change takes effect.
+	Scope ApplyScope
+
+	// Get reads the current value: a bool, string, or int matching Kind.
+	Get func(*Config) any
+	// Set validates and writes a new value. It allocates any nil sub-struct
+	// it needs, and returns an error for a wrong type, an out-of-range int or
+	// an unknown enum member, leaving the config untouched in each case.
+	Set func(*Config, any) error
+}
+
+// DefaultValue is the value this setting has in a freshly defaulted config.
+//
+// Deriving it from DefaultConfig rather than storing a copy on the Setting
+// means the two can never drift: a change to the package defaults is picked
+// up here for free.
+//
+// Note that a zero here does not always mean "off". Several subsystems keep
+// their own fallbacks for an unset value (browser viewport 0 means 1366×768,
+// resolved in internal/browser), which is why those settings say so in Help.
+func (s Setting) DefaultValue() any {
+	return s.Get(DefaultConfig())
+}
+
+// IsDefault reports whether the config's current value is the default one. The
+// dialog uses this for the "N changed" count on a section row.
+func (s Setting) IsDefault(c *Config) bool {
+	return s.Get(c) == s.DefaultValue()
+}
+
+// Reset restores the setting to its default value.
+func (s Setting) Reset(c *Config) error {
+	return s.Set(c, s.DefaultValue())
+}
+
+// Editable reports whether the setting can be changed from the dialog.
+func (s Setting) Editable() bool {
+	return s.Kind != KindSecret
+}
+
+// --- section accessors -------------------------------------------------
+
+// settingSections returns the section names in registry order (first
+// appearance wins), so the dialog's top level is ordered deliberately here
+// rather than alphabetically by accident.
+func settingSections() []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range settingsRegistry {
+		if !seen[s.Section] {
+			seen[s.Section] = true
+			out = append(out, s.Section)
+		}
+	}
+	return out
+}
+
+// settingsIn returns the settings in a section, in registry order.
+func settingsIn(section string) []Setting {
+	var out []Setting
+	for _, s := range settingsRegistry {
+		if s.Section == section {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// settingByKey looks a setting up by its dotted key.
+func settingByKey(key string) (Setting, bool) {
+	for _, s := range settingsRegistry {
+		if s.Key == key {
+			return s, true
+		}
+	}
+	return Setting{}, false
+}
+
+// changedInSection counts the settings in a section that differ from their
+// default, for the section row's summary.
+func changedInSection(c *Config, section string) int {
+	n := 0
+	for _, s := range settingsIn(section) {
+		if !s.IsDefault(c) {
+			n++
+		}
+	}
+	return n
+}
+
+// --- sub-struct accessors ----------------------------------------------
+//
+// Each returns the named block, allocating it from DefaultConfig when nil so
+// the other fields in the block keep their defaults instead of being zeroed.
+// LoadTUI's finalizeDefaults already guarantees non-nil for a loaded config;
+// these exist for configs built in memory (tests, a first run) and to make the
+// invariant local to the write rather than an assumption about the caller.
+
+func ragBlock(c *Config) *RAGConfig {
+	if c.RAG == nil {
+		c.RAG = DefaultConfig().RAG
+	}
+	return c.RAG
+}
+
+func memoryBlock(c *Config) *MemoryConfig {
+	if c.Memory == nil {
+		c.Memory = DefaultConfig().Memory
+	}
+	return c.Memory
+}
+
+func browserBlock(c *Config) *BrowserConfig {
+	if c.Browser == nil {
+		c.Browser = DefaultConfig().Browser
+	}
+	return c.Browser
+}
+
+func tuiBlock(c *Config) *TUIConfig {
+	if c.TUI == nil {
+		c.TUI = DefaultConfig().TUI
+	}
+	return c.TUI
+}
+
+func visionBlock(c *Config) *VisionProxyConfig {
+	if c.VisionProxy == nil {
+		c.VisionProxy = &VisionProxyConfig{}
+	}
+	return c.VisionProxy
+}
+
+func autoModeBlock(c *Config) *AutoModeConfig {
+	if c.AutoMode == nil {
+		c.AutoMode = &AutoModeConfig{}
+	}
+	return c.AutoMode
+}
+
+func artifactsBlock(c *Config) *ArtifactsConfig {
+	if c.Artifacts == nil {
+		c.Artifacts = DefaultConfig().Artifacts
+	}
+	return c.Artifacts
+}
+
+func cronBlock(c *Config) *CronConfig {
+	if c.Cron == nil {
+		c.Cron = DefaultConfig().Cron
+	}
+	return c.Cron
+}
+
+func workflowsBlock(c *Config) *WorkflowsConfig {
+	if c.Workflows == nil {
+		c.Workflows = DefaultConfig().Workflows
+	}
+	return c.Workflows
+}
+
+func notificationsBlock(c *Config) *NotificationsConfig {
+	if c.Notifications == nil {
+		c.Notifications = DefaultConfig().Notifications
+	}
+	return c.Notifications
+}
+
+// --- constructors ------------------------------------------------------
+//
+// These keep the registry readable and, more usefully, keep the type
+// assertion in exactly one place per kind. A Setting built through them
+// cannot have a Get that returns one type and a Set that expects another,
+// which is the mistake a hand-written `func(*Config, any) error` invites.
+
+func boolSetting(key, section, label, help string, scope ApplyScope,
+	get func(*Config) bool, set func(*Config, bool)) Setting {
+	return Setting{
+		Key: key, Section: section, Label: label, Help: help,
+		Kind: KindBool, Scope: scope,
+		Get: func(c *Config) any { return get(c) },
+		Set: func(c *Config, v any) error {
+			b, ok := v.(bool)
+			if !ok {
+				return fmt.Errorf("%s: want bool, got %T", key, v)
+			}
+			set(c, b)
+			return nil
+		},
+	}
+}
+
+func intSetting(key, section, label, help string, scope ApplyScope, min, max int,
+	get func(*Config) int, set func(*Config, int)) Setting {
+	return Setting{
+		Key: key, Section: section, Label: label, Help: help,
+		Kind: KindInt, Scope: scope, Min: min, Max: max,
+		Get: func(c *Config) any { return get(c) },
+		Set: func(c *Config, v any) error {
+			n, ok := v.(int)
+			if !ok {
+				return fmt.Errorf("%s: want int, got %T", key, v)
+			}
+			if n < min || n > max {
+				return fmt.Errorf("%s: %d out of range %d..%d", key, n, min, max)
+			}
+			set(c, n)
+			return nil
+		},
+	}
+}
+
+func stringSetting(key, section, label, help string, scope ApplyScope,
+	get func(*Config) string, set func(*Config, string)) Setting {
+	return Setting{
+		Key: key, Section: section, Label: label, Help: help,
+		Kind: KindString, Scope: scope,
+		Get: func(c *Config) any { return get(c) },
+		Set: func(c *Config, v any) error {
+			s, ok := v.(string)
+			if !ok {
+				return fmt.Errorf("%s: want string, got %T", key, v)
+			}
+			set(c, s)
+			return nil
+		},
+	}
+}
+
+func enumSetting(key, section, label, help string, scope ApplyScope, options []string,
+	get func(*Config) string, set func(*Config, string)) Setting {
+	return Setting{
+		Key: key, Section: section, Label: label, Help: help,
+		Kind: KindEnum, Scope: scope, Enum: options,
+		Get: func(c *Config) any { return get(c) },
+		Set: func(c *Config, v any) error {
+			s, ok := v.(string)
+			if !ok {
+				return fmt.Errorf("%s: want string, got %T", key, v)
+			}
+			for _, opt := range options {
+				if opt == s {
+					set(c, s)
+					return nil
+				}
+			}
+			return fmt.Errorf("%s: %q is not one of %s", key, s, strings.Join(options, ", "))
+		},
+	}
+}
+
+// secretSetting is a read-only, masked view of an API key.
+//
+// Editing is deliberately refused rather than merely discouraged. A TUI text
+// field paints into terminal scrollback, and this application also writes a
+// transcript of the session; a key typed here would be committed to at least
+// two places nobody was thinking about at the time. The cost of the
+// restriction is one trip to $EDITOR for a rare operation. Help names the
+// config key and the environment variable that overrides it, so the row is a
+// pointer rather than a dead end.
+func secretSetting(key, section, label, help string, get func(*Config) string) Setting {
+	return Setting{
+		Key: key, Section: section, Label: label, Help: help,
+		Kind: KindSecret, Scope: ApplyNextSession,
+		Get: func(c *Config) any { return get(c) },
+		Set: func(c *Config, _ any) error {
+			return fmt.Errorf("%s: secrets are not editable from the TUI; edit %s or set the environment variable", key, DefaultConfigPath())
+		},
+	}
+}
+
+// maskSecret renders a secret for display: enough to recognise which key is
+// configured, not enough to reconstruct it.
+func maskSecret(v string) string {
+	if v == "" {
+		return "(unset)"
+	}
+	if len(v) <= 8 {
+		return "••••"
+	}
+	return v[:3] + "…" + v[len(v)-4:]
+}
+
+// FormatValue renders a setting's current value for the list row.
+func (s Setting) FormatValue(c *Config) string {
+	v := s.Get(c)
+	switch s.Kind {
+	case KindBool:
+		if v.(bool) {
+			return "on"
+		}
+		return "off"
+	case KindSecret:
+		return maskSecret(v.(string))
+	case KindInt:
+		return fmt.Sprintf("%d", v.(int))
+	default:
+		if str, _ := v.(string); str == "" {
+			return "(auto)"
+		}
+		return v.(string)
+	}
+}
+
+// --- the registry ------------------------------------------------------
+
+var settingsRegistry = []Setting{
+	// Appearance — the only genuinely live section: these are TUI render
+	// state, applied through the same entry points /theme already uses.
+	// An unset theme resolves to the default palette in themeFor, so Get
+	// reports the name rather than "" — otherwise the default value would not
+	// be a member of its own enum and Reset could never restore it.
+	enumSetting("theme", "Appearance", "Color theme",
+		"Palette for chat, diffs, and dialogs.",
+		ApplyLive, ThemeNames,
+		func(c *Config) string {
+			if c.Theme == "" {
+				return ThemeNames[0]
+			}
+			return c.Theme
+		},
+		func(c *Config, v string) { c.Theme = v }),
+
+	boolSetting("tui.inlineImages", "Appearance", "Inline image previews",
+		"Render images in the transcript instead of a [image] badge. Off suits terminals without truecolor.",
+		ApplyLive,
+		func(c *Config) bool { return tuiBlock(c).InlineImages },
+		func(c *Config, v bool) { tuiBlock(c).InlineImages = v }),
+
+	intSetting("tui.maxImageRows", "Appearance", "Max image height (rows)",
+		"Caps an inline preview so a screenshot cannot eat the whole viewport.",
+		ApplyLive, 1, 100,
+		func(c *Config) int { return tuiBlock(c).MaxImageRows },
+		func(c *Config, v int) { tuiBlock(c).MaxImageRows = v }),
+
+	// Agent — read by the bridge when a session is built.
+	intSetting("contextSize", "Agent", "Context window override",
+		"0 lets the provider or the model catalog decide. Set only to override detection.",
+		ApplyNextSession, 0, 10_000_000,
+		func(c *Config) int { return c.ContextSize },
+		func(c *Config, v int) { c.ContextSize = v }),
+
+	intSetting("maxTurns", "Agent", "Max turns per prompt",
+		"Upper bound on tool-call rounds before the agent is stopped. 0 uses the built-in default of 300.",
+		ApplyNextSession, 0, 1000,
+		func(c *Config) int { return c.MaxTurns },
+		func(c *Config, v int) { c.MaxTurns = v }),
+
+	intSetting("maxSubagentDepth", "Agent", "Max subagent depth",
+		"How deeply subagents may nest. 0 disables spawning subagents.",
+		ApplyNextSession, 0, 10,
+		func(c *Config) int { return c.MaxSubagentDepth },
+		func(c *Config, v int) { c.MaxSubagentDepth = v }),
+
+	boolSetting("showAllTools", "Agent", "Show all tools",
+		"Expose every built-in tool, including ones normally hidden from the model.",
+		ApplyNextSession,
+		func(c *Config) bool { return c.ShowAllTools },
+		func(c *Config, v bool) { c.ShowAllTools = v }),
+
+	stringSetting("ollamaKeepAlive", "Agent", "Ollama keep-alive",
+		"How long Ollama holds the model resident between turns (e.g. 30m, -1 for forever). Empty uses the built-in default.",
+		ApplyNextSession,
+		func(c *Config) string { return c.OllamaKeepAlive },
+		func(c *Config, v string) { c.OllamaKeepAlive = v }),
+
+	stringSetting("transcriptDir", "Agent", "Transcript directory",
+		"Where per-session JSON transcripts are written. Read once at startup.",
+		ApplyRestart,
+		func(c *Config) string { return c.TranscriptDir },
+		func(c *Config, v string) { c.TranscriptDir = v }),
+
+	// RAG — read-only knowledge retrieval from LLAMINGTON.md.
+	boolSetting("rag.enabled", "RAG", "Enabled",
+		"Retrieve relevant fragments from project knowledge before each turn.",
+		ApplyNextSession,
+		func(c *Config) bool { return ragBlock(c).Enabled },
+		func(c *Config, v bool) { ragBlock(c).Enabled = v }),
+
+	enumSetting("rag.embeddingBackend", "RAG", "Embedding backend",
+		"ollama embeds locally; voyage and openai-compat call a cloud API and need a key.",
+		ApplyNextSession, []string{"ollama", "voyage", "openai-compat"},
+		func(c *Config) string {
+			if b := ragBlock(c).EmbeddingBackend; b != "" {
+				return b
+			}
+			return "ollama"
+		},
+		func(c *Config, v string) { ragBlock(c).EmbeddingBackend = v }),
+
+	stringSetting("rag.embeddingModel", "RAG", "Embedding model",
+		"Model used to embed fragments. Changing it re-embeds the corpus on next load.",
+		ApplyNextSession,
+		func(c *Config) string { return ragBlock(c).EmbeddingModel },
+		func(c *Config, v string) { ragBlock(c).EmbeddingModel = v }),
+
+	stringSetting("rag.embeddingUrl", "RAG", "Embedding URL",
+		"Endpoint for the embedding backend. Empty lets a cloud backend resolve its own base URL.",
+		ApplyNextSession,
+		func(c *Config) string { return ragBlock(c).EmbeddingURL },
+		func(c *Config, v string) { ragBlock(c).EmbeddingURL = v }),
+
+	intSetting("rag.maxFragments", "RAG", "Fragments per query",
+		"How many knowledge fragments are injected into a turn.",
+		ApplyNextSession, 1, 50,
+		func(c *Config) int { return ragBlock(c).MaxFragments },
+		func(c *Config, v int) { ragBlock(c).MaxFragments = v }),
+
+	intSetting("rag.chunkSize", "RAG", "Chunk size (chars)",
+		"Fragments longer than this are split before embedding.",
+		ApplyNextSession, 200, 20_000,
+		func(c *Config) int { return ragBlock(c).ChunkSize },
+		func(c *Config, v int) { ragBlock(c).ChunkSize = v }),
+
+	intSetting("rag.embedConcurrency", "RAG", "Embed concurrency",
+		"Parallel embedding requests while indexing. Lower it if the endpoint rate-limits.",
+		ApplyNextSession, 1, 32,
+		func(c *Config) int { return ragBlock(c).EmbedConcurrency },
+		func(c *Config, v int) { ragBlock(c).EmbedConcurrency = v }),
+
+	secretSetting("rag.embeddingApiKey", "RAG", "Embedding API key",
+		"Used by the voyage and openai-compat backends. Falls back to VOYAGE_API_KEY / OPENAI_API_KEY.",
+		func(c *Config) string { return ragBlock(c).EmbeddingAPIKey }),
+
+	// Memory — the writable cross-session store.
+	boolSetting("memory.enabled", "Memory", "Enabled",
+		"Give the agent the memory_* tools and a persistent store.",
+		ApplyNextSession,
+		func(c *Config) bool { return memoryBlock(c).Enabled },
+		func(c *Config, v bool) { memoryBlock(c).Enabled = v }),
+
+	boolSetting("memory.autoRecall", "Memory", "Auto-recall",
+		"Inject the most relevant memories before every turn, not just on an explicit recall.",
+		ApplyNextSession,
+		func(c *Config) bool { return memoryBlock(c).AutoRecall },
+		func(c *Config, v bool) { memoryBlock(c).AutoRecall = v }),
+
+	intSetting("memory.maxResults", "Memory", "Results per recall",
+		"How many memories a recall returns by default.",
+		ApplyNextSession, 1, 50,
+		func(c *Config) int { return memoryBlock(c).MaxResults },
+		func(c *Config, v int) { memoryBlock(c).MaxResults = v }),
+
+	intSetting("memory.maxEntries", "Memory", "Max stored entries",
+		"Soft cap; oldest low-importance entries are pruned past it.",
+		ApplyNextSession, 10, 100_000,
+		func(c *Config) int { return memoryBlock(c).MaxEntries },
+		func(c *Config, v int) { memoryBlock(c).MaxEntries = v }),
+
+	// Browser — the CDP-driven Chrome subsystem.
+	boolSetting("browser.enabled", "Browser", "Enabled",
+		"Expose the browser_* tools and allow launching Chrome.",
+		ApplyNextSession,
+		func(c *Config) bool { return browserBlock(c).Enabled },
+		func(c *Config, v bool) { browserBlock(c).Enabled = v }),
+
+	boolSetting("browser.headed", "Browser", "Visible window",
+		"Run Chrome in a real window instead of headless. Needs a display server; BROWSER_HEADED=1 forces it on.",
+		ApplyNextSession,
+		func(c *Config) bool { return browserBlock(c).Headed },
+		func(c *Config, v bool) { browserBlock(c).Headed = v }),
+
+	enumSetting("browser.headless", "Browser", "Headless mode",
+		"Chrome's headless implementation. Empty passes plain --headless. Ignored when Visible window is on.",
+		ApplyNextSession, []string{"", "new", "old"},
+		func(c *Config) string { return browserBlock(c).Headless },
+		func(c *Config, v string) { browserBlock(c).Headless = v }),
+
+	intSetting("browser.viewportWidth", "Browser", "Viewport width",
+		"Forced per tab for deterministic screenshots. 0 uses 1366; -1 tracks the real window.",
+		ApplyNextSession, -1, 7680,
+		func(c *Config) int { return browserBlock(c).ViewportWidth },
+		func(c *Config, v int) { browserBlock(c).ViewportWidth = v }),
+
+	intSetting("browser.viewportHeight", "Browser", "Viewport height",
+		"Forced per tab for deterministic screenshots. 0 uses 768; -1 tracks the real window.",
+		ApplyNextSession, -1, 4320,
+		func(c *Config) int { return browserBlock(c).ViewportHeight },
+		func(c *Config, v int) { browserBlock(c).ViewportHeight = v }),
+
+	intSetting("browser.navTimeoutMs", "Browser", "Navigation timeout (ms)",
+		"Bounds navigation and wait operations. 0 uses 30000.",
+		ApplyNextSession, 0, 300_000,
+		func(c *Config) int { return browserBlock(c).NavTimeoutMs },
+		func(c *Config, v int) { browserBlock(c).NavTimeoutMs = v }),
+
+	// Vision — the captioning proxy for non-vision models.
+	boolSetting("visionProxy.enabled", "Vision", "Enabled",
+		"Caption images with a vision model so a non-vision chat model can 'see' them.",
+		ApplyNextSession,
+		func(c *Config) bool { return visionBlock(c).Enabled },
+		func(c *Config, v bool) { visionBlock(c).Enabled = v }),
+
+	stringSetting("visionProxy.captionModel", "Vision", "Caption model",
+		"The vision model used to describe images.",
+		ApplyNextSession,
+		func(c *Config) string { return visionBlock(c).CaptionModel },
+		func(c *Config, v string) { visionBlock(c).CaptionModel = v }),
+
+	boolSetting("visionProxy.alwaysProxy", "Vision", "Always proxy",
+		"Caption images even when the chat model has native vision.",
+		ApplyNextSession,
+		func(c *Config) bool { return visionBlock(c).AlwaysProxy },
+		func(c *Config, v bool) { visionBlock(c).AlwaysProxy = v }),
+
+	intSetting("visionProxy.maxImages", "Vision", "Max images per turn",
+		"Upper bound on images captioned in a single turn. 0 means no cap.",
+		ApplyNextSession, 0, 20,
+		func(c *Config) int { return visionBlock(c).MaxImages },
+		func(c *Config, v int) { visionBlock(c).MaxImages = v }),
+
+	secretSetting("visionProxy.captionApiKey", "Vision", "Caption API key",
+		"Authenticates the caption provider when it is not the local Ollama endpoint.",
+		func(c *Config) string { return visionBlock(c).CaptionAPIKey }),
+
+	// Auto-approval — LLM risk assessment for bash.
+	boolSetting("autoMode.enabled", "Auto-approval", "Enabled",
+		"Let an assessor model auto-approve low-risk bash instead of prompting.",
+		ApplyNextSession,
+		func(c *Config) bool { return autoModeBlock(c).Enabled },
+		func(c *Config, v bool) { autoModeBlock(c).Enabled = v }),
+
+	stringSetting("autoMode.assessorModel", "Auto-approval", "Assessor model",
+		"Model that judges each command. A small fast model is the usual choice.",
+		ApplyNextSession,
+		func(c *Config) string { return autoModeBlock(c).AssessorModel },
+		func(c *Config, v string) { autoModeBlock(c).AssessorModel = v }),
+
+	intSetting("autoMode.timeoutMs", "Auto-approval", "Assessor timeout (ms)",
+		"How long to wait for a verdict before falling back to prompting.",
+		ApplyNextSession, 0, 120_000,
+		func(c *Config) int { return autoModeBlock(c).TimeoutMs },
+		func(c *Config, v int) { autoModeBlock(c).TimeoutMs = v }),
+
+	secretSetting("autoMode.assessorApiKey", "Auto-approval", "Assessor API key",
+		"Authenticates the assessor provider when it is not local.",
+		func(c *Config) string { return autoModeBlock(c).AssessorAPIKey }),
+
+	// Subsystems with a single meaningful switch plus a cap.
+	boolSetting("artifacts.enabled", "Subsystems", "Artifacts",
+		"Let the agent publish self-contained HTML documents.",
+		ApplyNextSession,
+		func(c *Config) bool { return artifactsBlock(c).Enabled },
+		func(c *Config, v bool) { artifactsBlock(c).Enabled = v }),
+
+	intSetting("artifacts.maxSizeKb", "Subsystems", "Artifact size cap (KB)",
+		"Soft cap on a single artifact's HTML body.",
+		ApplyNextSession, 16, 4096,
+		func(c *Config) int { return artifactsBlock(c).MaxSizeKB },
+		func(c *Config, v int) { artifactsBlock(c).MaxSizeKB = v }),
+
+	boolSetting("cron.enabled", "Subsystems", "Scheduled prompts",
+		"Let the agent schedule prompts that fire as full turns in this session.",
+		ApplyNextSession,
+		func(c *Config) bool { return cronBlock(c).Enabled },
+		func(c *Config, v bool) { cronBlock(c).Enabled = v }),
+
+	intSetting("cron.maxSchedules", "Subsystems", "Max schedules",
+		"Upper bound on concurrently registered cron entries.",
+		ApplyNextSession, 1, 512,
+		func(c *Config) int { return cronBlock(c).MaxSchedules },
+		func(c *Config, v int) { cronBlock(c).MaxSchedules = v }),
+
+	boolSetting("cron.allowInterrupt", "Subsystems", "Allow cron interrupt",
+		"Permit a fired schedule to cancel an in-flight turn. Off queues it instead.",
+		ApplyNextSession,
+		func(c *Config) bool { return cronBlock(c).AllowInterrupt },
+		func(c *Config, v bool) { cronBlock(c).AllowInterrupt = v }),
+
+	boolSetting("workflows.enabled", "Subsystems", "Workflows",
+		"Let the agent run codified multi-step workflow definitions.",
+		ApplyNextSession,
+		func(c *Config) bool { return workflowsBlock(c).Enabled },
+		func(c *Config, v bool) { workflowsBlock(c).Enabled = v }),
+
+	intSetting("workflows.maxConcurrent", "Subsystems", "Max concurrent workflows",
+		"Upper bound on simultaneously running workflow instances.",
+		ApplyNextSession, 1, 64,
+		func(c *Config) int { return workflowsBlock(c).MaxConcurrent },
+		func(c *Config, v int) { workflowsBlock(c).MaxConcurrent = v }),
+
+	// Notifications exposes only the master switch. The three per-event
+	// toggles cannot currently be persisted as false — see the note on
+	// TestNotificationPerEventTogglesCannotPersistFalse — so surfacing them
+	// would mean shipping a control that silently reverts.
+	boolSetting("notifications.enabled", "Subsystems", "Desktop notifications",
+		"Notify on turn end, questions, and permission prompts.",
+		ApplyNextSession,
+		func(c *Config) bool { return notificationsBlock(c).Enabled },
+		func(c *Config, v bool) { notificationsBlock(c).Enabled = v }),
+}
+
+// settingKeys returns every registered key, sorted. Test and diagnostic
+// helper; the dialog iterates sections instead.
+func settingKeys() []string {
+	out := make([]string, 0, len(settingsRegistry))
+	for _, s := range settingsRegistry {
+		out = append(out, s.Key)
+	}
+	sort.Strings(out)
+	return out
+}

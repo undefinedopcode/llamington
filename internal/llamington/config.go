@@ -13,11 +13,18 @@ import (
 // package). These aliases keep the TUI code reading naturally while the one
 // source of truth lives in config.
 type (
-	Config         = config.Config
-	ModelConfig    = config.ModelConfig
-	RAGConfig      = config.RAGConfig
-	AutoModeConfig = config.AutoModeConfig
-	TUIConfig      = config.TUIConfig
+	Config              = config.Config
+	ModelConfig         = config.ModelConfig
+	RAGConfig           = config.RAGConfig
+	AutoModeConfig      = config.AutoModeConfig
+	TUIConfig           = config.TUIConfig
+	MemoryConfig        = config.MemoryConfig
+	BrowserConfig       = config.BrowserConfig
+	VisionProxyConfig   = config.VisionProxyConfig
+	ArtifactsConfig     = config.ArtifactsConfig
+	CronConfig          = config.CronConfig
+	WorkflowsConfig     = config.WorkflowsConfig
+	NotificationsConfig = config.NotificationsConfig
 )
 
 // LoadConfig loads the unified configuration for the TUI, applying the legacy

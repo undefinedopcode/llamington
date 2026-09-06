@@ -900,29 +900,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.bannerShown = true
 			m.messages = append(m.messages, m.bannerMessage())
 			// Add client-side commands immediately so /exit works even if connection fails
-			m.commands = append(m.commands,
-				acp.SlashCommand{
-					Name:        "theme",
-					Description: "Change UI theme",
-					Args:        "<name>",
-				},
-				acp.SlashCommand{
-					Name:        "exit",
-					Description: "Quit llamington",
-				},
-				acp.SlashCommand{
-					Name:        "plan",
-					Description: "Open the plan dialog",
-				},
-				acp.SlashCommand{
-					Name:        "help",
-					Description: "Show keys, gestures and commands",
-				},
-				acp.SlashCommand{
-					Name:        "mouse",
-					Description: "Toggle mouse reporting (off restores native text selection)",
-				},
-			)
+			m.commands = append(m.commands, offlineClientCommands()...)
 		}
 		m.viewport.SetContent(m.renderChat())
 
@@ -941,33 +919,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			})
 		}
 		// Add client-side commands that require a connection
-		m.commands = append(m.commands,
-			acp.SlashCommand{
-				Name:        "prompt",
-				Description: "Edit system prompt",
-			},
-			acp.SlashCommand{
-				Name:        "resume",
-				Description: "Resume a previous session",
-			},
-			acp.SlashCommand{
-				Name:        "tasks",
-				Description: "Show background tasks",
-			},
-			acp.SlashCommand{
-				Name:        "workflows",
-				Description: "Show workflow instances",
-			},
-			acp.SlashCommand{
-				Name:        "artifacts",
-				Description: "Browse artifacts created by the agent",
-			},
-			acp.SlashCommand{
-				Name:        "permissions",
-				Description: "List or clear saved permission rules",
-				Args:        "[clear]",
-			},
-		)
+		m.commands = append(m.commands, connectedClientCommands()...)
 		// Sort commands alphabetically
 		sort.Slice(m.commands, func(i, j int) bool {
 			return m.commands[i].Name < m.commands[j].Name
@@ -1323,19 +1275,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.sessionID = msg.SessionID
 		m.connected = true
 		m.commands = m.client.Commands() // Refresh commands for new connection
-		// Re-add client-side commands
-		m.commands = append(m.commands,
-			acp.SlashCommand{Name: "theme", Description: "Change UI theme", Args: "<name>"},
-			acp.SlashCommand{Name: "exit", Description: "Quit llamington"},
-			acp.SlashCommand{Name: "help", Description: "Show keys, gestures and commands"},
-			acp.SlashCommand{Name: "mouse", Description: "Toggle mouse reporting (off restores native text selection)"},
-			acp.SlashCommand{Name: "prompt", Description: "Edit system prompt"},
-			acp.SlashCommand{Name: "resume", Description: "Resume a previous session"},
-			acp.SlashCommand{Name: "tasks", Description: "Show background tasks"},
-			acp.SlashCommand{Name: "workflows", Description: "Show workflow instances"},
-			acp.SlashCommand{Name: "artifacts", Description: "Browse artifacts created by the agent"},
-			acp.SlashCommand{Name: "permissions", Description: "List or clear saved permission rules", Args: "[clear]"},
-		)
+		// Re-add client-side commands. The reassignment above dropped the ones
+		// the banner added, so both halves have to come back, not just the
+		// connected ones.
+		m.commands = append(m.commands, offlineClientCommands()...)
+		m.commands = append(m.commands, connectedClientCommands()...)
 		for _, cc := range m.customCommands {
 			m.commands = append(m.commands, acp.SlashCommand{
 				Name: cc.Name, Description: cc.Description, Args: cc.Args,
@@ -1389,6 +1333,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// failure reason — and schedule it to clear.
 		m.copyFlash = msg.Text
 		cmds = append(cmds, m.scheduleCopyFlashClear())
+
+	case settingsDetectMsg:
+		// Provider detection finished off-thread. Merge, save, and report in
+		// the toast slot the settings dialog already uses.
+		cmds = append(cmds, m.flash(m.applyDetection(msg.proposal)))
 
 	case CopyFlashClearMsg:
 		// Clear the transient confirmation. Don't overwrite a newer flash

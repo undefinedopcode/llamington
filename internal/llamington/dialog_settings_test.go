@@ -10,6 +10,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/undefinedopcode/ollama-acp/internal/config"
+	"github.com/undefinedopcode/ollama-acp/internal/modeldetect"
 )
 
 // settingsTestModel is a model with the settings dialog open at the section
@@ -1303,5 +1306,179 @@ func TestSettingsEditorRejectsBadFloat(t *testing.T) {
 		if got := s.Get(m.config).(float64); got != before {
 			t.Errorf("%q: value changed to %v despite being rejected", tc.typed, got)
 		}
+	}
+}
+
+// --- step 7: provider detection ----------------------------------------
+
+// TestSettingsModelsSectionLeadsWithDetect checks the Models section exists,
+// is first, and shows how many models are configured.
+func TestSettingsModelsSectionLeadsWithDetect(t *testing.T) {
+	sections := settingSections()
+	if len(sections) == 0 || sections[0] != "Models" {
+		t.Fatalf("first section is %v, want Models", sections)
+	}
+	s, ok := settingByKey("models.detect")
+	if !ok {
+		t.Fatal("models.detect is not registered")
+	}
+	if s.Kind != KindAction {
+		t.Errorf("models.detect is a %s, want an action", s.Kind)
+	}
+
+	m := settingsTestModel(t)
+	m.config.Models = []ModelConfig{{Name: "a"}, {Name: "b"}}
+	if got := s.FormatValue(m.config); got != "2 configured" {
+		t.Errorf("status is %q, want %q", got, "2 configured")
+	}
+	m.config.Models = []ModelConfig{{Name: "a"}}
+	if got := s.FormatValue(m.config); got != "1 configured" {
+		t.Errorf("status is %q, want %q", got, "1 configured")
+	}
+}
+
+// TestActionRowIsNotAValue checks an action is excluded from the value-editing
+// paths: it cannot be set, cycled or reset, and it never counts as "changed".
+func TestActionRowIsNotAValue(t *testing.T) {
+	s, _ := settingByKey("models.detect")
+	if s.Editable() {
+		t.Error("an action reports itself editable")
+	}
+	if err := s.Set(FinalizedDefaults(), "anything"); err == nil {
+		t.Error("an action accepted a written value")
+	}
+
+	// The section summary must not call itself changed just because models
+	// happen to be configured.
+	cfg := FinalizedDefaults()
+	cfg.Models = []ModelConfig{{Name: "x"}, {Name: "y"}}
+	if !s.IsDefault(cfg) {
+		t.Error("an action reports itself as changed from default")
+	}
+	if n := changedInSection(cfg, "Models"); n != 0 {
+		t.Errorf("Models section reports %d changed settings, want 0", n)
+	}
+}
+
+// TestSettingsDetectRunsOffThread checks Enter on the action starts detection
+// as a Cmd rather than probing inside Update, which would freeze the TUI for
+// as long as the network took.
+func TestSettingsDetectRunsOffThread(t *testing.T) {
+	m := settingsTestModel(t)
+	m = openAt(t, m, "models.detect")
+
+	mm, cmd := m.settingsDialog.Update(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = mm.(Model)
+
+	if !m.settingsDialog.detecting {
+		t.Error("the dialog does not report detection in flight")
+	}
+	if cmd == nil {
+		t.Fatal("Enter on the action returned no command to run")
+	}
+	if !strings.Contains(m.copyFlash, "probing") {
+		t.Errorf("no progress toast (copyFlash=%q)", m.copyFlash)
+	}
+
+	// The row says so too, rather than still showing the model count.
+	out := ansi.Strip(m.settingsDialog.Render(m))
+	if !strings.Contains(out, "probing") {
+		t.Errorf("the row does not show detection running:\n%s", out)
+	}
+
+	// A second Enter must not start a concurrent probe.
+	mm, _ = m.settingsDialog.Update(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = mm.(Model)
+	if !strings.Contains(m.copyFlash, "already running") {
+		t.Errorf("a second Enter did not refuse (copyFlash=%q)", m.copyFlash)
+	}
+}
+
+// TestApplyDetectionMergesAndSaves drives the completion path with a
+// synthesised proposal, so the merge is tested without touching the network.
+func TestApplyDetectionMergesAndSaves(t *testing.T) {
+	m := settingsTestModel(t)
+	m = openAt(t, m, "models.detect")
+	m.settingsDialog.detecting = true
+
+	// A config that has never been written is not empty: LoadTUI synthesises
+	// one models[] entry from the default model spec. Apply drops that
+	// placeholder rather than leaving it to shadow a real detected entry, so
+	// the count afterwards is the proposal's, not the proposal's plus one.
+	if len(m.config.Models) != 1 || m.config.Models[0].Model != config.DefaultModel {
+		t.Fatalf("expected a single synthesised placeholder, got %+v", m.config.Models)
+	}
+
+	p := modeldetect.Proposal{Models: []ModelConfig{
+		{Name: "probed-a", Model: "ollama:probed-a"},
+		{Name: "probed-b", Model: "ollama:probed-b"},
+	}}
+	note := m.applyDetection(p)
+
+	if m.settingsDialog.detecting {
+		t.Error("detection still reports as in flight after completing")
+	}
+	if !strings.Contains(note, "added 2") {
+		t.Errorf("note is %q, want it to report 2 added", note)
+	}
+	if got := len(m.config.Models); got != 2 {
+		t.Errorf("config has %d models, want the 2 detected ones", got)
+	}
+	for _, mc := range m.config.Models {
+		if mc.Model == config.DefaultModel {
+			t.Error("the placeholder entry survived and now shadows a detected model")
+		}
+	}
+
+	reloaded, err := LoadConfig(m.config.ConfigPath())
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if got := len(reloaded.Models); got != 2 {
+		t.Errorf("on disk %d models, want 2", got)
+	}
+
+	// Re-applying the same proposal adds nothing: existing entries are never
+	// clobbered, so this is safe to run repeatedly on a tuned config.
+	if note := m.applyDetection(p); !strings.Contains(note, "already configured") {
+		t.Errorf("re-running detection reported %q, want it to be a no-op", note)
+	}
+	if got := len(m.config.Models); got != 2 {
+		t.Errorf("re-running detection changed the model count to %d", got)
+	}
+}
+
+// TestApplyDetectionHandlesNothingFound checks an empty proposal is reported
+// rather than silently doing nothing.
+func TestApplyDetectionHandlesNothingFound(t *testing.T) {
+	m := settingsTestModel(t)
+	m.settingsDialog.detecting = true
+
+	note := m.applyDetection(modeldetect.Proposal{})
+	if !strings.Contains(note, "no providers found") {
+		t.Errorf("note is %q, want it to say nothing was found", note)
+	}
+	if m.settingsDialog.detecting {
+		t.Error("an empty result left detection reporting as in flight")
+	}
+}
+
+// TestSettingsDetectMsgIsHandled checks the completion message is wired into
+// the update loop; without that the probe would run and its result vanish.
+func TestSettingsDetectMsgIsHandled(t *testing.T) {
+	m := settingsTestModel(t)
+	m = openAt(t, m, "models.detect")
+	m.settingsDialog.detecting = true
+
+	mm, _ := m.Update(settingsDetectMsg{proposal: modeldetect.Proposal{
+		Models: []ModelConfig{{Name: "probed", Model: "ollama:probed"}},
+	}})
+	m = mm.(Model)
+
+	if m.settingsDialog.detecting {
+		t.Error("the update loop did not clear the in-flight flag")
+	}
+	if !strings.Contains(m.copyFlash, "added 1") {
+		t.Errorf("the result was not reported (copyFlash=%q)", m.copyFlash)
 	}
 }

@@ -1,13 +1,17 @@
 package llamington
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/undefinedopcode/ollama-acp/internal/modeldetect"
 )
 
 // SettingsDialog browses and edits the curated setting registry in
@@ -41,6 +45,10 @@ type SettingsDialog struct {
 	// buffer. It replaces the help line while it is set, so the reason a
 	// value was refused is shown where the user is already looking.
 	editErr string
+
+	// detecting is set while provider detection is in flight, so the row can
+	// say so and a second Enter cannot start a concurrent probe.
+	detecting bool
 }
 
 // showSettingsDialog opens the settings browser at the section list.
@@ -152,6 +160,70 @@ func (d *SettingsDialog) reset(m Model) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.listenForMessages(), clear)
 	}
 	return d.commit(m, s, s.DefaultValue())
+}
+
+// runAction performs an action row. Switched on Key, the same shape as
+// applyLiveSetting, so the registry stays free of behaviour.
+func (d *SettingsDialog) runAction(m Model, s Setting) (tea.Model, tea.Cmd) {
+	switch s.Key {
+	case "models.detect":
+		if d.detecting {
+			clear := m.flash("detection already running")
+			return m, tea.Batch(m.listenForMessages(), clear)
+		}
+		d.detecting = true
+		clear := m.flash("probing providers…")
+		return m, tea.Batch(m.listenForMessages(), clear, detectProvidersCmd())
+	}
+	return m, m.listenForMessages()
+}
+
+// settingsDetectMsg carries the result of a provider detection run back to the
+// update loop.
+type settingsDetectMsg struct {
+	proposal modeldetect.Proposal
+}
+
+// detectProvidersDeadline bounds a detection run. Detection is several network
+// probes in parallel and normally finishes in well under a second; the bound
+// is for the case where one provider's endpoint is black-holed, so the row
+// cannot be left saying "probing…" forever.
+const detectProvidersDeadline = 30 * time.Second
+
+// detectProvidersCmd runs detection off the UI thread. Probing reaches the
+// local daemon and the network, so it must not run inside Update — a
+// second-long freeze of the whole TUI is exactly what a Cmd exists to avoid.
+func detectProvidersCmd() tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), detectProvidersDeadline)
+		defer cancel()
+		return settingsDetectMsg{proposal: modeldetect.Propose(modeldetect.DetectAll(ctx, true))}
+	}
+}
+
+// applyDetection merges a finished detection into the config and saves it.
+// Returns the line to show the user.
+//
+// Existing entries are never overwritten by Apply, so re-running this on a
+// tuned config only adds what is genuinely new.
+func (m *Model) applyDetection(p modeldetect.Proposal) string {
+	if m.settingsDialog != nil {
+		m.settingsDialog.detecting = false
+	}
+	if m.config == nil {
+		return "no config loaded"
+	}
+	if p.Empty() {
+		return "no providers found"
+	}
+	added := p.Apply(m.config)
+	if added == 0 {
+		return fmt.Sprintf("all %d detected model(s) are already configured", len(p.Models))
+	}
+	if err := m.config.Save(); err != nil {
+		return fmt.Sprintf("added %d model(s) but NOT SAVED: %v", added, err)
+	}
+	return fmt.Sprintf("added %d model(s) — pick one with Ctrl+O", added)
 }
 
 // beginEdit opens the inline editor on a setting, seeded with its current
@@ -360,6 +432,8 @@ func (d *SettingsDialog) activate(m Model) (tea.Model, tea.Cmd) {
 		case KindInt, KindFloat, KindString:
 			d.beginEdit(s, m.config)
 			return m, m.listenForMessages()
+		case KindAction:
+			return d.runAction(m, s)
 		default:
 			return d.cycle(m, +1)
 		}
@@ -469,7 +543,14 @@ func settingRowText(s Setting, c *Config, inner int) string {
 	labelW, valueW, scopeW := settingsColumns(inner)
 	row := padOrTrunc(s.Label, labelW) + strings.Repeat(" ", settingsColGap) + padOrTrunc(s.FormatValue(c), valueW)
 	if scopeW > 0 {
-		row += strings.Repeat(" ", settingsColGap) + padOrTrunc(s.Scope.String(), scopeW)
+		// An action carries no badge: it is not a value that takes effect at
+		// some later point, so claiming a scope for it would be noise at
+		// best and a lie at worst.
+		badge := ""
+		if s.Kind != KindAction {
+			badge = s.Scope.String()
+		}
+		row += strings.Repeat(" ", settingsColGap) + padOrTrunc(badge, scopeW)
 	}
 	return row
 }
@@ -478,9 +559,13 @@ func settingRowText(s Setting, c *Config, inner int) string {
 // many settings it holds and how many of those differ from the default.
 func sectionRowText(section string, c *Config, inner int) string {
 	n := len(settingsIn(section))
-	meta := fmt.Sprintf("%d settings", n)
+	noun := "settings"
+	if n == 1 {
+		noun = "setting"
+	}
+	meta := fmt.Sprintf("%d %s", n, noun)
 	if changed := changedInSection(c, section); changed > 0 {
-		meta = fmt.Sprintf("%d settings · %d changed", n, changed)
+		meta = fmt.Sprintf("%d %s · %d changed", n, noun, changed)
 	}
 	labelW := inner - lipgloss.Width(meta) - settingsColGap
 	if labelW < 4 {
@@ -513,6 +598,9 @@ func (d *SettingsDialog) Render(m Model) string {
 		list := settingsIn(d.Section)
 		for i := w.Start; i < w.End && i < len(list); i++ {
 			text := settingRowText(list[i], m.config, inner)
+			if d.detecting && list[i].Key == "models.detect" {
+				text = actionRowText(list[i], "probing…", inner)
+			}
 			if d.editing != "" && d.editing == list[i].Key {
 				text = editRowText(list[i], d.buffer, inner)
 			}
@@ -561,6 +649,8 @@ func (d *SettingsDialog) hint() string {
 		return "[Space] Toggle  [r] Reset  [←/Esc] Back"
 	case KindEnum:
 		return "[Space/[/]] Cycle  [r] Reset  [←/Esc] Back"
+	case KindAction:
+		return "[Enter] Run  [←/Esc] Back"
 	case KindSecret:
 		return "[←/Esc] Back  (not editable here)"
 	default:
@@ -590,6 +680,17 @@ func (d *SettingsDialog) footerLine(m Model) string {
 		return s.Key + " — " + s.rangeText()
 	}
 	return s.Key + " — " + s.Help
+}
+
+// actionRowText renders an action row with a transient status in place of its
+// usual one, for reporting work in flight.
+func actionRowText(s Setting, status string, inner int) string {
+	labelW, valueW, scopeW := settingsColumns(inner)
+	field := valueW + scopeW
+	if scopeW > 0 {
+		field += settingsColGap
+	}
+	return padOrTrunc(s.Label, labelW) + strings.Repeat(" ", settingsColGap) + padOrTrunc(status, field)
 }
 
 // editRowText renders a row whose value column is the inline editor: the

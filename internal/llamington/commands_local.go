@@ -286,6 +286,40 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 	}
 }
 
+// offlineClientCommands are the client-side commands that work before (and
+// without) a connection to the agent: they only touch TUI state. They are
+// advertised as soon as the banner is drawn.
+//
+// This and connectedClientCommands exist so the picker's client-side list has
+// one definition. It used to be spelled out at each of the three sites that
+// build m.commands, and a command added to two of them silently vanished from
+// the picker at the third — /settings never appeared at all, and /plan
+// disappeared after a model switch.
+func offlineClientCommands() []acp.SlashCommand {
+	return []acp.SlashCommand{
+		{Name: "theme", Description: "Change UI theme", Args: "<name>"},
+		{Name: "exit", Description: "Quit llamington"},
+		{Name: "plan", Description: "Open the plan dialog"},
+		{Name: "help", Description: "Show keys, gestures and commands"},
+		{Name: "mouse", Description: "Toggle mouse reporting (off restores native text selection)"},
+		{Name: "settings", Description: "Browse and edit llamington settings"},
+	}
+}
+
+// connectedClientCommands are the client-side commands that need a live
+// session — they query the server or act on it — and so are only advertised
+// once the connection lands.
+func connectedClientCommands() []acp.SlashCommand {
+	return []acp.SlashCommand{
+		{Name: "prompt", Description: "Edit system prompt"},
+		{Name: "resume", Description: "Resume a previous session"},
+		{Name: "tasks", Description: "Show background tasks"},
+		{Name: "workflows", Description: "Show workflow instances"},
+		{Name: "artifacts", Description: "Browse artifacts created by the agent"},
+		{Name: "permissions", Description: "List or clear saved permission rules", Args: "[clear]"},
+	}
+}
+
 // knownCommand reports whether a command name (without the leading "/") is one
 // the picker advertises — either a client-side command handled in
 // handleClientCommand, a server-side one from the initialize response, or a

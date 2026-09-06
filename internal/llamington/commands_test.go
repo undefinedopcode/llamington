@@ -365,3 +365,55 @@ func TestKnownCommand_CoversAdvertisedClientCommands(t *testing.T) {
 		}
 	}
 }
+
+// TestClientCommandsAreAdvertised guards the other direction, the one that has
+// actually bitten: a command dispatched by handleClientCommand and accepted by
+// knownCommand still has to appear in the picker's list, or it only works when
+// typed out in full. Aliases are deliberately not advertised — one name per
+// behaviour in the picker.
+func TestClientCommandsAreAdvertised(t *testing.T) {
+	aliases := map[string]bool{
+		"quit":     true, // exit
+		"config":   true, // settings
+		"sessions": true, // resume
+		"image":    true, // attaches a file; not a picker entry
+	}
+	advertised := map[string]bool{}
+	for _, c := range append(offlineClientCommands(), connectedClientCommands()...) {
+		advertised[c.Name] = true
+	}
+	// The names knownCommand's client-side switch accepts.
+	for _, name := range []string{
+		"exit", "quit", "help", "mouse", "theme", "image", "tasks", "workflows",
+		"artifacts", "settings", "config", "resume", "sessions", "permissions",
+		"prompt", "plan",
+	} {
+		if aliases[name] {
+			continue
+		}
+		if !advertised[name] {
+			t.Errorf("client command %q is dispatched but missing from the command picker", name)
+		}
+	}
+}
+
+// TestOfflineClientCommandsSurviveModelSwitch pins the reason
+// offlineClientCommands exists: ModelSwitchedMsg reassigns m.commands from the
+// new client, so the offline half must be re-added there too. The two lists
+// are also disjoint — a name in both would show up twice in the picker.
+func TestOfflineClientCommandsSurviveModelSwitch(t *testing.T) {
+	seen := map[string]bool{}
+	for _, c := range offlineClientCommands() {
+		seen[c.Name] = true
+	}
+	for _, c := range connectedClientCommands() {
+		if seen[c.Name] {
+			t.Errorf("command %q is in both the offline and connected lists", c.Name)
+		}
+	}
+	for _, name := range []string{"theme", "exit", "plan", "help", "mouse", "settings"} {
+		if !seen[name] {
+			t.Errorf("offlineClientCommands is missing %q", name)
+		}
+	}
+}

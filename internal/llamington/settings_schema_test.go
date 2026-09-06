@@ -114,7 +114,7 @@ func TestGetKindAgreement(t *testing.T) {
 			_, ok = v.(int)
 		case KindFloat:
 			_, ok = v.(float64)
-		case KindEnum, KindString, KindSecret:
+		case KindEnum, KindString, KindSecret, KindAction:
 			_, ok = v.(string)
 		}
 		if !ok {
@@ -669,6 +669,11 @@ func TestFormatValue(t *testing.T) {
 // Appearance section is the only live one, and nothing else claims to be.
 func TestScopeBadges(t *testing.T) {
 	for _, s := range settingsRegistry {
+		if s.Kind == KindAction {
+			// Actions are not values and carry no badge; settingRowText
+			// leaves the column blank for them.
+			continue
+		}
 		if s.Scope == ApplyLive && s.Section != "Appearance" {
 			t.Errorf("%s: claims ApplyLive outside Appearance; only TUI render state applies live", s.Key)
 		}

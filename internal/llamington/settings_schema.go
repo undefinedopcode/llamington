@@ -48,6 +48,12 @@ const (
 	// KindSecret is an API key. Displayed masked and never editable from the
 	// TUI — see the note on secretSetting.
 	KindSecret
+	// KindAction is not a value at all: the row runs something when
+	// activated, and its "value" column shows the current state that action
+	// would change. It rides on the Setting shape so an action row gets the
+	// list layout, navigation and mouse handling for free rather than needing
+	// a parallel kind of row.
+	KindAction
 )
 
 // String renders the kind for diagnostics and tests.
@@ -65,6 +71,8 @@ func (k SettingKind) String() string {
 		return "string"
 	case KindSecret:
 		return "secret"
+	case KindAction:
+		return "action"
 	}
 	return "unknown"
 }
@@ -157,6 +165,12 @@ func (s Setting) DefaultValue() any {
 // IsDefault reports whether the config's current value is the default one. The
 // dialog uses this for the "N changed" count on a section row.
 func (s Setting) IsDefault(c *Config) bool {
+	if s.Kind == KindAction {
+		// An action has no value, so it can never be "changed". Without this
+		// the Models row would count itself as customised the moment a model
+		// was configured, which is not what the section's summary means.
+		return true
+	}
 	return s.Get(c) == s.DefaultValue()
 }
 
@@ -165,9 +179,11 @@ func (s Setting) Reset(c *Config) error {
 	return s.Set(c, s.DefaultValue())
 }
 
-// Editable reports whether the setting can be changed from the dialog.
+// Editable reports whether the setting holds a value the dialog can change.
+// An action is not editable in this sense even though activating it does
+// something — there is no value to set, cycle or reset.
 func (s Setting) Editable() bool {
-	return s.Kind != KindSecret
+	return s.Kind != KindSecret && s.Kind != KindAction
 }
 
 // --- section accessors -------------------------------------------------
@@ -469,6 +485,23 @@ func enumSetting(key, section, label, help string, scope ApplyScope, options []s
 	}
 }
 
+// actionSetting builds a row that does something rather than holding a value.
+//
+// status supplies the value column: what the action would change, so the row
+// says why you might press it. The behaviour itself lives in the dialog,
+// switched on Key the same way applyLiveSetting is — keeping this file pure
+// data and free of any dependency on the dialog.
+func actionSetting(key, section, label, help string, status func(*Config) string) Setting {
+	return Setting{
+		Key: key, Section: section, Label: label, Help: help,
+		Kind: KindAction, Scope: ApplyLive,
+		Get: func(c *Config) any { return status(c) },
+		Set: func(_ *Config, _ any) error {
+			return fmt.Errorf("%s is an action, not a value", key)
+		},
+	}
+}
+
 // secretSetting is a read-only, masked view of an API key.
 //
 // Editing is deliberately refused rather than merely discouraged. A TUI text
@@ -523,6 +556,8 @@ func (s Setting) FormatValue(c *Config) string {
 		return fmt.Sprintf("%d", v.(int))
 	case KindFloat:
 		return formatFloat(v.(float64))
+	case KindAction:
+		return v.(string)
 	default:
 		if str, _ := v.(string); str == "" {
 			return "(auto)"
@@ -534,6 +569,21 @@ func (s Setting) FormatValue(c *Config) string {
 // --- the registry ------------------------------------------------------
 
 var settingsRegistry = []Setting{
+	// Models. Model entries themselves are not edited here — detection
+	// already knows how to probe, propose and merge without clobbering what
+	// is configured, so this offers that rather than a worse hand-rolled
+	// editor. See internal/modeldetect.
+	actionSetting("models.detect", "Models", "Detect providers…",
+		"Probe for reachable providers and add any models that are missing from your config.",
+		func(c *Config) string {
+			switch n := len(c.Models); n {
+			case 1:
+				return "1 configured"
+			default:
+				return fmt.Sprintf("%d configured", n)
+			}
+		}),
+
 	// Appearance — the only genuinely live section: these are TUI render
 	// state, applied through the same entry points /theme already uses.
 	// An unset theme resolves to the default palette in themeFor, so Get

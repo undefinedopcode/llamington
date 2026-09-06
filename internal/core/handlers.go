@@ -97,6 +97,7 @@ func (s *server) handleInitialize(ctx context.Context, params json.RawMessage) (
 				{Name: "auto", Description: "Show or toggle LLM auto-approval mode for bash", Args: "[on|off]"},
 				{Name: "vision", Description: "Show or toggle image-captioning proxy for non-vision models", Args: "[on|off]"},
 				{Name: "cron", Description: "List scheduled prompts for this session"},
+				{Name: "detect", Description: "Probe for available providers/models; 'save' adds them to config", Args: "[save]"},
 			},
 		},
 		AgentInfo: &acp.Implementation{

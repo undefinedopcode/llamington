@@ -62,6 +62,8 @@ func main() {
 	webuiAddr := flag.String("webui-addr", "127.0.0.1:0", "address for the web UI server (default: random port on localhost)")
 	webuiDev := flag.String("webui-dev", "", "serve web UI frontend from this directory instead of embedded (for development)")
 	continueFlag := flag.Bool("continue", false, "resume the most recent main-session transcript for this project on startup")
+	detect := flag.Bool("detect", false, "probe for available providers and models, then offer to add them to the config")
+	detectYes := flag.Bool("y", false, "answer yes to prompts (with -detect: save without confirming)")
 	flag.Parse()
 
 	if logFile := setupLogging(); logFile != nil {
@@ -76,6 +78,13 @@ func main() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to load config: %v\n", err)
 		os.Exit(1)
+	}
+
+	// -detect is a standalone mode: probe, report, offer to save, exit. It runs
+	// before any of the serving modes so it works regardless of how the rest of
+	// the flags are set.
+	if *detect {
+		os.Exit(runDetect(cfg, *detectYes))
 	}
 
 	// Determine working directory
@@ -105,6 +114,12 @@ func main() {
 	if *prompt != "" {
 		os.Exit(runOneShot(*prompt, *allowedTools, *maxTurns, cfg, workDir, externalMode, *acpPath))
 	}
+
+	// First run: a config with no models is unusable, so offer detection before
+	// the TUI takes the terminal. Reached only on the interactive path — the
+	// one-shot, MCP and web-UI modes above have already exited.
+	maybeFirstRunSetup(cfg, *configPath)
+	activeModel = cfg.ActiveModel()
 
 	// Interactive TUI path
 	teaChan := make(chan tea.Msg, 100)

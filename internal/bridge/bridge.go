@@ -26,6 +26,7 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/internal/cron"
 	"github.com/undefinedopcode/ollama-acp/internal/memory"
+	"github.com/undefinedopcode/ollama-acp/internal/modeldetect"
 	"github.com/undefinedopcode/ollama-acp/internal/notify"
 	"github.com/undefinedopcode/ollama-acp/internal/planner"
 	"github.com/undefinedopcode/ollama-acp/internal/rag"
@@ -128,8 +129,15 @@ type Bridge struct {
 	apiKey            string
 	contextSize       int
 	modelContextSizes map[string]int
-	ollamaKeepAlive   string
-	showAllTools      bool
+	// contextCatalog is the last-resort source for a model's context window,
+	// consulted only when the provider itself could not report one (notably
+	// OpenAI, whose listing endpoint carries no window at all). It is built
+	// lazily by contextCatalogOnce and caches to disk, so the network fetch
+	// behind it happens at most once a day rather than per session.
+	contextCatalog     *modeldetect.Catalog
+	contextCatalogOnce sync.Once
+	ollamaKeepAlive    string
+	showAllTools       bool
 	// models is the full selectable model list from the unified config, used
 	// by ListConfigModels / SwitchModel to list and switch across providers.
 	models           []config.ModelConfig
@@ -1195,25 +1203,7 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 		maxTurns = 300 // Default — high enough for complex multi-tool tasks
 	}
 
-	// Resolve context size: explicit global config > per-model override > auto-detect > default
-	ctxSize := b.contextSize
-	if ctxSize <= 0 {
-		if n, ok := b.modelContextSizes[b.model]; ok && n > 0 {
-			ctxSize = n
-			slog.Info("using per-model context size override", "model", b.model, "context_size", ctxSize)
-		}
-	}
-	if ctxSize <= 0 {
-		if sizer, ok := provider.(agent.ContextSizer); ok {
-			if detected := sizer.GetModelContextSize(b.model); detected > 0 {
-				ctxSize = detected
-				slog.Info("auto-detected context size", "model", b.model, "context_size", ctxSize)
-			}
-		}
-	}
-	if ctxSize <= 0 {
-		ctxSize = 32768
-	}
+	ctxSize := b.resolveContextSize(b.model, provider, b.contextSize)
 
 	opts := []agent.Option{
 		agent.WithModel(b.model),
@@ -3297,6 +3287,69 @@ func (b *Bridge) ListConfigModels() []config.ModelConfig {
 	return b.models
 }
 
+// SetConfigModels replaces the selectable model list. It exists so provider
+// detection can make newly written config entries switchable with /model
+// without requiring a restart.
+func (b *Bridge) SetConfigModels(models []config.ModelConfig) {
+	b.models = models
+}
+
+// catalogContextTimeout bounds the catalog lookup during session setup. The
+// result is cached to disk for a day, so this cost is paid once and only by a
+// model whose window nothing else could report.
+const catalogContextTimeout = 5 * time.Second
+
+// resolveContextSize determines the context window to give an agent, in
+// descending order of authority:
+//
+//  1. an explicit size from config (the per-model contextSize, or the global
+//     one for the session's default model);
+//  2. a modelContextSizes[] override;
+//  3. the provider itself, when it implements agent.ContextSizer — exact, and
+//     free, for Ollama;
+//  4. the model catalog, which covers providers that report no window at all
+//     (OpenAI) and the "claude:" aliases, for which no listing API exists;
+//  5. the blanket 32768 default.
+//
+// Tier 4 is why a detected config and a hand-written one behave the same: the
+// user need not have run detection for an OpenAI model to get a sane window.
+func (b *Bridge) resolveContextSize(model string, provider agent.Provider, explicit int) int {
+	if explicit > 0 {
+		return explicit
+	}
+	if n, ok := b.modelContextSizes[model]; ok && n > 0 {
+		slog.Info("using per-model context size override", "model", model, "context_size", n)
+		return n
+	}
+	if sizer, ok := provider.(agent.ContextSizer); ok {
+		if detected := sizer.GetModelContextSize(model); detected > 0 {
+			slog.Info("auto-detected context size", "model", model, "context_size", detected)
+			return detected
+		}
+	}
+	if n, conf := b.catalogContextSize(model); n > 0 {
+		slog.Info("context size from model catalog", "model", model, "context_size", n, "confidence", conf.String())
+		return n
+	}
+	slog.Info("context size unknown, using default", "model", model, "context_size", modeldetect.DefaultContextSize)
+	return modeldetect.DefaultContextSize
+}
+
+// catalogContextSize consults the shared model catalog, building it on first
+// use. Failures are silent by design: this is the tier before "give up".
+func (b *Bridge) catalogContextSize(model string) (int, modeldetect.Confidence) {
+	b.contextCatalogOnce.Do(func() {
+		b.contextCatalog = modeldetect.NewCatalog(nil, true)
+	})
+	if b.contextCatalog == nil {
+		return 0, modeldetect.ConfUnknown
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), catalogContextTimeout)
+	defer cancel()
+	n, conf, _ := b.contextCatalog.ContextSize(ctx, model)
+	return n, conf
+}
+
 // SwitchModel re-points the session's agent at a different model from the
 // config list. It resolves the matching config.ModelConfig (by Name or full
 // Model spec), rebuilds the provider (agent.NewProvider, or the Claude Code
@@ -3367,22 +3420,7 @@ func (b *Bridge) SwitchModel(sess *session.Session, modelSpec string) (string, e
 	// Swap the provider onto the existing agent, preserving history/tools.
 	if sess != nil {
 		if a := sess.Agent(); a != nil {
-			ctxSize := m.ContextSize
-			if ctxSize <= 0 {
-				if n, ok := b.modelContextSizes[m.Model]; ok && n > 0 {
-					ctxSize = n
-				}
-			}
-			if ctxSize <= 0 {
-				if sizer, ok := provider.(agent.ContextSizer); ok {
-					if detected := sizer.GetModelContextSize(m.Model); detected > 0 {
-						ctxSize = detected
-					}
-				}
-			}
-			if ctxSize <= 0 {
-				ctxSize = 32768
-			}
+			ctxSize := b.resolveContextSize(m.Model, provider, m.ContextSize)
 			a.SetModel(m.Model)
 			a.SetProvider(provider)
 			// Reset the context window to the new model's size.

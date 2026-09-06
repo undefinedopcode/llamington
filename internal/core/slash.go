@@ -10,6 +10,7 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/bridge"
 	"github.com/undefinedopcode/ollama-acp/internal/cron"
 	"github.com/undefinedopcode/ollama-acp/internal/memory"
+	"github.com/undefinedopcode/ollama-acp/internal/modeldetect"
 	"github.com/undefinedopcode/ollama-acp/internal/session"
 )
 
@@ -76,6 +77,7 @@ func (s *server) slashResult(ctx context.Context, sess *session.Session, text st
 		result += "  /cache          - Show prompt caching statistics (Anthropic only)\n"
 		result += "  /model [name]   - Show or switch model across all configured providers\n"
 		result += "  /models         - List all models from config (across providers)\n"
+		result += "  /detect [save]  - Probe for available providers/models; 'save' adds them to config\n"
 		result += "  /rag            - Show RAG status\n"
 		result += "  /rag reload     - Reload knowledge from LLAMINGTON.md\n"
 		result += "  /rag search <q> - Debug: search for matching fragments\n"
@@ -260,6 +262,13 @@ func (s *server) slashResult(ctx context.Context, sess *session.Session, text st
 				result = strings.TrimSuffix(result, "\n")
 			}
 		}
+
+	case "detect":
+		// Probe the machine for reachable providers and the models they expose.
+		// With no args this only reports — nothing is written until the user
+		// asks for it explicitly with "/detect save", which mirrors the
+		// first-run wizard's propose-then-confirm shape.
+		result = s.detectModels(ctx, len(args) > 0 && args[0] == "save")
 
 	case "time":
 		// Show current time
@@ -633,6 +642,50 @@ func visionProxyModel(cfg *acp.SessionVisionProxyConfig) string {
 		return "(unconfigured)"
 	}
 	return cfg.CaptionModel
+}
+
+// detectFn is the detection entry point, indirected so tests can stub out the
+// probing (which otherwise reaches the local daemon and the network).
+var detectFn = modeldetect.DetectAll
+
+// detectModels runs provider detection and renders the result. When save is
+// true the proposal is merged into the live config and persisted; existing
+// entries are never overwritten, so re-running it on a tuned config only adds
+// what is new. The freshly added models become selectable via /model without a
+// restart, because the bridge reads the same config slice.
+func (s *server) detectModels(ctx context.Context, save bool) string {
+	report := detectFn(ctx, true)
+	proposal := modeldetect.Propose(report)
+
+	out := modeldetect.FormatReport(report) + "\n" + modeldetect.FormatProposal(proposal)
+
+	if !save {
+		if !proposal.Empty() {
+			out += "\nNothing has been saved. Use /detect save to add these to your config."
+		}
+		return out
+	}
+
+	if s.engine == nil || s.engine.cfg == nil {
+		return out + "\nCannot save: no config loaded."
+	}
+	if proposal.Empty() {
+		return out + "\nNothing to save."
+	}
+
+	added := proposal.Apply(s.engine.cfg)
+	if added == 0 {
+		return out + "\nAll detected models are already in your config."
+	}
+	if err := s.engine.cfg.Save(); err != nil {
+		return out + fmt.Sprintf("\nSave failed: %v", err)
+	}
+	// Keep the bridge's selectable list in step with what was just written, so
+	// /models and /model see the new entries immediately.
+	if s.bridge != nil {
+		s.bridge.SetConfigModels(s.engine.cfg.Models)
+	}
+	return out + fmt.Sprintf("\nAdded %d model(s) to your config. Use /models to list them.", added)
 }
 
 // providerLabel extracts a short provider tag from a model spec for display in

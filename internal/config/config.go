@@ -551,10 +551,16 @@ type Config struct {
 	configPath string
 }
 
+// DefaultModel is the model a config falls back to when none is configured.
+// It is a guess about a machine we know nothing about, so callers that have
+// actually probed the machine (see internal/modeldetect) should treat an
+// untouched entry for it as a placeholder rather than a user choice.
+const DefaultModel = "ollama:granite4:latest"
+
 // DefaultConfig returns the default configuration.
 func DefaultConfig() *Config {
 	return &Config{
-		Model:         "ollama:granite4:latest",
+		Model:         DefaultModel,
 		TranscriptDir: "~/.ollama-acp/transcripts",
 		RAG: &RAGConfig{
 			Enabled:          true,
@@ -1023,6 +1029,15 @@ func (c *Config) ForModel(m ModelConfig) *Config {
 		cp.ContextSize = m.ContextSize
 	}
 	return &cp
+}
+
+// ConfigPath returns the file Save writes to. Useful for telling the user
+// exactly which file is about to change before they consent to it.
+func (c *Config) ConfigPath() string {
+	if c.configPath == "" {
+		return expandPath(TUIConfigPath())
+	}
+	return c.configPath
 }
 
 // Save persists the configuration to its canonical JSON file. A config loaded

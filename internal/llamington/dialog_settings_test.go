@@ -806,7 +806,7 @@ func TestSettingsEditorRejectsBadInput(t *testing.T) {
 
 	cases := []struct{ typed, wantErr string }{
 		{"abc", "not a number"},
-		{strconv.Itoa(s.Max + 1), "out of range"},
+		{strconv.Itoa(int(s.Max) + 1), "out of range"},
 		{"", "not a number"},
 	}
 	for _, tc := range cases {
@@ -966,7 +966,7 @@ func TestSettingsEditorRowsNeverWrap(t *testing.T) {
 		inner := m.dialogContentWidthCapped(dialogReferenceCap) - 2
 
 		for _, s := range settingsRegistry {
-			if s.Kind != KindInt && s.Kind != KindString {
+			if s.Kind != KindInt && s.Kind != KindFloat && s.Kind != KindString {
 				continue
 			}
 			for _, buf := range []string{"", "12", strings.Repeat("x", 200)} {
@@ -997,8 +997,8 @@ func TestSettingsEditorHintAndRange(t *testing.T) {
 	}
 	s, _ := settingByKey("rag.maxFragments")
 	footer := m.settingsDialog.footerLine(m)
-	if !strings.Contains(footer, strconv.Itoa(s.Min)) || !strings.Contains(footer, strconv.Itoa(s.Max)) {
-		t.Errorf("editor footer %q does not show the %d..%d range", footer, s.Min, s.Max)
+	if !strings.Contains(footer, s.rangeText()) {
+		t.Errorf("editor footer %q does not show the range %q", footer, s.rangeText())
 	}
 }
 
@@ -1242,6 +1242,66 @@ func TestSettingsAppearsInTheCheatsheet(t *testing.T) {
 	for _, want := range []string{"F2", "Ctrl+G", "settings"} {
 		if !strings.Contains(sheet, want) {
 			t.Errorf("cheatsheet does not mention %q", want)
+		}
+	}
+}
+
+// TestSettingsEditorCommitsFloat checks the inline editor parses a decimal,
+// writes it, and saves it — including through the float32 storage several of
+// these settings use.
+func TestSettingsEditorCommitsFloat(t *testing.T) {
+	m := settingsTestModel(t)
+	m = openAt(t, m, "rag.minSimilarity")
+	s, _ := settingByKey("rag.minSimilarity")
+
+	m = sendSettingsKey(t, m, tea.KeyEnter)
+	if m.settingsDialog.buffer != "0.4" {
+		t.Fatalf("editor seeded with %q, want the plain default %q", m.settingsDialog.buffer, "0.4")
+	}
+	m = sendSettingsKey(t, m, tea.KeyCtrlU)
+	m = typeInto(t, m, "0.72")
+	m = sendSettingsKey(t, m, tea.KeyEnter)
+
+	if got := s.Get(m.config).(float64); got != 0.72 {
+		t.Errorf("value is %v, want 0.72", got)
+	}
+	reloaded, err := LoadConfig(m.config.ConfigPath())
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if got := s.Get(reloaded).(float64); got != 0.72 {
+		t.Errorf("on disk %v, want 0.72 — float32 storage leaked its rounding", got)
+	}
+}
+
+// TestSettingsEditorRejectsBadFloat checks a non-numeric or out-of-range
+// decimal is refused the same way a bad integer is.
+func TestSettingsEditorRejectsBadFloat(t *testing.T) {
+	for _, tc := range []struct{ typed, wantErr string }{
+		{"nope", "not a number"},
+		{"1.5", "out of range"},
+		{"-0.2", "out of range"},
+	} {
+		m := settingsTestModel(t)
+		m = openAt(t, m, "rag.minSimilarity")
+		s, _ := settingByKey("rag.minSimilarity")
+		before := s.Get(m.config).(float64)
+
+		m = sendSettingsKey(t, m, tea.KeyEnter)
+		m = sendSettingsKey(t, m, tea.KeyCtrlU)
+		m = typeInto(t, m, tc.typed)
+		m = sendSettingsKey(t, m, tea.KeyEnter)
+
+		d := m.settingsDialog
+		if d.editing == "" {
+			t.Errorf("%q: editor closed on a rejected value", tc.typed)
+			continue
+		}
+		if !strings.Contains(d.editErr, tc.wantErr) {
+			t.Errorf("%q: editErr is %q, want it to mention %q", tc.typed, d.editErr, tc.wantErr)
+		}
+		if got := s.Get(m.config).(float64); got != before {
+			t.Errorf("%q: value changed to %v despite being rejected", tc.typed, got)
 		}
 	}
 }

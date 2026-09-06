@@ -162,6 +162,8 @@ func (d *SettingsDialog) beginEdit(s Setting, c *Config) {
 	switch s.Kind {
 	case KindInt:
 		d.buffer = strconv.Itoa(s.Get(c).(int))
+	case KindFloat:
+		d.buffer = formatFloat(s.Get(c).(float64))
 	default:
 		d.buffer = s.Get(c).(string)
 	}
@@ -210,13 +212,21 @@ func (d *SettingsDialog) commitEdit(m Model) (tea.Model, tea.Cmd) {
 	}
 
 	var v any = d.buffer
-	if s.Kind == KindInt {
+	switch s.Kind {
+	case KindInt:
 		n, err := strconv.Atoi(strings.TrimSpace(d.buffer))
 		if err != nil {
 			d.editErr = fmt.Sprintf("%q is not a number", d.buffer)
 			return m, m.listenForMessages()
 		}
 		v = n
+	case KindFloat:
+		f, err := strconv.ParseFloat(strings.TrimSpace(d.buffer), 64)
+		if err != nil {
+			d.editErr = fmt.Sprintf("%q is not a number", d.buffer)
+			return m, m.listenForMessages()
+		}
+		v = f
 	}
 
 	// Validate before closing, so a range failure lands in the editor rather
@@ -347,7 +357,7 @@ func (d *SettingsDialog) activate(m Model) (tea.Model, tea.Cmd) {
 			return m, m.listenForMessages()
 		}
 		switch s.Kind {
-		case KindInt, KindString:
+		case KindInt, KindFloat, KindString:
 			d.beginEdit(s, m.config)
 			return m, m.listenForMessages()
 		default:
@@ -576,8 +586,8 @@ func (d *SettingsDialog) footerLine(m Model) string {
 	if d.editing == s.Key && d.editErr != "" {
 		return "⚠ " + d.editErr
 	}
-	if d.editing == s.Key && s.Kind == KindInt {
-		return fmt.Sprintf("%s — %d to %d", s.Key, s.Min, s.Max)
+	if d.editing == s.Key && s.rangeText() != "" {
+		return s.Key + " — " + s.rangeText()
 	}
 	return s.Key + " — " + s.Help
 }

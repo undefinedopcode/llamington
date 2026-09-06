@@ -36,10 +36,18 @@ func otherValue(t *testing.T, s Setting, c *Config) any {
 		return !s.Get(c).(bool)
 	case KindInt:
 		cur := s.Get(c).(int)
-		if cur < s.Max {
+		if cur < int(s.Max) {
 			return cur + 1
 		}
 		return cur - 1
+	case KindFloat:
+		// A step that stays in range at either end, and is representable
+		// after the float32 round trip several of these make.
+		cur := s.Get(c).(float64)
+		if cur+0.05 <= s.Max {
+			return roundFloat(cur + 0.05)
+		}
+		return roundFloat(cur - 0.05)
 	case KindEnum:
 		cur := s.Get(c).(string)
 		for _, opt := range s.Enum {
@@ -78,8 +86,11 @@ func TestRegistryInvariants(t *testing.T) {
 		if s.Kind == KindEnum && len(s.Enum) < 2 {
 			t.Errorf("%s: enum needs at least two options, has %d", s.Key, len(s.Enum))
 		}
-		if s.Kind == KindInt && s.Min >= s.Max {
-			t.Errorf("%s: int range %d..%d is empty", s.Key, s.Min, s.Max)
+		if (s.Kind == KindInt || s.Kind == KindFloat) && s.Min >= s.Max {
+			t.Errorf("%s: %s range %v..%v is empty", s.Key, s.Kind, s.Min, s.Max)
+		}
+		if (s.Kind == KindInt || s.Kind == KindFloat) && s.rangeText() == "" {
+			t.Errorf("%s: numeric setting has no range text", s.Key)
 		}
 	}
 	if len(settingsRegistry) == 0 {
@@ -101,6 +112,8 @@ func TestGetKindAgreement(t *testing.T) {
 			_, ok = v.(bool)
 		case KindInt:
 			_, ok = v.(int)
+		case KindFloat:
+			_, ok = v.(float64)
 		case KindEnum, KindString, KindSecret:
 			_, ok = v.(string)
 		}
@@ -566,6 +579,65 @@ func TestSectionsCoverRegistry(t *testing.T) {
 	}
 }
 
+// TestFloatValuesSurviveFloat32Storage is the precision guard.
+//
+// Several of these settings live in float32 fields. Widening one back to
+// float64 reintroduces the representation error — 0.4 becomes
+// 0.4000000059604645 — which would show as noise in the value column and make
+// a setting sitting at its default compare unequal to that default. The
+// rounding in floatSetting is what hides the narrower storage; this pins it.
+func TestFloatValuesSurviveFloat32Storage(t *testing.T) {
+	s, ok := settingByKey("rag.minSimilarity")
+	if !ok {
+		t.Fatal("rag.minSimilarity is not registered")
+	}
+	cfg := FinalizedDefaults()
+
+	if got := s.Get(cfg).(float64); got != 0.4 {
+		t.Errorf("default reads back as %v, want exactly 0.4", got)
+	}
+	if got := s.FormatValue(cfg); got != "0.4" {
+		t.Errorf("default renders as %q, want \"0.4\"", got)
+	}
+	if !s.IsDefault(cfg) {
+		t.Error("the default value does not compare equal to itself")
+	}
+
+	for _, v := range []float64{0.05, 0.33, 0.7, 0.95, 1} {
+		if err := s.Set(cfg, v); err != nil {
+			t.Fatalf("Set(%v): %v", v, err)
+		}
+		if got := s.Get(cfg).(float64); got != v {
+			t.Errorf("set %v, read back %v", v, got)
+		}
+	}
+}
+
+// TestFloatRangeIsEnforced checks the bounds reject values outside them and
+// leave the config alone.
+func TestFloatRangeIsEnforced(t *testing.T) {
+	s, _ := settingByKey("rag.minSimilarity")
+	cfg := FinalizedDefaults()
+	before := s.Get(cfg)
+
+	for _, v := range []float64{-0.1, 1.5} {
+		if err := s.Set(cfg, v); err == nil {
+			t.Errorf("Set(%v) was accepted; range is %v..%v", v, s.Min, s.Max)
+		}
+	}
+	if got := s.Get(cfg); got != before {
+		t.Errorf("a rejected write changed the value to %v", got)
+	}
+	if err := s.Set(cfg, 1.0); err != nil {
+		t.Errorf("the inclusive upper bound was rejected: %v", err)
+	}
+	// An int is not a float: the kinds must not silently interconvert, or a
+	// caller could write 0 where 0.0 was meant and never learn of it.
+	if err := s.Set(cfg, 1); err == nil {
+		t.Error("an int was accepted for a float setting")
+	}
+}
+
 // TestFormatValue covers the display strings the dialog puts in the value
 // column.
 func TestFormatValue(t *testing.T) {
@@ -575,6 +647,9 @@ func TestFormatValue(t *testing.T) {
 		{"memory.autoRecall", "off"},
 		{"rag.maxFragments", "3"},
 		{"theme", "default"},
+		{"rag.minSimilarity", "0.4"},
+		{"memory.dedupSimilarity", "0.85"},
+		{"memory.halfLifeDays", "14"},
 		{"browser.headless", "(auto)"}, // empty enum member reads as auto
 		{"rag.embeddingApiKey", "(unset)"},
 	}

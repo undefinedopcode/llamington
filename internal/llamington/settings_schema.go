@@ -2,6 +2,8 @@ package llamington
 
 import (
 	"errors"
+	"math"
+	"strconv"
 
 	"fmt"
 	"github.com/undefinedopcode/ollama-acp/internal/config"
@@ -37,6 +39,10 @@ const (
 	KindEnum
 	// KindInt is a bounded integer, typed into an inline editor.
 	KindInt
+	// KindFloat is a bounded real number, typed into an inline editor. Used
+	// for the similarity thresholds and decay half-lives, where the useful
+	// range is fractional and an integer would be too coarse to tune with.
+	KindFloat
 	// KindString is free text, typed into an inline editor.
 	KindString
 	// KindSecret is an API key. Displayed masked and never editable from the
@@ -53,6 +59,8 @@ func (k SettingKind) String() string {
 		return "enum"
 	case KindInt:
 		return "int"
+	case KindFloat:
+		return "float"
 	case KindString:
 		return "string"
 	case KindSecret:
@@ -111,12 +119,16 @@ type Setting struct {
 	Kind SettingKind
 	// Enum is the permitted value set for KindEnum, in cycling order.
 	Enum []string
-	// Min and Max bound a KindInt, inclusive.
-	Min, Max int
+	// Min and Max bound a KindInt or KindFloat, inclusive. Held as float64
+	// for both so there is one range concept rather than two; the int
+	// constructor takes ints and widens them, so the registry still reads in
+	// whole numbers where that is what the setting means.
+	Min, Max float64
 	// Scope is when a change takes effect.
 	Scope ApplyScope
 
-	// Get reads the current value: a bool, string, or int matching Kind.
+	// Get reads the current value: a bool, string, int or float64 matching
+	// Kind.
 	Get func(*Config) any
 	// Set validates and writes a new value. It allocates any nil sub-struct
 	// it needs, and returns an error for a wrong type, an out-of-range int or
@@ -350,7 +362,7 @@ func intSetting(key, section, label, help string, scope ApplyScope, min, max int
 	get func(*Config) int, set func(*Config, int)) Setting {
 	return Setting{
 		Key: key, Section: section, Label: label, Help: help,
-		Kind: KindInt, Scope: scope, Min: min, Max: max,
+		Kind: KindInt, Scope: scope, Min: float64(min), Max: float64(max),
 		Get: func(c *Config) any { return get(c) },
 		Set: func(c *Config, v any) error {
 			n, ok := v.(int)
@@ -364,6 +376,58 @@ func intSetting(key, section, label, help string, scope ApplyScope, min, max int
 			return nil
 		},
 	}
+}
+
+// floatSetting builds a bounded real-valued setting.
+//
+// Get is wrapped in roundFloat because several of these live in float32
+// fields on the config. Widening a float32 back to float64 reintroduces the
+// representation error — 0.4 comes back as 0.4000000059604645 — which would
+// print as noise in the value column and make a setting at its default
+// compare unequal to that default. Rounding at the boundary makes the
+// narrower storage invisible to everything above it.
+func floatSetting(key, section, label, help string, scope ApplyScope, min, max float64,
+	get func(*Config) float64, set func(*Config, float64)) Setting {
+	return Setting{
+		Key: key, Section: section, Label: label, Help: help,
+		Kind: KindFloat, Scope: scope, Min: min, Max: max,
+		Get: func(c *Config) any { return roundFloat(get(c)) },
+		Set: func(c *Config, v any) error {
+			f, ok := v.(float64)
+			if !ok {
+				return fmt.Errorf("%s: want float64, got %T", key, v)
+			}
+			if f < min || f > max {
+				return fmt.Errorf("%s: %s out of range %s..%s", key, formatFloat(f), formatFloat(min), formatFloat(max))
+			}
+			set(c, roundFloat(f))
+			return nil
+		},
+	}
+}
+
+// roundFloat trims a float to six decimal places, which is finer than any of
+// these settings is tuned to and coarse enough to erase float32 round-trip
+// error.
+func roundFloat(v float64) float64 {
+	return math.Round(v*1e6) / 1e6
+}
+
+// formatFloat renders a float without trailing-zero noise: 0.4, 0.85, 14.
+func formatFloat(v float64) string {
+	return strconv.FormatFloat(v, 'g', -1, 64)
+}
+
+// rangeText describes a numeric setting's permitted range, for the editor's
+// help line.
+func (s Setting) rangeText() string {
+	switch s.Kind {
+	case KindInt:
+		return fmt.Sprintf("%d to %d", int(s.Min), int(s.Max))
+	case KindFloat:
+		return formatFloat(s.Min) + " to " + formatFloat(s.Max)
+	}
+	return ""
 }
 
 func stringSetting(key, section, label, help string, scope ApplyScope,
@@ -457,6 +521,8 @@ func (s Setting) FormatValue(c *Config) string {
 		return maskSecret(v.(string))
 	case KindInt:
 		return fmt.Sprintf("%d", v.(int))
+	case KindFloat:
+		return formatFloat(v.(float64))
 	default:
 		if str, _ := v.(string); str == "" {
 			return "(auto)"
@@ -575,6 +641,12 @@ var settingsRegistry = []Setting{
 		func(c *Config) int { return ragRead(c).ChunkSize },
 		func(c *Config, v int) { ragBlock(c).ChunkSize = v }),
 
+	floatSetting("rag.minSimilarity", "RAG", "Minimum similarity",
+		"Fragments scoring below this are not injected. Higher is stricter.",
+		ApplyNextSession, 0, 1,
+		func(c *Config) float64 { return float64(ragRead(c).MinSimilarity) },
+		func(c *Config, v float64) { ragBlock(c).MinSimilarity = float32(v) }),
+
 	intSetting("rag.embedConcurrency", "RAG", "Embed concurrency",
 		"Parallel embedding requests while indexing. Lower it if the endpoint rate-limits.",
 		ApplyNextSession, 1, 32,
@@ -609,6 +681,30 @@ var settingsRegistry = []Setting{
 		ApplyNextSession, 10, 100_000,
 		func(c *Config) int { return memoryRead(c).MaxEntries },
 		func(c *Config, v int) { memoryBlock(c).MaxEntries = v }),
+
+	floatSetting("memory.minSimilarity", "Memory", "Minimum similarity",
+		"Memories scoring below this are not recalled. Higher is stricter.",
+		ApplyNextSession, 0, 1,
+		func(c *Config) float64 { return float64(memoryRead(c).MinSimilarity) },
+		func(c *Config, v float64) { memoryBlock(c).MinSimilarity = float32(v) }),
+
+	floatSetting("memory.dedupSimilarity", "Memory", "Duplicate threshold",
+		"Above this, remembering something nudges you to update the existing entry instead.",
+		ApplyNextSession, 0, 1,
+		func(c *Config) float64 { return float64(memoryRead(c).DedupSimilarity) },
+		func(c *Config, v float64) { memoryBlock(c).DedupSimilarity = float32(v) }),
+
+	floatSetting("memory.halfLifeDays", "Memory", "Decay half-life (days)",
+		"Recency decay for episodes. Facts, preferences and decisions never decay.",
+		ApplyNextSession, 0.5, 365,
+		func(c *Config) float64 { return memoryRead(c).HalfLifeDays },
+		func(c *Config, v float64) { memoryBlock(c).HalfLifeDays = v }),
+
+	floatSetting("memory.taskHalfLifeDays", "Memory", "Task half-life (days)",
+		"The faster decay applied to task memories, which go stale quickly.",
+		ApplyNextSession, 0.5, 365,
+		func(c *Config) float64 { return memoryRead(c).TaskHalfLifeDays },
+		func(c *Config, v float64) { memoryBlock(c).TaskHalfLifeDays = v }),
 
 	// Browser — the CDP-driven Chrome subsystem.
 	boolSetting("browser.enabled", "Browser", "Enabled",
@@ -694,6 +790,12 @@ var settingsRegistry = []Setting{
 		ApplyNextSession, 0, 120_000,
 		func(c *Config) int { return autoModeRead(c).TimeoutMs },
 		func(c *Config, v int) { autoModeBlock(c).TimeoutMs = v }),
+
+	floatSetting("autoMode.allowConfidenceThreshold", "Auto-approval", "Confidence to auto-allow",
+		"The assessor must be at least this confident before a command is approved without asking.",
+		ApplyNextSession, 0, 1,
+		func(c *Config) float64 { return autoModeRead(c).AllowConfidenceThreshold },
+		func(c *Config, v float64) { autoModeBlock(c).AllowConfidenceThreshold = v }),
 
 	secretSetting("autoMode.assessorApiKey", "Auto-approval", "Assessor API key",
 		"Authenticates the assessor provider when it is not local.",

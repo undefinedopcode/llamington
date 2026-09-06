@@ -1021,3 +1021,165 @@ func TestSettingsEnterOnBoolAndEnumDoesNotOpenAnEditor(t *testing.T) {
 		}
 	}
 }
+
+// --- step 5: mouse -----------------------------------------------------
+
+// settingsRowY returns the screen row of a list index in the open dialog.
+func settingsRowY(m Model, idx int) int {
+	d := m.settingsDialog
+	w := m.listWindowOf(d.listState())
+	_, boxY := m.dialogOrigin(d, d.Render(m))
+	first := boxY + dialogContentTop + d.listState().HeaderRows
+	if w.Above > 0 {
+		first++
+	}
+	return first + (idx - w.Start)
+}
+
+// TestSettingsMouseHoverMovesCursor checks the highlight tracks the pointer,
+// which is what makes the list feel like a menu rather than a static panel.
+func TestSettingsMouseHoverMovesCursor(t *testing.T) {
+	m := settingsTestModel(t)
+	m.settingsDialog.Section = "RAG"
+
+	mm, _ := m.Update(tea.MouseMsg{
+		X: m.width / 2, Y: settingsRowY(m, 3),
+		Action: tea.MouseActionMotion,
+	})
+	m = mm.(Model)
+
+	if m.settingsDialog == nil {
+		t.Fatal("hover closed the dialog")
+	}
+	if m.settingsDialog.Selected != 3 {
+		t.Errorf("Selected = %d after hovering the fourth row, want 3", m.settingsDialog.Selected)
+	}
+}
+
+// TestSettingsMouseClickDescendsIntoSection checks a click at the top level
+// opens the section clicked, not the one under the keyboard cursor.
+func TestSettingsMouseClickDescendsIntoSection(t *testing.T) {
+	m := settingsTestModel(t)
+	sections := settingSections()
+
+	mm, _ := m.Update(tea.MouseMsg{
+		X: m.width / 2, Y: settingsRowY(m, 2),
+		Action: tea.MouseActionRelease, Button: tea.MouseButtonLeft,
+	})
+	m = mm.(Model)
+
+	if m.settingsDialog == nil {
+		t.Fatal("click closed the dialog")
+	}
+	if got := m.settingsDialog.Section; got != sections[2] {
+		t.Errorf("clicking row 2 opened %q, want %q", got, sections[2])
+	}
+}
+
+// TestSettingsMouseClickTogglesBool checks click and Enter share one path, so
+// clicking a bool row toggles it exactly as Enter would.
+func TestSettingsMouseClickTogglesBool(t *testing.T) {
+	m := settingsTestModel(t)
+	m = openAt(t, m, "rag.enabled")
+	s, _ := settingByKey("rag.enabled")
+	before := s.Get(m.config).(bool)
+
+	idx := m.settingsDialog.Selected
+	mm, _ := m.Update(tea.MouseMsg{
+		X: m.width / 2, Y: settingsRowY(m, idx),
+		Action: tea.MouseActionRelease, Button: tea.MouseButtonLeft,
+	})
+	m = mm.(Model)
+
+	if got := s.Get(m.config).(bool); got == before {
+		t.Error("clicking a bool row did not toggle it")
+	}
+}
+
+// TestSettingsMouseClickOpensEditor checks clicking a typed value opens its
+// inline editor, matching Enter.
+func TestSettingsMouseClickOpensEditor(t *testing.T) {
+	m := settingsTestModel(t)
+	m = openAt(t, m, "rag.maxFragments")
+
+	idx := m.settingsDialog.Selected
+	mm, _ := m.Update(tea.MouseMsg{
+		X: m.width / 2, Y: settingsRowY(m, idx),
+		Action: tea.MouseActionRelease, Button: tea.MouseButtonLeft,
+	})
+	m = mm.(Model)
+
+	if m.settingsDialog.editing != "rag.maxFragments" {
+		t.Errorf("clicking an int row left editing=%q, want the editor open", m.settingsDialog.editing)
+	}
+}
+
+// TestSettingsMouseWheelMovesCursor checks the wheel scrolls the selection,
+// the shared behaviour for list dialogs.
+func TestSettingsMouseWheelMovesCursor(t *testing.T) {
+	m := settingsTestModel(t)
+	m.settingsDialog.Section = "RAG"
+
+	mm, _ := m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown})
+	m = mm.(Model)
+	if m.settingsDialog.Selected != 1 {
+		t.Errorf("wheel down put the cursor at %d, want 1", m.settingsDialog.Selected)
+	}
+	mm, _ = m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelUp})
+	m = mm.(Model)
+	if m.settingsDialog.Selected != 0 {
+		t.Errorf("wheel up put the cursor at %d, want 0", m.settingsDialog.Selected)
+	}
+}
+
+// TestSettingsMouseIgnoredWhileEditing is the counterpart to the listCursor
+// contract: with the editor open, neither hover nor click may disturb it.
+func TestSettingsMouseIgnoredWhileEditing(t *testing.T) {
+	m := settingsTestModel(t)
+	m = openAt(t, m, "rag.maxFragments")
+	idx := m.settingsDialog.Selected
+	y := settingsRowY(m, idx+1) // a different row
+
+	m = sendSettingsKey(t, m, tea.KeyEnter)
+	m = sendSettingsKey(t, m, tea.KeyCtrlU)
+	m = typeInto(t, m, "7")
+
+	for _, act := range []tea.MouseMsg{
+		{X: m.width / 2, Y: y, Action: tea.MouseActionMotion},
+		{X: m.width / 2, Y: y, Action: tea.MouseActionRelease, Button: tea.MouseButtonLeft},
+	} {
+		mm, _ := m.Update(act)
+		m = mm.(Model)
+	}
+
+	d := m.settingsDialog
+	if d.editing != "rag.maxFragments" {
+		t.Errorf("the mouse closed or retargeted the editor (editing=%q)", d.editing)
+	}
+	if d.Selected != idx {
+		t.Errorf("the mouse moved the cursor to %d while editing, want %d", d.Selected, idx)
+	}
+	if d.buffer != "7" {
+		t.Errorf("buffer is %q, want %q", d.buffer, "7")
+	}
+}
+
+// TestSettingsMouseSwallowedByDialog checks a click on the dialog never falls
+// through to the transcript behind it.
+func TestSettingsMouseSwallowedByDialog(t *testing.T) {
+	m := settingsTestModel(t)
+	before := m.copyFlash
+
+	mm, _ := m.Update(tea.MouseMsg{
+		X: 0, Y: 0,
+		Action: tea.MouseActionRelease, Button: tea.MouseButtonLeft,
+	})
+	m = mm.(Model)
+
+	if m.settingsDialog == nil {
+		t.Fatal("a click outside the list closed the dialog")
+	}
+	if m.copyFlash != before {
+		t.Errorf("the click reached the transcript behind the dialog (copyFlash=%q)", m.copyFlash)
+	}
+}

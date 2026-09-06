@@ -2,6 +2,7 @@ package llamington
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -325,13 +326,19 @@ func TestMaskSecretNeverLeaksTheKey(t *testing.T) {
 	}
 }
 
-// TestDefaultsAreDefault checks that a freshly defaulted config reports every
-// setting as being at its default, and that Reset restores one that isn't.
+// TestDefaultsAreDefault checks that a config with no file behind it reports
+// every setting as being at its default, and that Reset restores one that
+// isn't.
+//
+// The baseline is FinalizedDefaults, which is what a user with no config file
+// actually runs with. DefaultConfig is not it: the load-time defaulting pass
+// fills rag.embeddingUrl, so comparing against DefaultConfig made a pristine
+// RAG section claim "1 changed".
 func TestDefaultsAreDefault(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := FinalizedDefaults()
 	for _, s := range settingsRegistry {
 		if !s.IsDefault(cfg) {
-			t.Errorf("%s: DefaultConfig does not report the default value (%v vs %v)",
+			t.Errorf("%s: a freshly defaulted config does not report the default value (%v vs %v)",
 				s.Key, s.Get(cfg), s.DefaultValue())
 		}
 	}
@@ -347,7 +354,7 @@ func TestDefaultsAreDefault(t *testing.T) {
 		if !s.Editable() {
 			continue
 		}
-		c := DefaultConfig()
+		c := FinalizedDefaults()
 		if err := s.Set(c, otherValue(t, s, c)); err != nil {
 			t.Errorf("%s: Set: %v", s.Key, err)
 			continue
@@ -362,6 +369,26 @@ func TestDefaultsAreDefault(t *testing.T) {
 		if !s.IsDefault(c) {
 			t.Errorf("%s: not back to default after Reset (got %v, want %v)",
 				s.Key, s.Get(c), s.DefaultValue())
+		}
+	}
+}
+
+// TestFreshlyLoadedConfigHasNoChangedSettings pins the baseline against a real
+// load. A user who has never written a config file must see every section
+// reporting nothing changed; if finalizeDefaults grows a field DefaultConfig
+// leaves zero, this catches it.
+func TestFreshlyLoadedConfigHasNoChangedSettings(t *testing.T) {
+	cfg := tempConfig(t)
+	for _, section := range settingSections() {
+		if n := changedInSection(cfg, section); n != 0 {
+			var which []string
+			for _, s := range settingsIn(section) {
+				if !s.IsDefault(cfg) {
+					which = append(which, fmt.Sprintf("%s (%v vs %v)", s.Key, s.Get(cfg), s.DefaultValue()))
+				}
+			}
+			t.Errorf("section %q reports %d changed settings on a fresh config: %s",
+				section, n, strings.Join(which, ", "))
 		}
 	}
 }

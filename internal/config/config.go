@@ -611,6 +611,21 @@ func DefaultConfig() *Config {
 	}
 }
 
+// FinalizedDefaults returns the configuration a user actually gets when there
+// is no config file on disk: DefaultConfig plus the same finalizeDefaults pass
+// every load applies.
+//
+// This, not DefaultConfig, is the baseline to compare a live config against
+// when deciding whether a value is "at its default" — finalizeDefaults fills
+// in fields DefaultConfig leaves zero (the local RAG embedding endpoint, for
+// one), so DefaultConfig reports settings as customised that the user has
+// never touched.
+func FinalizedDefaults() *Config {
+	cfg := DefaultConfig()
+	finalizeDefaults(cfg)
+	return cfg
+}
+
 // unmarshalInto decodes data into cfg, choosing JSON or YAML by file extension
 // (.yaml/.yml -> YAML, everything else -> JSON).
 func unmarshalInto(path string, data []byte, cfg *Config) error {

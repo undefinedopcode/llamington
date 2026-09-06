@@ -55,6 +55,8 @@ func (d *SettingsDialog) Update(m Model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		d.moveTo(d.rowCount() - 1)
 	case tea.KeyEnter, tea.KeyRight:
 		return d.activate(m)
+	case tea.KeySpace:
+		return d.cycle(m, +1)
 	case tea.KeyLeft:
 		// Left ascends but never closes: a dialog that vanished on a stray
 		// left-arrow at the top level would be startling.
@@ -65,8 +67,164 @@ func (d *SettingsDialog) Update(m Model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		} else {
 			m.settingsDialog = nil
 		}
+	case tea.KeyRunes:
+		switch string(msg.Runes) {
+		case " ", "]":
+			return d.cycle(m, +1)
+		case "[":
+			return d.cycle(m, -1)
+		case "r":
+			return d.reset(m)
+		}
 	}
 	return m, m.listenForMessages()
+}
+
+// currentSetting returns the setting under the cursor, if a section is open.
+func (d *SettingsDialog) currentSetting() (Setting, bool) {
+	if !d.inSection() {
+		return Setting{}, false
+	}
+	list := settingsIn(d.Section)
+	if len(list) == 0 {
+		return Setting{}, false
+	}
+	return list[clampIndex(d.Selected, len(list))], true
+}
+
+// cycle advances the value under the cursor: a bool flips, an enum steps to
+// the next (or previous) member. Kinds with no in-place representation — the
+// bounded int and free strings — are left to their inline editor, and secrets
+// explain themselves rather than doing nothing.
+func (d *SettingsDialog) cycle(m Model, delta int) (tea.Model, tea.Cmd) {
+	s, ok := d.currentSetting()
+	if !ok {
+		return m, m.listenForMessages()
+	}
+	if !s.Editable() {
+		clear := m.flash(secretNotEditableReason(s.Key))
+		return m, tea.Batch(m.listenForMessages(), clear)
+	}
+	switch s.Kind {
+	case KindBool:
+		return d.commit(m, s, !s.Get(m.config).(bool))
+	case KindEnum:
+		return d.commit(m, s, cycleEnum(s, s.Get(m.config).(string), delta))
+	}
+	return m, m.listenForMessages()
+}
+
+// reset restores the value under the cursor to its default.
+func (d *SettingsDialog) reset(m Model) (tea.Model, tea.Cmd) {
+	s, ok := d.currentSetting()
+	if !ok {
+		return m, m.listenForMessages()
+	}
+	if !s.Editable() {
+		clear := m.flash(secretNotEditableReason(s.Key))
+		return m, tea.Batch(m.listenForMessages(), clear)
+	}
+	if s.IsDefault(m.config) {
+		clear := m.flash(s.Key + " is already at its default")
+		return m, tea.Batch(m.listenForMessages(), clear)
+	}
+	return d.commit(m, s, s.DefaultValue())
+}
+
+// cycleEnum steps through an enum's members, wrapping at both ends. An
+// unrecognised current value (a hand-edited config) lands on the first member
+// rather than getting stuck.
+func cycleEnum(s Setting, cur string, delta int) string {
+	if len(s.Enum) == 0 {
+		return cur
+	}
+	idx := 0
+	for i, opt := range s.Enum {
+		if opt == cur {
+			idx = i
+			break
+		}
+	}
+	next := (idx + delta) % len(s.Enum)
+	if next < 0 {
+		next += len(s.Enum)
+	}
+	return s.Enum[next]
+}
+
+// commit writes a new value, applies whatever live side effect it has, saves
+// the config, and reports the outcome in a toast.
+//
+// Apply-and-save per edit, matching what /theme already does: the config on
+// disk always agrees with what the dialog shows, and there is no dirty state
+// to reconcile if the dialog is abandoned. Every individual edit is one field
+// and is individually reversible with [r].
+func (d *SettingsDialog) commit(m Model, s Setting, v any) (tea.Model, tea.Cmd) {
+	if m.config == nil {
+		clear := m.flash("no config loaded")
+		return m, tea.Batch(m.listenForMessages(), clear)
+	}
+	if err := s.Set(m.config, v); err != nil {
+		clear := m.flash("⚠ " + err.Error())
+		return m, tea.Batch(m.listenForMessages(), clear)
+	}
+
+	// Live settings have to be pushed through the same entry points the slash
+	// commands use, or the dialog and /theme drift apart.
+	live := m.applyLiveSetting(s)
+
+	note := ""
+	switch s.Scope {
+	case ApplyNextSession:
+		note = " — applies to the next session"
+	case ApplyRestart:
+		note = " — applies after restart"
+	}
+	if err := m.config.Save(); err != nil {
+		note = " — NOT SAVED: " + err.Error()
+	}
+
+	clear := m.flash(fmt.Sprintf("%s = %s%s", s.Key, s.FormatValue(m.config), note))
+	return m, tea.Batch(m.listenForMessages(), clear, live)
+}
+
+// applyLiveSetting performs the in-process effect of an ApplyLive setting, so
+// the change is visible on the next repaint rather than the next session.
+//
+// Anything not listed here is read by the bridge at session setup and has
+// nothing to apply now — which is exactly what its scope badge tells the user.
+func (m *Model) applyLiveSetting(s Setting) tea.Cmd {
+	if s.Scope != ApplyLive {
+		return nil
+	}
+	var cmd tea.Cmd
+	switch s.Key {
+	case "theme":
+		// The one place theming is applied: styles, spinner, textarea,
+		// markdown renderer and cache invalidation in a single call.
+		cmd = m.applyTheme(m.config.Theme)
+	case "tui.inlineImages", "tui.maxImageRows":
+		// image.go reads these at render time, so the rendered transcript
+		// just has to be rebuilt.
+		m.streamStaticValid = false
+		m.invalidateMarkdownCaches()
+	}
+	m.setChatContentFollow(m.renderChat())
+	return cmd
+}
+
+// flash shows a transient notice in the toast slot and returns the command
+// that clears it again.
+//
+// The notice is written straight onto the model rather than sent as a
+// CopyFlashMsg for the main loop to apply. The dialog is already holding the
+// model, so the round trip buys nothing — and a Cmd-delivered toast can only
+// be observed by running the Cmd, which for a dialog means running the
+// batched listenForMessages too, and that blocks. Same shape as the ErrorMsg
+// path: set the field, schedule the clear.
+func (m *Model) flash(text string) tea.Cmd {
+	m.copyFlash = text
+	return m.scheduleCopyFlashClear()
 }
 
 // back returns from a section to the section list, restoring the cursor to
@@ -237,13 +395,33 @@ func (d *SettingsDialog) Render(m Model) string {
 	b.WriteString("\n")
 	// Truncated like every other row: at a narrow width the longer hint wraps
 	// onto a second line, which pushes the dialog a row past the frame.
-	hint := "[↑↓] Move  [Enter] Open  [Esc] Close"
-	if d.inSection() {
-		hint = "[↑↓] Move  [←/Esc] Back"
-	}
-	b.WriteString(padOrTrunc(hint, cw))
+	b.WriteString(padOrTrunc(d.hint(), cw))
 
 	return m.styles.DialogBox.Width(boxW).Render(b.String())
+}
+
+// hint is the key-hint line. It is written against the row under the cursor
+// rather than the level, because most of these keys only apply to some kinds:
+// advertising [Space] Toggle on a text field would be a lie, and the line is
+// too narrow to list every key unconditionally.
+func (d *SettingsDialog) hint() string {
+	if !d.inSection() {
+		return "[↑↓] Move  [Enter] Open  [Esc] Close"
+	}
+	s, ok := d.currentSetting()
+	if !ok {
+		return "[←/Esc] Back"
+	}
+	switch s.Kind {
+	case KindBool:
+		return "[Space] Toggle  [r] Reset  [←/Esc] Back"
+	case KindEnum:
+		return "[Space/[/]] Cycle  [r] Reset  [←/Esc] Back"
+	case KindSecret:
+		return "[←/Esc] Back  (not editable here)"
+	default:
+		return "[r] Reset  [←/Esc] Back"
+	}
 }
 
 // footerLine is the single line of context above the key hints: the help text

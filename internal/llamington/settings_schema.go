@@ -1,6 +1,7 @@
 package llamington
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -121,17 +122,22 @@ type Setting struct {
 	Set func(*Config, any) error
 }
 
-// DefaultValue is the value this setting has in a freshly defaulted config.
+// DefaultValue is the value this setting has with no config file on disk.
 //
-// Deriving it from DefaultConfig rather than storing a copy on the Setting
-// means the two can never drift: a change to the package defaults is picked
-// up here for free.
+// Deriving it rather than storing a copy on the Setting means the two can
+// never drift: a change to the package defaults is picked up here for free.
+//
+// The baseline is FinalizedDefaults, not DefaultConfig, because the load-time
+// defaulting pass fills fields DefaultConfig leaves zero — rag.embeddingUrl
+// gets the local Ollama endpoint, for one. Comparing against DefaultConfig
+// reported that setting as customised on a config the user had never
+// touched, so a pristine RAG section claimed "1 changed".
 //
 // Note that a zero here does not always mean "off". Several subsystems keep
 // their own fallbacks for an unset value (browser viewport 0 means 1366×768,
 // resolved in internal/browser), which is why those settings say so in Help.
 func (s Setting) DefaultValue() any {
-	return s.Get(DefaultConfig())
+	return s.Get(FinalizedDefaults())
 }
 
 // IsDefault reports whether the config's current value is the default one. The
@@ -204,8 +210,8 @@ func changedInSection(c *Config, section string) int {
 //
 // Two families, and the split matters.
 //
-// The *Block writers allocate the named block from DefaultConfig when it is
-// nil, so the other fields in the block keep their defaults instead of being
+// The *Block writers allocate the named block from FinalizedDefaults when it
+// is nil, so the other fields in the block keep their defaults instead of being
 // zeroed. LoadTUI's finalizeDefaults already guarantees non-nil for a loaded
 // config; these exist for configs built in memory (tests, a first run) and to
 // make the invariant local to the write rather than an assumption about the
@@ -227,43 +233,47 @@ func readOr[T any](have, def *T) *T {
 	return have
 }
 
-func ragRead(c *Config) *RAGConfig             { return readOr(c.RAG, DefaultConfig().RAG) }
-func memoryRead(c *Config) *MemoryConfig       { return readOr(c.Memory, DefaultConfig().Memory) }
-func browserRead(c *Config) *BrowserConfig     { return readOr(c.Browser, DefaultConfig().Browser) }
-func tuiRead(c *Config) *TUIConfig             { return readOr(c.TUI, DefaultConfig().TUI) }
-func visionRead(c *Config) *VisionProxyConfig  { return readOr(c.VisionProxy, &VisionProxyConfig{}) }
-func autoModeRead(c *Config) *AutoModeConfig   { return readOr(c.AutoMode, &AutoModeConfig{}) }
-func artifactsRead(c *Config) *ArtifactsConfig { return readOr(c.Artifacts, DefaultConfig().Artifacts) }
-func cronRead(c *Config) *CronConfig           { return readOr(c.Cron, DefaultConfig().Cron) }
-func workflowsRead(c *Config) *WorkflowsConfig { return readOr(c.Workflows, DefaultConfig().Workflows) }
+func ragRead(c *Config) *RAGConfig            { return readOr(c.RAG, FinalizedDefaults().RAG) }
+func memoryRead(c *Config) *MemoryConfig      { return readOr(c.Memory, FinalizedDefaults().Memory) }
+func browserRead(c *Config) *BrowserConfig    { return readOr(c.Browser, FinalizedDefaults().Browser) }
+func tuiRead(c *Config) *TUIConfig            { return readOr(c.TUI, FinalizedDefaults().TUI) }
+func visionRead(c *Config) *VisionProxyConfig { return readOr(c.VisionProxy, &VisionProxyConfig{}) }
+func autoModeRead(c *Config) *AutoModeConfig  { return readOr(c.AutoMode, &AutoModeConfig{}) }
+func artifactsRead(c *Config) *ArtifactsConfig {
+	return readOr(c.Artifacts, FinalizedDefaults().Artifacts)
+}
+func cronRead(c *Config) *CronConfig { return readOr(c.Cron, FinalizedDefaults().Cron) }
+func workflowsRead(c *Config) *WorkflowsConfig {
+	return readOr(c.Workflows, FinalizedDefaults().Workflows)
+}
 func notificationsRead(c *Config) *NotificationsConfig {
-	return readOr(c.Notifications, DefaultConfig().Notifications)
+	return readOr(c.Notifications, FinalizedDefaults().Notifications)
 }
 
 func ragBlock(c *Config) *RAGConfig {
 	if c.RAG == nil {
-		c.RAG = DefaultConfig().RAG
+		c.RAG = FinalizedDefaults().RAG
 	}
 	return c.RAG
 }
 
 func memoryBlock(c *Config) *MemoryConfig {
 	if c.Memory == nil {
-		c.Memory = DefaultConfig().Memory
+		c.Memory = FinalizedDefaults().Memory
 	}
 	return c.Memory
 }
 
 func browserBlock(c *Config) *BrowserConfig {
 	if c.Browser == nil {
-		c.Browser = DefaultConfig().Browser
+		c.Browser = FinalizedDefaults().Browser
 	}
 	return c.Browser
 }
 
 func tuiBlock(c *Config) *TUIConfig {
 	if c.TUI == nil {
-		c.TUI = DefaultConfig().TUI
+		c.TUI = FinalizedDefaults().TUI
 	}
 	return c.TUI
 }
@@ -284,28 +294,28 @@ func autoModeBlock(c *Config) *AutoModeConfig {
 
 func artifactsBlock(c *Config) *ArtifactsConfig {
 	if c.Artifacts == nil {
-		c.Artifacts = DefaultConfig().Artifacts
+		c.Artifacts = FinalizedDefaults().Artifacts
 	}
 	return c.Artifacts
 }
 
 func cronBlock(c *Config) *CronConfig {
 	if c.Cron == nil {
-		c.Cron = DefaultConfig().Cron
+		c.Cron = FinalizedDefaults().Cron
 	}
 	return c.Cron
 }
 
 func workflowsBlock(c *Config) *WorkflowsConfig {
 	if c.Workflows == nil {
-		c.Workflows = DefaultConfig().Workflows
+		c.Workflows = FinalizedDefaults().Workflows
 	}
 	return c.Workflows
 }
 
 func notificationsBlock(c *Config) *NotificationsConfig {
 	if c.Notifications == nil {
-		c.Notifications = DefaultConfig().Notifications
+		c.Notifications = FinalizedDefaults().Notifications
 	}
 	return c.Notifications
 }
@@ -407,10 +417,17 @@ func secretSetting(key, section, label, help string, get func(*Config) string) S
 		Key: key, Section: section, Label: label, Help: help,
 		Kind: KindSecret, Scope: ApplyNextSession,
 		Get: func(c *Config) any { return get(c) },
-		Set: func(c *Config, _ any) error {
-			return fmt.Errorf("%s: secrets are not editable from the TUI; edit %s or set the environment variable", key, DefaultConfigPath())
+		Set: func(_ *Config, _ any) error {
+			return errors.New(secretNotEditableReason(key))
 		},
 	}
+}
+
+// secretNotEditableReason is the single wording for "you cannot set an API key
+// here", shared by the rejected write and by the dialog's own toast so the two
+// can never say different things.
+func secretNotEditableReason(key string) string {
+	return fmt.Sprintf("%s is not editable here — edit %s or set the provider's API key environment variable", key, DefaultConfigPath())
 }
 
 // maskSecret renders a secret for display: enough to recognise which key is

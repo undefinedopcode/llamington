@@ -38,6 +38,13 @@ func DefaultConfig() *Config {
 	return config.DefaultConfig()
 }
 
+// FinalizedDefaults returns the configuration a user gets with no config file
+// on disk — DefaultConfig after the load-time defaulting pass. It is the
+// baseline the settings dialog compares against; see config.FinalizedDefaults.
+func FinalizedDefaults() *Config {
+	return config.FinalizedDefaults()
+}
+
 // DefaultConfigPath returns the canonical unified config file path.
 func DefaultConfigPath() string {
 	return config.TUIConfigPath()

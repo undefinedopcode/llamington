@@ -62,6 +62,7 @@ var helpSections = []helpSection{
 	}},
 	{"Session", []helpEntry{
 		{"Ctrl+O", "Switch model"},
+		{"F2  /  Ctrl+G", "Open settings (/settings does the same)"},
 		{"Ctrl+P", "Open or close the plan dialog"},
 		{"Ctrl+C", "Cancel the response in flight (it does not quit)"},
 		{"Esc", "Close a dialog"},

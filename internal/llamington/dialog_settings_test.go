@@ -1183,3 +1183,65 @@ func TestSettingsMouseSwallowedByDialog(t *testing.T) {
 		t.Errorf("the click reached the transcript behind the dialog (copyFlash=%q)", m.copyFlash)
 	}
 }
+
+// --- step 6: discovery -------------------------------------------------
+
+// TestSettingsKeyBindingsOpenTheDialog checks the two global bindings.
+func TestSettingsKeyBindingsOpenTheDialog(t *testing.T) {
+	for _, k := range []tea.KeyType{tea.KeyF2, tea.KeyCtrlG} {
+		m := newStreamingTestModel()
+		m.config = tempConfig(t)
+		m.textarea.Focus()
+
+		mm, _ := m.Update(tea.KeyMsg{Type: k})
+		m = mm.(Model)
+
+		if m.settingsDialog == nil {
+			t.Errorf("%v did not open the settings dialog", k)
+		}
+	}
+}
+
+// TestSettingsSlashCommandOpensTheDialog checks /settings and its alias are
+// dispatched client-side rather than being sent to the server, which has no
+// case for them and would answer "Unknown command".
+func TestSettingsSlashCommandOpensTheDialog(t *testing.T) {
+	for _, cmd := range []string{"/settings", "/config"} {
+		m := newStreamingTestModel()
+		m.config = tempConfig(t)
+
+		handled, got, _ := m.handleClientCommand(cmd)
+		if !handled {
+			t.Errorf("%s was not handled client-side", cmd)
+			continue
+		}
+		if got.settingsDialog == nil {
+			t.Errorf("%s did not open the settings dialog", cmd)
+		}
+	}
+}
+
+// TestSettingsCommandIsKnown checks the name is recognised, so it is not
+// treated as unknown by anything that consults the command list.
+func TestSettingsCommandIsKnown(t *testing.T) {
+	m := newStreamingTestModel()
+	for _, name := range []string{"settings", "config"} {
+		if !m.knownCommand(name) {
+			t.Errorf("%q is not a known command", name)
+		}
+	}
+}
+
+// TestSettingsAppearsInTheCheatsheet checks the binding is discoverable; an
+// unadvertised key binding may as well not exist.
+func TestSettingsAppearsInTheCheatsheet(t *testing.T) {
+	m := helpTestModel()
+	m.showHelpDialog()
+
+	sheet := squash(strings.Join(m.helpDialog.lines(m, m.dialogContentWidthCapped(dialogReferenceCap)), "\n"))
+	for _, want := range []string{"F2", "Ctrl+G", "settings"} {
+		if !strings.Contains(sheet, want) {
+			t.Errorf("cheatsheet does not mention %q", want)
+		}
+	}
+}

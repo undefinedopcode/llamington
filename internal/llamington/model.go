@@ -676,6 +676,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case tea.KeyF1:
 			m.showHelpDialog()
 			return m, m.listenForMessages()
+		case tea.KeyF2, tea.KeyCtrlG:
+			// Open the settings browser. Two bindings because neither alone
+			// covers both habits: F2 sits next to F1's help and cannot collide
+			// with anything, and Ctrl+G is reachable without leaving the home
+			// row. Ctrl+, is the desktop convention but is not an ASCII
+			// control code, so terminals cannot deliver it.
+			m.showSettingsDialog()
+			return m, m.listenForMessages()
 		case tea.KeyCtrlF:
 			// Open transcript search. Available even during a pending prompt so
 			// you can look back while the model is working; the dialog owns keys.

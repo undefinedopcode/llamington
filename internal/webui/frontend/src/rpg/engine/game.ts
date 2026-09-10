@@ -15,18 +15,25 @@ import type { TownMap, Warp } from '../town';
 
 export type Bubble = 'work' | 'done' | 'cast' | null;
 
+export interface Pt { x: number; y: number }
+
 export interface NpcDesc {
   id: string;
   /** map the NPC lives on (default: the starting map) */
   map?: string;
   name: string;
   sprite: string;
+  /** home tile; a new NPC walks here from `spawn` if given */
   x: number;
   y: number;
   dir?: Dir;
   bubble?: Bubble;
   /** glyph drawn in a 'cast' bubble */
   glyph?: string;
+  /** where a new NPC appears (and where it walks back to when removed) */
+  spawn?: Pt;
+  /** when the bubble turns from 'work' to 'done', walk here, pause, then go home */
+  deliverTo?: Pt;
 }
 
 export interface ChoiceOption {
@@ -73,6 +80,7 @@ interface Scene {
 const DV: Record<Dir, [number, number]> = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
 const OPPOSITE: Record<Dir, Dir> = { up: 'down', down: 'up', left: 'right', right: 'left' };
 const MOVE_TIME = 0.17;
+const NPC_MOVE_TIME = 0.14;
 const BOX = { x: 8, y: 142, w: 240, h: 74 };
 
 interface Actor {
@@ -80,11 +88,35 @@ interface Actor {
   map: string;
   name: string;
   sprite: string;
+  /** logical tile: the one being stood on or stepped into */
   x: number;
   y: number;
+  px: number;
+  py: number;
   dir: Dir;
+  frame: number;
+  step: number;
+  moving: boolean;
+  t: number;
+  fx: number;
+  fy: number;
+  path: Pt[];
+  /** what to do on arrival at the end of the path */
+  then: 'stay' | 'home' | 'despawn';
+  dwell: number;
+  home: Pt;
+  exit?: Pt;
   bubble: Bubble;
   glyph?: string;
+}
+
+function newActor(base: { id: string; name: string; sprite: string; dir?: Dir; bubble?: Bubble; glyph?: string }, map: string, at: Pt, home: Pt): Actor {
+  return {
+    id: base.id, map, name: base.name, sprite: base.sprite,
+    x: at.x, y: at.y, px: at.x * TS, py: at.y * TS, dir: base.dir ?? 'down', frame: 0, step: 0,
+    moving: false, t: 0, fx: at.x, fy: at.y, path: [], then: 'stay', dwell: 0,
+    home, bubble: base.bubble ?? null, glyph: base.glyph,
+  };
 }
 
 export class Game {
@@ -101,7 +133,6 @@ export class Game {
   private map: TownMap;
   private fixed = new Map<string, Actor[]>();
   private dynamic: Actor[] = [];
-  private facing = new Map<string, Dir>();
   private warden: { x: number; y: number } | null = null;
   private guideBubble: Bubble = null;
   private guideGlyph = '';
@@ -120,7 +151,7 @@ export class Game {
   ) {
     this.ctx = canvas.getContext('2d')!;
     this.ctx.imageSmoothingEnabled = false;
-    for (const m of Object.values(maps)) this.fixed.set(m.id, m.npcs.map(n => ({ ...n, map: m.id, bubble: null })));
+    for (const m of Object.values(maps)) this.fixed.set(m.id, m.npcs.map(n => newActor(n, m.id, n, n)));
     this.map = maps[startMap];
     const sp = this.map.spawn;
     this.player.x = sp.x; this.player.y = sp.y; this.player.dir = sp.dir;
@@ -187,12 +218,103 @@ export class Game {
   /** true when the player cannot walk (a box is open) */
   busy(): boolean { return this.scenes.length > 0; }
 
+  /**
+   * Reconcile the dynamic NPCs with the shell's descriptors. New NPCs walk in
+   * from their spawn point, removed ones walk back out, and a bubble turning
+   * from 'work' to 'done' sends the NPC on its delivery errand. Idempotent,
+   * so the shell may call it on every state change.
+   */
   setNpcs(list: NpcDesc[]): void {
-    this.dynamic = list.map(n => ({
-      id: n.id, map: n.map ?? this.map.id, name: n.name, sprite: n.sprite, x: n.x, y: n.y,
-      dir: this.facing.get(n.id) ?? n.dir ?? 'down',
-      bubble: n.bubble ?? null, glyph: n.glyph,
-    }));
+    const byId = new Map(this.dynamic.map(a => [a.id, a]));
+    const next: Actor[] = [];
+    for (const d of list) {
+      const map = d.map ?? this.map.id;
+      let a = byId.get(d.id);
+      if (!a) {
+        a = newActor(d, map, d.spawn ?? d, d);
+        a.exit = d.spawn;
+        if (d.spawn) this.walkTo(a, d, 'stay');
+      } else {
+        const wasWork = a.bubble === 'work';
+        a.name = d.name; a.glyph = d.glyph; a.bubble = d.bubble ?? null;
+        if (a.then === 'despawn') { a.then = 'stay'; this.walkTo(a, a.home, 'stay'); }
+        if (a.home.x !== d.x || a.home.y !== d.y) { a.home = { x: d.x, y: d.y }; this.walkTo(a, a.home, 'stay'); }
+        if (wasWork && d.bubble === 'done' && d.deliverTo) this.walkTo(a, d.deliverTo, 'home', 1.5);
+        byId.delete(d.id);
+      }
+      next.push(a);
+    }
+    for (const a of byId.values()) {
+      if (a.then === 'despawn') { next.push(a); continue; }
+      if (!a.exit) continue;
+      a.bubble = null;
+      this.walkTo(a, a.exit, 'despawn');
+      next.push(a);
+    }
+    this.dynamic = next;
+  }
+
+  /** Send a fixed NPC (the guide) on an errand; it stays there until sent home. */
+  errand(id: string, to: Pt): void {
+    const a = this.actors().find(n => n.id === id);
+    if (!a) return;
+    if (a.path.length && a.then === 'stay') {
+      const last = a.path[a.path.length - 1];
+      if (last.x === to.x && last.y === to.y) return;
+    }
+    if (!a.path.length && a.x === to.x && a.y === to.y) return;
+    this.walkTo(a, to, 'stay');
+  }
+
+  sendHome(id: string): void {
+    const a = this.actors().find(n => n.id === id);
+    if (!a) return;
+    if (a.x === a.home.x && a.y === a.home.y && !a.path.length) return;
+    this.walkTo(a, a.home, 'stay');
+  }
+
+  private walkTo(a: Actor, to: Pt, then: Actor['then'], dwell = 0): void {
+    const m = this.maps[a.map];
+    const from = { x: a.x, y: a.y };
+    a.path = findPath(m, from, to);
+    a.then = then;
+    a.dwell = dwell;
+    if (!a.path.length && (from.x !== to.x || from.y !== to.y)) {
+      // unreachable: give up where we stand
+      a.then = 'stay';
+    }
+  }
+
+  private updateActors(dt: number): void {
+    const here = this.map.id;
+    for (const a of this.actors()) {
+      if (a.map !== here) continue;
+      if (a.moving) {
+        a.t += dt / NPC_MOVE_TIME;
+        if (a.t >= 1) {
+          a.moving = false; a.t = 0;
+          a.px = a.x * TS; a.py = a.y * TS;
+          a.step++; a.frame = 0;
+        } else {
+          a.px = (a.fx + (a.x - a.fx) * a.t) * TS;
+          a.py = (a.fy + (a.y - a.fy) * a.t) * TS;
+          a.frame = a.t < 0.5 ? a.step % 2 : (a.step + 1) % 2;
+        }
+        continue;
+      }
+      if (a.path.length) {
+        const n = a.path.shift()!;
+        a.fx = a.x; a.fy = a.y;
+        a.dir = n.x > a.x ? 'right' : n.x < a.x ? 'left' : n.y > a.y ? 'down' : 'up';
+        a.x = n.x; a.y = n.y;
+        a.moving = true; a.t = 0;
+        continue;
+      }
+      // arrived
+      if (a.dwell > 0) { a.dwell -= dt; continue; }
+      if (a.then === 'home') { this.walkTo(a, a.home, 'stay'); a.dir = 'down'; }
+      else if (a.then === 'despawn') this.dynamic = this.dynamic.filter(x => x !== a);
+    }
   }
 
   setHud(h: Partial<Hud>): void { Object.assign(this.hud, h); }
@@ -294,10 +416,7 @@ export class Game {
     const tx = this.player.x + dx, ty = this.player.y + dy;
     const npc = this.actorAt(tx, ty);
     if (npc) {
-      if (npc.sprite !== 'cat') {
-        npc.dir = OPPOSITE[this.player.dir];
-        this.facing.set(npc.id, npc.dir);
-      }
+      if (npc.sprite !== 'cat' && !npc.moving) npc.dir = OPPOSITE[this.player.dir];
       blip(520, 0.05);
       this.events.onTalk(npc.id);
       return;
@@ -310,6 +429,7 @@ export class Game {
   private update(dt: number): void {
     this.animT += dt; this.blinkT += dt;
     if (this.banner) { this.banner.t += dt; if (this.banner.t > 3) this.banner = null; }
+    this.updateActors(dt);
 
     const top = this.scenes[this.scenes.length - 1];
     if (top) { top.update(dt); return; }
@@ -385,7 +505,7 @@ export class Game {
     for (const n of this.actors()) {
       const isGuide = n.id === 'guide';
       actors.push({
-        px: n.x * TS, py: n.y * TS, img: sprite(n.sprite)[n.dir][0],
+        px: n.px, py: n.py, img: sprite(n.sprite)[n.dir][n.frame],
         bubble: isGuide ? this.guideBubble : n.bubble, glyph: isGuide ? this.guideGlyph : n.glyph,
       });
     }
@@ -443,6 +563,46 @@ export class Game {
     ctx.globalAlpha = 1;
   }
 }
+
+// ---- pathfinding ----
+
+/** 4-neighbour BFS over non-solid tiles; the target tile is allowed even if solid (benches, counters). */
+function findPath(m: TownMap, from: Pt, to: Pt): Pt[] {
+  if (from.x === to.x && from.y === to.y) return [];
+  const key = (x: number, y: number): number => y * m.w + x;
+  const prev = new Int32Array(m.w * m.h).fill(-1);
+  const seen = new Uint8Array(m.w * m.h);
+  const q: Pt[] = [from];
+  seen[key(from.x, from.y)] = 1;
+  const passable = (x: number, y: number): boolean => {
+    if (x < 0 || y < 0 || x >= m.w || y >= m.h) return false;
+    if (x === to.x && y === to.y) return true;
+    return !m.solid.has(m.grid[y][x]);
+  };
+  while (q.length) {
+    const c = q.shift()!;
+    if (c.x === to.x && c.y === to.y) {
+      const out: Pt[] = [];
+      let k = key(c.x, c.y);
+      while (k !== key(from.x, from.y)) {
+        out.push({ x: k % m.w, y: Math.floor(k / m.w) });
+        k = prev[k];
+      }
+      return out.reverse();
+    }
+    for (const [dx, dy] of [[0, -1], [0, 1], [-1, 0], [1, 0]]) {
+      const nx = c.x + dx, ny = c.y + dy;
+      if (!passable(nx, ny)) continue;
+      const nk = key(nx, ny);
+      if (seen[nk]) continue;
+      seen[nk] = 1; prev[nk] = key(c.x, c.y);
+      q.push({ x: nx, y: ny });
+    }
+  }
+  return [];
+}
+
+export { findPath };
 
 // ---- scenes ----
 

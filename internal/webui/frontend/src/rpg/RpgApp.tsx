@@ -15,7 +15,7 @@ import { Game } from './engine/game';
 import { TOWN, MAPS } from './town';
 import {
   toPlain, castGlyph, apprentices, apprenticeNpcs, planView, houseSessions, lastExchange,
-  bookTurns, shelfSessions, searchSessions, sessionLabel,
+  bookTurns, shelfSessions, searchSessions, sessionLabel, errandFor,
 } from './bind';
 import './rpg.css';
 
@@ -253,6 +253,7 @@ export default function RpgApp() {
             streamActiveRef.current = true;
             rawRef.current = '';
             game.openStream(latest.current.agentName.toUpperCase());
+            game.sendHome('guide');
           }
           rawRef.current += text;
           game.setStreamText(toPlain(rawRef.current).text);
@@ -274,8 +275,14 @@ export default function RpgApp() {
             streamActiveRef.current = false;
             game.finalizeStream(toPlain(rawRef.current).hasScroll);
           }
-          if (st === 'completed' || st === 'failed') game.setGuideBubble('work');
-          else game.setGuideBubble('cast', castGlyph(update.kind || '', update.title || ''));
+          if (st === 'completed' || st === 'failed') {
+            game.setGuideBubble('work');
+            game.sendHome('guide');
+          } else {
+            game.setGuideBubble('cast', castGlyph(update.kind || '', update.title || ''));
+            const spot = errandFor(update.kind || '', update.title || '');
+            if (spot && TOWN.errands[spot]) game.errand('guide', TOWN.errands[spot]);
+          }
           break;
         }
         case Update.CommandOutput: {
@@ -325,7 +332,7 @@ export default function RpgApp() {
   useEffect(() => {
     const game = gameRef.current;
     if (!game) return;
-    if (!pending) game.setGuideBubble(null);
+    if (!pending) { game.setGuideBubble(null); game.sendHome('guide'); }
     else if (!game.streamOpen()) game.setGuideBubble('work');
   }, [pending]);
 

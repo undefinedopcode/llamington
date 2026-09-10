@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
   toPlain, apprentices, apprenticeNpcs, houseSessions, lastExchange, castGlyph,
-  bookTurns, shelfSessions, searchSessions, sessionLabel,
+  bookTurns, shelfSessions, searchSessions, sessionLabel, errandFor,
 } from './bind';
+import { findPath } from './engine/game';
 import { wrap, paginate } from './engine/font';
 import { Dialogue } from './engine/dialogue';
 import { TOWN } from './town';
@@ -96,6 +97,17 @@ describe('apprentices', () => {
     expect(npcs[0]).toMatchObject({ id: 'apprentice:t3', x: TOWN.benches[0].x, bubble: 'work' });
     expect(npcs[1]).toMatchObject({ id: 'apprentice:t1', x: TOWN.benches[1].x, bubble: 'done' });
   });
+  it('sends the guide on errands by tool kind', () => {
+    expect(errandFor('read', 'read_file')).toBe('library');
+    expect(errandFor('execute', 'bash')).toBe('farm');
+    expect(errandFor('other', 'subagent')).toBe('guild');
+    expect(errandFor('other', 'memory_list')).toBeNull();
+  });
+  it('gives apprentices a spawn point and a delivery spot', () => {
+    const npcs = apprenticeNpcs(apprentices([tool('t9', 'subagent', 'in_progress')], 4), TOWN);
+    expect(npcs[0].spawn).toEqual(TOWN.guildDoor);
+    expect(npcs[0].deliverTo).toEqual(TOWN.deliver);
+  });
   it('picks casting glyphs by kind, with subagents as +', () => {
     expect(castGlyph('read', 'read_file')).toBe('R');
     expect(castGlyph('other', 'subagent')).toBe('+');
@@ -157,5 +169,29 @@ describe('the library', () => {
       { name: 'MARGINALIA', text: '✦ read_file\n✦ grep (failed)' },
       { name: 'LLAMINGTON', text: 'a' },
     ]);
+  });
+});
+
+describe('findPath', () => {
+  it('routes around solid tiles and may end on a solid target', () => {
+    const path = findPath(TOWN, TOWN.guildDoor, TOWN.benches[0]);
+    expect(path.length).toBeGreaterThan(0);
+    expect(path[path.length - 1]).toEqual(TOWN.benches[0]);
+    for (const p of path.slice(0, -1)) expect(TOWN.solid.has(TOWN.grid[p.y][p.x])).toBe(false);
+    for (let i = 1; i < path.length; i++) {
+      expect(Math.abs(path[i].x - path[i - 1].x) + Math.abs(path[i].y - path[i - 1].y)).toBe(1);
+    }
+  });
+  it('reaches every errand spot from the square', () => {
+    const guide = TOWN.npcs.find(n => n.id === 'guide')!;
+    for (const spot of Object.values(TOWN.errands)) {
+      expect(findPath(TOWN, guide, spot).length).toBeGreaterThan(0);
+    }
+  });
+  it('returns an empty path when already there or unreachable', () => {
+    expect(findPath(TOWN, { x: 20, y: 18 }, { x: 20, y: 18 })).toEqual([]);
+    expect(findPath(TOWN, { x: 20, y: 18 }, { x: 19, y: 9 }).length).toBeGreaterThan(0); // the well is solid but a valid target
+    expect(findPath(TOWN, { x: 20, y: 18 }, { x: 0, y: 0 })).toEqual([]); // corner tree boxed in by trees
+    expect(findPath(TOWN, { x: 20, y: 18 }, { x: -5, y: 0 })).toEqual([]);
   });
 });

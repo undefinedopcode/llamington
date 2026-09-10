@@ -47,6 +47,12 @@ export interface TownMap {
   spawn: { x: number; y: number; dir: Dir };
   /** bench tiles in front of the guild hall, where apprentices sit */
   benches: { x: number; y: number }[];
+  /** where apprentices come out of the guild hall */
+  guildDoor: { x: number; y: number };
+  /** where an apprentice brings its finished work */
+  deliver: { x: number; y: number };
+  /** where the guide walks for each kind of tool call */
+  errands: Record<string, { x: number; y: number }>;
   /** house doors, in the order sessions are assigned to them */
   houses: { x: number; y: number }[];
 }
@@ -126,6 +132,15 @@ export const TOWN: TownMap = {
   ],
   spawn: { x: 20, y: 18, dir: 'up' },
   benches: [{ x: 3, y: 6 }, { x: 5, y: 6 }, { x: 7, y: 6 }, { x: 9, y: 6 }],
+  guildDoor: { x: 6, y: 5 },
+  deliver: { x: 17, y: 12 },
+  errands: {
+    library: { x: 33, y: 5 },
+    farm: { x: 35, y: 13 },
+    guild: { x: 6, y: 5 },
+    well: { x: 19, y: 11 },
+    board: { x: 23, y: 13 },
+  },
   houses: [{ x: 6, y: 21 }, { x: 13, y: 21 }, { x: 26, y: 21 }, { x: 33, y: 21 }],
 };
 
@@ -184,6 +199,9 @@ export const LIBRARY: TownMap = {
   ],
   spawn: { x: 7, y: 11, dir: 'up' },
   benches: [],
+  guildDoor: { x: 7, y: 11 },
+  deliver: { x: 7, y: 4 },
+  errands: {},
   houses: [],
 };
 

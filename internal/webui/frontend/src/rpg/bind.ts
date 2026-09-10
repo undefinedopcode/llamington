@@ -74,6 +74,20 @@ export function castGlyph(kind: string, title: string): string {
   }
 }
 
+/** Which errand spot the guide walks to for a tool call, or null to stay put. */
+export function errandFor(kind: string, title: string): string | null {
+  if (isSubagentCall(title)) return 'guild';
+  switch (kind) {
+    case 'read':
+    case 'search': return 'library';
+    case 'execute': return 'farm';
+    case 'edit':
+    case 'delete': return 'guild';
+    case 'fetch': return 'well';
+    default: return null;
+  }
+}
+
 export function isSubagentCall(title: string): boolean {
   return title === 'subagent' || title.startsWith('subagent_') || title === 'task_start';
 }
@@ -82,7 +96,7 @@ export function isSubagentCall(title: string): boolean {
 export function apprenticeName(rawInput: string, fallback: number): string {
   try {
     const obj = JSON.parse(rawInput) as Record<string, unknown>;
-    const cand = obj.name ?? obj.label ?? obj.description ?? obj.task ?? obj.prompt;
+    const cand = obj.name ?? obj.label ?? obj.description ?? obj.task;
     if (typeof cand === 'string' && cand.trim()) {
       const first = cand.trim().split(/\s+/).slice(0, 2).join(' ');
       return first.toUpperCase().slice(0, 14);
@@ -125,6 +139,8 @@ export function apprenticeNpcs(list: Apprentice[], town: TownMap): NpcDesc[] {
     x: town.benches[i].x,
     y: town.benches[i].y,
     dir: 'down' as const,
+    spawn: town.guildDoor,
+    deliverTo: town.deliver,
     bubble: a.status === 'completed' ? 'done' as const : a.status === 'failed' ? null : 'work' as const,
   }));
 }

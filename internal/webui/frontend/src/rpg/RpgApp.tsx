@@ -12,16 +12,17 @@ import type {
   AskUserQuestionRequest, ArtifactListResult, WorkflowListResult,
 } from '../types';
 import { Game } from './engine/game';
-import { TOWN } from './town';
+import { TOWN, MAPS } from './town';
 import {
   toPlain, castGlyph, apprentices, apprenticeNpcs, planView, houseSessions, lastExchange,
+  bookTurns, shelfSessions, searchSessions, sessionLabel,
 } from './bind';
 import './rpg.css';
 
 const HELP = [
   'ARROWS or WASD to walk. Z, SPACE or ENTER to talk and to turn pages. ESC steps away from a conversation.',
   'X opens the quest log. L unrolls the whole transcript. M mutes.',
-  'Llamington waits in the square. The guild benches seat apprentices. The library keeps artifacts, the board posts quests, and the houses on the south road remember old tales.',
+  'Llamington waits in the square. The guild benches seat apprentices. The library keeps every past tale and the manuscripts, the board posts quests, and the houses on the south road are the most recent tales.',
 ].join('\n\n');
 
 type Scroll = { kind: 'reply'; title: string; md: string } | { kind: 'transcript' } | null;
@@ -41,7 +42,7 @@ export default function RpgApp() {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
-  const [composer, setComposer] = useState(false);
+  const [composer, setComposer] = useState<null | 'prompt' | 'search'>(null);
   const [input, setInput] = useState('');
   const [scroll, setScroll] = useState<Scroll>(null);
   const [srText, setSrText] = useState('');
@@ -107,6 +108,41 @@ export default function RpgApp() {
     }
   }, [ws, streamingIdRef, setMessages]);
 
+  // Read a stored transcript in the book without touching the live session.
+  const readSession = useCallback(async (s: SessionSummary) => {
+    const game = gameRef.current;
+    const resp = await ws.call('session/load', { sessionId: s.id });
+    if (resp.error) { game?.say('KEEPER', `That volume is missing. ${resp.error.message}`); return; }
+    const ctx = (resp.result as { messages?: ContextMessage[] }).messages ?? [];
+    const turns = bookTurns(contextToChatMessages(ctx), latest.current.agentName);
+    if (!turns.length) { game?.say('KEEPER', 'The pages are blank.'); return; }
+    game?.openBook(turns);
+  }, [ws]);
+
+  // Offer one session from a shelf: read it here, or carry it to the square.
+  const offerSession = useCallback(async (s: SessionSummary) => {
+    const game = gameRef.current;
+    if (!game) return;
+    const when = new Date(s.startTime).toLocaleString();
+    const i = await game.choose('KEEPER', `${when}: "${s.preview.slice(0, 60)}"`, [
+      { label: 'Read it here', description: 'Turn the pages at a desk.' },
+      { label: 'Take it to the square', description: 'Llamington will continue this tale.' },
+      { label: 'Put it back' },
+    ]);
+    if (i === 0) readSession(s);
+    if (i === 1) selectSession(s);
+  }, [readSession, selectSession]);
+
+  // A list of sessions as a choice; picking one goes to offerSession.
+  const pickSession = useCallback(async (name: string, prompt: string, list: SessionSummary[]) => {
+    const game = gameRef.current;
+    if (!game) return;
+    if (!list.length) { game.say(name, 'This shelf is empty.'); return; }
+    const shown = list.slice(0, 12);
+    const i = await game.choose(name, prompt, shown.map(s => ({ label: sessionLabel(s), description: s.preview.slice(0, 70) })));
+    if (i !== null) offerSession(shown[i]);
+  }, [offerSession]);
+
   const newChat = useCallback(() => {
     setActiveSessionId(ws.sessionId);
     setMessages([]);
@@ -151,9 +187,16 @@ export default function RpgApp() {
   const submit = useCallback(() => {
     const text = input.trim();
     const game = gameRef.current;
-    if (!text) { setComposer(false); return; }
+    const mode = composer;
+    if (!text) { setComposer(null); return; }
     setInput('');
-    setComposer(false);
+    setComposer(null);
+    if (mode === 'search') {
+      const hits = searchSessions(latest.current.sessions, text);
+      if (!hits.length) { game?.say('KEEPER', `Nothing in the archive mentions "${text.slice(0, 30)}".`); return; }
+      pickSession('KEEPER', `${hits.length} tale${hits.length === 1 ? '' : 's'} mention "${text.slice(0, 24)}".`, hits);
+      return;
+    }
     if (text.startsWith('/')) {
       const [cmd] = text.split(/\s+/);
       if (cmd === '/help') {
@@ -164,7 +207,7 @@ export default function RpgApp() {
       if (cmd === '/clear') { newChat(); return; }
     }
     doSend(text);
-  }, [input, doSend, newChat]);
+  }, [input, composer, doSend, newChat, pickSession]);
 
   // ---- server requests: permissions and questions ----
 
@@ -251,7 +294,7 @@ export default function RpgApp() {
   useEffect(() => {
     const canvas = canvasRef.current, host = hostRef.current;
     if (!canvas || !host) return;
-    const game = new Game(canvas, host, TOWN, {
+    const game = new Game(canvas, host, MAPS, 'town', {
       onTalk: (id) => talkRef.current(id),
       onUse: (id) => useRef_.current(id),
       onLog: () => setScroll({ kind: 'transcript' }),
@@ -267,7 +310,7 @@ export default function RpgApp() {
   }, []);
 
   useEffect(() => {
-    gameRef.current?.setInputBlocker(() => scroll !== null || composer);
+    gameRef.current?.setInputBlocker(() => scroll !== null || composer !== null);
   }, [scroll, composer]);
 
   useEffect(() => {
@@ -319,10 +362,24 @@ export default function RpgApp() {
         if (i === 1) ws.notify('session/cancel', { sessionId: ws.sessionId });
         return;
       }
-      setComposer(true);
+      setComposer('prompt');
       return;
     }
-    if (id === 'keeper') { handleUse('library'); return; }
+    if (id === 'keeper') {
+      const i = await game.choose('KEEPER', 'Welcome to the archive. What do you seek?', [
+        { label: 'The latest tale', description: 'The most recent conversation.' },
+        { label: 'Search by word', description: 'Find tales whose opening mentions a word.' },
+        { label: 'The manuscripts', description: 'Artifacts, illuminated.' },
+        { label: 'Nothing, thank you' },
+      ]);
+      if (i === 0) {
+        const latestTale = shelfSessions(L.sessions, 'week').concat(shelfSessions(L.sessions, 'month'), shelfSessions(L.sessions, 'old'))[0];
+        if (latestTale) offerSession(latestTale); else game.say('KEEPER', 'The archive is empty. Go and make a tale.');
+      }
+      if (i === 1) setComposer('search');
+      if (i === 2) handleUse('shelf-manuscripts');
+      return;
+    }
     if (id === 'innkeeper') { handleUse('inn'); return; }
     if (id === 'cat') { game.say('CAT', 'Mrrp.'); return; }
     if (id.startsWith('apprentice:')) {
@@ -338,7 +395,7 @@ export default function RpgApp() {
       const task = toPlain(a.rawInput).text;
       game.say(a.name, `Working on it.\n\n${task}`);
     }
-  }, [ws]);
+  }, [ws, offerSession]);
 
   const handleUse = useCallback(async (id: string) => {
     const game = gameRef.current;
@@ -365,7 +422,12 @@ export default function RpgApp() {
         if (i === 0) newChat();
         return;
       }
-      case 'library': {
+      case 'keeper-counter': handleTalk('keeper'); return;
+      case 'desk': game.say('READING DESK', 'A candle, a quill, and a stack of blank pages. Pick a tale from the shelves and read it here.'); return;
+      case 'shelf-week': pickSession('RECENT TALES', 'Tales from the last seven days.', shelfSessions(L.sessions, 'week')); return;
+      case 'shelf-month': pickSession('THIS MOON', 'Tales from the last thirty days.', shelfSessions(L.sessions, 'month')); return;
+      case 'shelf-old': pickSession('OLDER TALES', 'Dusty volumes, older than a moon.', shelfSessions(L.sessions, 'old')); return;
+      case 'shelf-manuscripts': {
         const resp = await ws.call('artifact_list', {});
         if (resp.error) { game.say('KEEPER', `The shelves are locked. ${resp.error.message}`); return; }
         const list = (resp.result as ArtifactListResult | null)?.artifacts ?? [];
@@ -396,14 +458,17 @@ export default function RpgApp() {
       ]);
       if (i === 0) selectSession(s);
     }
-  }, [ws, newChat, selectSession]);
+  }, [ws, newChat, selectSession, pickSession]);
 
   talkRef.current = handleTalk;
   useRef_.current = handleUse;
 
   const onKey = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); }
-    if (e.key === 'Escape') { e.preventDefault(); setComposer(false); }
+    // Stop the key reaching the game's window listener: by the time it
+    // bubbles there the textarea has unmounted and Enter would count as an
+    // act press on whatever scene the send just opened.
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); e.stopPropagation(); submit(); }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setComposer(null); }
   };
 
   const lastReply = [...messages].reverse().find(m => m.role === 'assistant' && m.content);
@@ -414,14 +479,14 @@ export default function RpgApp() {
         <canvas ref={canvasRef} className="rpg-screen" width={256} height={224} aria-label="Llamington town" />
         {composer && (
           <div className="rpg-composer">
-            <div className="rpg-nameplate">YOU</div>
+            <div className="rpg-nameplate">{composer === 'search' ? 'ASK THE KEEPER' : 'YOU'}</div>
             <div className="rpg-composer-inner">
               <textarea
                 ref={taRef}
                 value={input}
                 onChange={e => setInput(e.target.value)}
                 onKeyDown={onKey}
-                placeholder="What do you ask of Llamington?"
+                placeholder={composer === 'search' ? 'A word from the tale you seek...' : 'What do you ask of Llamington?'}
                 aria-label="Prompt"
               />
               <div className="rpg-composer-foot">

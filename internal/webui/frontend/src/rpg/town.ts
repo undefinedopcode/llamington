@@ -4,11 +4,20 @@
 
 import type { Dir } from './engine/actors';
 
+export interface Warp {
+  to: string;
+  x: number;
+  y: number;
+  dir: Dir;
+}
+
 export interface Poi {
   id: string;
   name: string;
   x: number;
   y: number;
+  /** using this POI walks the player through a door into another map */
+  warp?: Warp;
 }
 
 export interface FixedNpc {
@@ -21,6 +30,7 @@ export interface FixedNpc {
 }
 
 export interface TownMap {
+  id: string;
   name: string;
   w: number;
   h: number;
@@ -31,6 +41,8 @@ export interface TownMap {
   /** tiles whose animation frame is offset by position (water) */
   wave: Set<string>;
   pois: Map<string, Poi>;
+  /** tiles that warp when stepped on (interior exits) */
+  warps: Map<string, Warp>;
   npcs: FixedNpc[];
   spawn: { x: number; y: number; dir: Dir };
   /** bench tiles in front of the guild hall, where apprentices sit */
@@ -76,7 +88,7 @@ for (let i = 0; i < ROWS.length; i++) {
 
 const POIS: Poi[] = [
   { id: 'guild', name: 'GUILD HALL', x: 6, y: 4 },
-  { id: 'library', name: 'LIBRARY', x: 33, y: 4 },
+  { id: 'library', name: 'LIBRARY', x: 33, y: 4, warp: { to: 'library', x: 7, y: 11, dir: 'up' } },
   { id: 'inn', name: 'THE INN', x: 6, y: 11 },
   { id: 'board', name: 'QUEST BOARD', x: 23, y: 12 },
   { id: 'sign', name: 'SIGNPOST', x: 22, y: 17 },
@@ -97,6 +109,7 @@ const POIS: Poi[] = [
 ];
 
 export const TOWN: TownMap = {
+  id: 'town',
   name: 'LLAMINGTON',
   w: 40,
   h: 26,
@@ -105,9 +118,9 @@ export const TOWN: TownMap = {
   sprinkle: { '.': [[0.93, 'f'], [0.90, 'r']] },
   wave: new Set(['~']),
   pois: new Map(POIS.map(p => [`${p.x},${p.y}`, p])),
+  warps: new Map(),
   npcs: [
     { id: 'guide', name: 'LLAMINGTON', sprite: 'guide', x: 18, y: 12, dir: 'down' },
-    { id: 'keeper', name: 'KEEPER', sprite: 'keeper', x: 31, y: 5, dir: 'down' },
     { id: 'innkeeper', name: 'INNKEEPER', sprite: 'innkeeper', x: 4, y: 12, dir: 'right' },
     { id: 'cat', name: 'CAT', sprite: 'cat', x: 36, y: 6, dir: 'down' },
   ],
@@ -115,3 +128,63 @@ export const TOWN: TownMap = {
   benches: [{ x: 3, y: 6 }, { x: 5, y: 6 }, { x: 7, y: 6 }, { x: 9, y: 6 }],
   houses: [{ x: 6, y: 21 }, { x: 13, y: 21 }, { x: 26, y: 21 }, { x: 33, y: 21 }],
 };
+
+// ---- the library interior ----
+//
+// Shelves are the session archive, grouped by age; the top-right shelves hold
+// the illuminated manuscripts (artifacts). The Keeper stands behind the
+// counter; the counter tiles themselves are how you talk to her.
+
+const LIB_ROWS = [
+  '################',
+  '#LLLLLLLLLLLLLL#',
+  '#FFFFFFFFFFFFFF#',
+  '#FFFFCCCCCCFFFF#',
+  '#FFFFFFFFFFFFFF#',
+  '#LFFFFFFFFFFFFL#',
+  '#LFFFdFFFFdFFFL#',
+  '#LFFFFFFFFFFFFL#',
+  '#LFFFdFFFFdFFFL#',
+  '#LFFFFFFFFFFFFL#',
+  '#FFFFFFFFFFFFFF#',
+  '#FFFFFFFFFFFFFF#',
+  '#######ee#######',
+  '################',
+];
+for (let i = 0; i < LIB_ROWS.length; i++) {
+  if (LIB_ROWS[i].length !== 16) throw new Error(`library row ${i} is ${LIB_ROWS[i].length} wide, want 16`);
+}
+
+const LIB_POIS: Poi[] = [];
+for (let x = 1; x <= 7; x++) LIB_POIS.push({ id: 'shelf-month', name: 'THIS MOON', x, y: 1 });
+for (let x = 8; x <= 14; x++) LIB_POIS.push({ id: 'shelf-manuscripts', name: 'MANUSCRIPTS', x, y: 1 });
+for (let y = 5; y <= 9; y++) {
+  LIB_POIS.push({ id: 'shelf-week', name: 'RECENT TALES', x: 1, y });
+  LIB_POIS.push({ id: 'shelf-old', name: 'OLDER TALES', x: 14, y });
+}
+for (let x = 5; x <= 10; x++) LIB_POIS.push({ id: 'keeper-counter', name: 'COUNTER', x, y: 3 });
+for (const [x, y] of [[5, 6], [10, 6], [5, 8], [10, 8]]) LIB_POIS.push({ id: 'desk', name: 'READING DESK', x, y });
+
+export const LIBRARY: TownMap = {
+  id: 'library',
+  name: 'THE LIBRARY',
+  w: 16,
+  h: 14,
+  grid: LIB_ROWS,
+  solid: new Set('#LCd'.split('')),
+  sprinkle: {},
+  wave: new Set(),
+  pois: new Map(LIB_POIS.map(p => [`${p.x},${p.y}`, p])),
+  warps: new Map([
+    ['7,12', { to: 'town', x: 33, y: 5, dir: 'down' }],
+    ['8,12', { to: 'town', x: 33, y: 5, dir: 'down' }],
+  ]),
+  npcs: [
+    { id: 'keeper', name: 'KEEPER', sprite: 'keeper', x: 7, y: 2, dir: 'down' },
+  ],
+  spawn: { x: 7, y: 11, dir: 'up' },
+  benches: [],
+  houses: [],
+};
+
+export const MAPS: Record<string, TownMap> = { town: TOWN, library: LIBRARY };

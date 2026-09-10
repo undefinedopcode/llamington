@@ -11,12 +11,14 @@ import { sprite, type Dir } from './actors';
 import { Input } from './input';
 import { blip, isMuted, toggleMute } from './sound';
 import { Dialogue } from './dialogue';
-import type { TownMap } from '../town';
+import type { TownMap, Warp } from '../town';
 
 export type Bubble = 'work' | 'done' | 'cast' | null;
 
 export interface NpcDesc {
   id: string;
+  /** map the NPC lives on (default: the starting map) */
+  map?: string;
   name: string;
   sprite: string;
   x: number;
@@ -41,6 +43,11 @@ export interface Hud {
   pending: boolean;
 }
 
+export interface BookTurn {
+  name: string;
+  text: string;
+}
+
 export interface PlanView {
   title: string;
   steps: { title: string; status: string }[];
@@ -58,7 +65,7 @@ export interface GameEvents {
 }
 
 interface Scene {
-  kind: 'dialogue' | 'choice' | 'menu';
+  kind: 'dialogue' | 'choice' | 'menu' | 'book' | 'fade';
   update(dt: number): void;
   draw(ctx: Ctx): void;
 }
@@ -70,6 +77,7 @@ const BOX = { x: 8, y: 142, w: 240, h: 74 };
 
 interface Actor {
   id: string;
+  map: string;
   name: string;
   sprite: string;
   x: number;
@@ -90,7 +98,8 @@ export class Game {
   private banner: { text: string; t: number } | null = null;
 
   private player = { x: 0, y: 0, px: 0, py: 0, dir: 'down' as Dir, moving: false, t: 0, frame: 0, step: 0 };
-  private fixed: Actor[];
+  private map: TownMap;
+  private fixed = new Map<string, Actor[]>();
   private dynamic: Actor[] = [];
   private facing = new Map<string, Dir>();
   private warden: { x: number; y: number } | null = null;
@@ -105,14 +114,36 @@ export class Game {
   constructor(
     private canvas: HTMLCanvasElement,
     private host: HTMLElement,
-    private map: TownMap,
+    private maps: Record<string, TownMap>,
+    startMap: string,
     private events: GameEvents,
   ) {
     this.ctx = canvas.getContext('2d')!;
     this.ctx.imageSmoothingEnabled = false;
-    this.fixed = map.npcs.map(n => ({ ...n, bubble: null }));
-    this.player.x = map.spawn.x; this.player.y = map.spawn.y; this.player.dir = map.spawn.dir;
-    this.player.px = this.player.x * TS; this.player.py = this.player.y * TS;
+    for (const m of Object.values(maps)) this.fixed.set(m.id, m.npcs.map(n => ({ ...n, map: m.id, bubble: null })));
+    this.map = maps[startMap];
+    const sp = this.map.spawn;
+    this.player.x = sp.x; this.player.y = sp.y; this.player.dir = sp.dir;
+    this.player.px = sp.x * TS; this.player.py = sp.y * TS;
+  }
+
+  get mapId(): string { return this.map.id; }
+
+  /** Jump to another map at a position, no transition. */
+  loadMap(id: string, x: number, y: number, dir: Dir): void {
+    const m = this.maps[id];
+    if (!m) return;
+    this.map = m;
+    const p = this.player;
+    p.x = x; p.y = y; p.px = x * TS; p.py = y * TS; p.dir = dir; p.moving = false; p.t = 0;
+    this.showBanner(m.name);
+  }
+
+  /** Fade out, switch map, fade in. */
+  warp(w: Warp): void {
+    if (this.scenes.some(s => s.kind === 'fade')) return;
+    blip(300, 0.08, 0.03);
+    this.push(new FadeScene(this, () => this.loadMap(w.to, w.x, w.y, w.dir)));
   }
 
   // ---- lifecycle ----
@@ -158,7 +189,7 @@ export class Game {
 
   setNpcs(list: NpcDesc[]): void {
     this.dynamic = list.map(n => ({
-      id: n.id, name: n.name, sprite: n.sprite, x: n.x, y: n.y,
+      id: n.id, map: n.map ?? this.map.id, name: n.name, sprite: n.sprite, x: n.x, y: n.y,
       dir: this.facing.get(n.id) ?? n.dir ?? 'down',
       bubble: n.bubble ?? null, glyph: n.glyph,
     }));
@@ -172,6 +203,12 @@ export class Game {
   showBanner(text: string): void {
     this.banner = { text, t: 0 };
     blip(660, 0.06); setTimeout(() => blip(880, 0.08), 70);
+  }
+
+  /** Read a transcript turn by turn in the dialogue box. */
+  openBook(turns: BookTurn[]): void {
+    if (!turns.length) return;
+    this.push(new BookScene(this, turns));
   }
 
   /** Static dialogue, finalized. */
@@ -238,8 +275,12 @@ export class Game {
     if (x < 0 || y < 0 || x >= this.map.w || y >= this.map.h) return 'T';
     return this.map.grid[y][x];
   }
+  private actors(): Actor[] {
+    const here = this.map.id;
+    return [...(this.fixed.get(here) ?? []), ...this.dynamic.filter(n => n.map === here)];
+  }
   private actorAt(x: number, y: number): Actor | undefined {
-    return this.dynamic.find(n => n.x === x && n.y === y) ?? this.fixed.find(n => n.x === x && n.y === y);
+    return this.actors().find(n => n.x === x && n.y === y);
   }
   private walkable(x: number, y: number): boolean {
     if (this.map.solid.has(this.tileAt(x, y))) return false;
@@ -262,6 +303,7 @@ export class Game {
       return;
     }
     const poi = this.map.pois.get(`${tx},${ty}`);
+    if (poi?.warp) { this.warp(poi.warp); return; }
     if (poi) { blip(520, 0.05); this.events.onUse(poi.id); }
   }
 
@@ -284,6 +326,8 @@ export class Game {
         p.px = p.x * TS; p.py = p.y * TS;
         p.moving = false; p.t = 0;
         p.step++; p.frame = p.step % 2;
+        const w = this.map.warps.get(`${p.x},${p.y}`);
+        if (w) this.warp(w);
       } else {
         p.px = (p.x + dx * p.t) * TS;
         p.py = (p.y + dy * p.t) * TS;
@@ -338,7 +382,7 @@ export class Game {
 
     interface Drawn { px: number; py: number; img: HTMLCanvasElement; bubble: Bubble; glyph?: string }
     const actors: Drawn[] = [];
-    for (const n of [...this.fixed, ...this.dynamic]) {
+    for (const n of this.actors()) {
       const isGuide = n.id === 'guide';
       actors.push({
         px: n.x * TS, py: n.y * TS, img: sprite(n.sprite)[n.dir][0],
@@ -512,7 +556,7 @@ class ChoiceScene implements Scene {
     const lw = Math.max(...labels.map(l => textW(l)), textW('Cancel')) + 22;
     const shown = labels.slice(this.scroll, this.scroll + this.visible);
     const lh = shown.length * LH + 12;
-    const x = W - 8 - lw, y = BOX.y - lh - 2;
+    const x = W - 8 - lw, y = BOX.y - lh - 14;
     panel(ctx, x, y, lw, lh);
     let ly = y + 6;
     shown.forEach((l, k) => {
@@ -523,6 +567,56 @@ class ChoiceScene implements Scene {
     });
     if (this.scroll > 0) txt(ctx, '▲', x + lw - 10, y + 4, '#ffe06a');
     if (this.scroll + this.visible < labels.length) txt(ctx, '▼', x + lw - 10, y + lh - 10, '#ffe06a');
+  }
+}
+
+class FadeScene implements Scene {
+  kind = 'fade' as const;
+  private t = 0;
+  private phase: 'out' | 'in' = 'out';
+  constructor(private game: Game, private onDark: () => void) {}
+
+  update(dt: number): void {
+    this.t += dt / 0.32;
+    if (this.t < 1) return;
+    if (this.phase === 'out') { this.onDark(); this.phase = 'in'; this.t = 0; }
+    else this.game.pop(this);
+  }
+
+  draw(ctx: Ctx): void {
+    ctx.globalAlpha = this.phase === 'out' ? Math.min(1, this.t) : Math.max(0, 1 - this.t);
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+    ctx.globalAlpha = 1;
+  }
+}
+
+class BookScene implements Scene {
+  kind = 'book' as const;
+  private idx = 0;
+  private dlg: Dialogue;
+  constructor(private game: Game, private turns: BookTurn[]) {
+    this.dlg = new Dialogue(turns[0].name, turns[0].text);
+  }
+
+  update(dt: number): void {
+    const inp = this.game.inputRef;
+    if (this.dlg.tick(dt)) blip(700 + Math.random() * 90, 0.012, 0.02);
+    if (inp.pressed.has('cancel') || inp.pressed.has('menu')) { this.game.pop(this); blip(400, 0.05); return; }
+    if (inp.pressed.has('act')) {
+      if (this.dlg.advance() !== 'close') return;
+      this.idx++;
+      if (this.idx >= this.turns.length) { this.game.pop(this); blip(400, 0.05); return; }
+      const t = this.turns[this.idx];
+      this.dlg = new Dialogue(t.name, t.text);
+      blip(520, 0.03);
+    }
+  }
+
+  draw(ctx: Ctx): void {
+    drawBox(ctx, this.dlg.name, this.dlg.current(), Math.floor(this.dlg.chars));
+    const counter = `${this.idx + 1}/${this.turns.length}`;
+    txt(ctx, counter, BOX.x + BOX.w - 8 - textW(counter), BOX.y - 7, '#a8c0ff');
+    if (this.dlg.canAdvance()) drawMore(ctx, this.game.blink);
   }
 }
 

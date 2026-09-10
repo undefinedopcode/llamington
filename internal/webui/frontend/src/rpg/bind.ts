@@ -2,7 +2,7 @@
 // functions only: no React, no WebSocket, no canvas.
 
 import type { ChatMessage, SessionSummary, PlanState } from '../types';
-import type { NpcDesc, PlanView } from './engine/game';
+import type { NpcDesc, PlanView, BookTurn } from './engine/game';
 import type { TownMap } from './town';
 
 export interface PlainText {
@@ -119,6 +119,7 @@ export function apprentices(messages: ChatMessage[], max: number): Apprentice[] 
 export function apprenticeNpcs(list: Apprentice[], town: TownMap): NpcDesc[] {
   return list.slice(0, town.benches.length).map((a, i) => ({
     id: `apprentice:${a.toolCallId}`,
+    map: town.id,
     name: a.name,
     sprite: `apprentice-${a.toolCallId}`,
     x: town.benches[i].x,
@@ -149,4 +150,55 @@ export function lastExchange(messages: ChatMessage[]): { user: string; assistant
   }
   if (!assistant) return null;
   return { user, assistant };
+}
+
+/** A transcript as dialogue turns for the in-world book. Consecutive tool calls merge into one marginalia turn. */
+export function bookTurns(messages: ChatMessage[], agentName: string): BookTurn[] {
+  const out: BookTurn[] = [];
+  const who = agentName.toUpperCase();
+  for (const m of messages) {
+    if (m.role === 'user' && m.content.trim()) out.push({ name: 'YOU', text: toPlain(m.content).text });
+    else if (m.role === 'assistant' && m.content.trim()) out.push({ name: who, text: toPlain(m.content).text });
+    else if (m.role === 'command' && m.content.trim()) out.push({ name: 'TOWN CRIER', text: toPlain(m.content).text });
+    else if (m.role === 'tool' && m.toolCall) {
+      const line = `✦ ${m.toolCall.title}${m.toolCall.status === 'failed' ? ' (failed)' : ''}`;
+      const last = out[out.length - 1];
+      if (last && last.name === 'MARGINALIA') last.text += `\n${line}`;
+      else out.push({ name: 'MARGINALIA', text: line });
+    }
+  }
+  return out;
+}
+
+export type Shelf = 'week' | 'month' | 'old';
+const DAY = 86400000;
+
+/** Non-empty sessions on a shelf, newest first: week = last 7 days, month = 7 to 30 days, old = the rest. */
+export function shelfSessions(sessions: SessionSummary[], shelf: Shelf, now = Date.now()): SessionSummary[] {
+  return sessions
+    .filter(s => s.preview.trim() !== '')
+    .filter(s => {
+      const age = now - Date.parse(s.startTime);
+      if (shelf === 'week') return age < 7 * DAY;
+      if (shelf === 'month') return age >= 7 * DAY && age < 30 * DAY;
+      return age >= 30 * DAY;
+    })
+    .sort((a, b) => b.startTime.localeCompare(a.startTime));
+}
+
+/** Case-insensitive search over session previews, newest first. */
+export function searchSessions(sessions: SessionSummary[], query: string): SessionSummary[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  return sessions
+    .filter(s => s.preview.toLowerCase().includes(q))
+    .sort((a, b) => b.startTime.localeCompare(a.startTime));
+}
+
+/** "09 Sep" style label for a shelf entry. */
+export function sessionLabel(s: SessionSummary): string {
+  const d = new Date(s.startTime);
+  const day = String(d.getDate()).padStart(2, '0');
+  const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()];
+  return `${day} ${mon} ${s.preview.replace(/\s+/g, ' ').trim().slice(0, 20)}`;
 }

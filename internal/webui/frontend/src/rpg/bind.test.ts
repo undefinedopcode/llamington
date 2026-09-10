@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { toPlain, apprentices, apprenticeNpcs, houseSessions, lastExchange, castGlyph } from './bind';
+import {
+  toPlain, apprentices, apprenticeNpcs, houseSessions, lastExchange, castGlyph,
+  bookTurns, shelfSessions, searchSessions, sessionLabel,
+} from './bind';
 import { wrap, paginate } from './engine/font';
 import { Dialogue } from './engine/dialogue';
 import { TOWN } from './town';
@@ -117,5 +120,42 @@ describe('houses and recap', () => {
     ];
     expect(lastExchange(msgs)).toEqual({ user: 'q2', assistant: 'a2' });
     expect(lastExchange([])).toBeNull();
+  });
+});
+
+describe('the library', () => {
+  const day = 86400000;
+  const now = Date.parse('2026-09-10T12:00:00Z');
+  const at = (daysAgo: number, id: string, preview = 'tale ' + id): SessionSummary =>
+    ({ id, startTime: new Date(now - daysAgo * day).toISOString(), preview });
+
+  it('shelves sessions by age, newest first, skipping empty ones', () => {
+    const s = [at(1, 'a'), at(3, 'b'), at(10, 'c'), at(45, 'd'), at(2, 'e', '  ')];
+    expect(shelfSessions(s, 'week', now).map(x => x.id)).toEqual(['a', 'b']);
+    expect(shelfSessions(s, 'month', now).map(x => x.id)).toEqual(['c']);
+    expect(shelfSessions(s, 'old', now).map(x => x.id)).toEqual(['d']);
+  });
+  it('searches previews case-insensitively', () => {
+    const s = [at(1, 'a', 'Fix the Parser'), at(2, 'b', 'write docs'), at(0, 'c', 'parser tests')];
+    expect(searchSessions(s, 'PARSER').map(x => x.id)).toEqual(['c', 'a']);
+    expect(searchSessions(s, '  ')).toEqual([]);
+  });
+  it('labels a shelf entry with day, month and a preview stub', () => {
+    expect(sessionLabel({ id: 'x', startTime: '2026-09-09T10:00:00', preview: 'Say   hello in one short sentence please' }))
+      .toBe('09 Sep Say hello in one sho');
+  });
+  it('turns a transcript into book turns with merged marginalia', () => {
+    const msgs: ChatMessage[] = [
+      { id: '1', role: 'user', content: 'q', timestamp: 0 },
+      tool('t1', 'read_file', 'completed'),
+      tool('t2', 'grep', 'failed'),
+      { id: '2', role: 'assistant', content: '**a**', timestamp: 0 },
+      { id: '3', role: 'assistant', content: '', timestamp: 0 },
+    ];
+    expect(bookTurns(msgs, 'Llamington')).toEqual([
+      { name: 'YOU', text: 'q' },
+      { name: 'MARGINALIA', text: '✦ read_file\n✦ grep (failed)' },
+      { name: 'LLAMINGTON', text: 'a' },
+    ]);
   });
 });

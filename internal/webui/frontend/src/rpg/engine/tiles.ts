@@ -140,6 +140,58 @@ export function tiles(): Record<string, HTMLCanvasElement[]> {
       R(g, 1, 3, 14, 11, '#2f7a38'); R(g, 1, 3, 14, 2, '#3d9445');
       R(g, 3, 6, 2, 2, '#e07ab0'); R(g, 8, 8, 2, 2, '#e8d24a'); R(g, 11, 5, 2, 2, '#e07ab0'); R(g, 5, 10, 2, 2, '#f0f0f0');
     }),
+    // ── interiors
+    // stone wall
+    '#': bake(g => {
+      R(g, 0, 0, 16, 16, '#4e4759'); R(g, 0, 0, 16, 3, '#6a6274'); R(g, 0, 3, 16, 1, '#3a3446');
+      for (const [x, y, w] of [[2, 6, 5], [9, 9, 5], [3, 12, 5], [11, 5, 3]]) R(g, x, y, w, 1, '#3a3446');
+      R(g, 0, 0, 16, 1, '#867d92');
+    }),
+    // wooden floor
+    'F': bake(g => {
+      R(g, 0, 0, 16, 16, '#9a6b3c'); R(g, 0, 0, 16, 1, '#b07f49');
+      for (let y = 0; y < 16; y += 4) R(g, 0, y, 16, 1, '#7a5230');
+      R(g, 5, 1, 1, 3, '#7a5230'); R(g, 12, 5, 1, 3, '#7a5230'); R(g, 3, 9, 1, 3, '#7a5230'); R(g, 10, 13, 1, 3, '#7a5230');
+    }),
+    // bookshelf
+    'L': bake(g => {
+      R(g, 0, 0, 16, 16, '#5c3a1e'); R(g, 0, 0, 16, 1, '#7a5028');
+      const spines = ['#c0392b', '#2e86c1', '#27ae60', '#d4ac0d', '#8e44ad', '#e67e22', '#ecf0f1'];
+      for (let row = 0; row < 3; row++) {
+        const y = 2 + row * 5;
+        R(g, 1, y + 4, 14, 1, '#3a2416');
+        let x = 1;
+        let i = row * 3;
+        while (x < 15) {
+          const w = 1 + ((i * 7 + row) % 3);
+          const h = 3 + ((i + row) % 2);
+          R(g, x, y + 4 - h, Math.min(w, 15 - x), h, spines[i % spines.length]);
+          x += w + (i % 2);
+          i++;
+        }
+      }
+    }),
+    // counter
+    'C': bake(g => {
+      R(g, 0, 0, 16, 16, '#9a6b3c');
+      R(g, 0, 4, 16, 12, '#5c3a1e'); R(g, 0, 4, 16, 1, '#3a2416');
+      R(g, 0, 2, 16, 3, '#c9a06a'); R(g, 0, 2, 16, 1, '#e0bb80');
+      for (let x = 2; x < 16; x += 5) R(g, x, 8, 2, 6, '#4a2e17');
+    }),
+    // reading desk with a candle
+    'd': bake(g => {
+      R(g, 0, 0, 16, 16, '#9a6b3c');
+      for (let y = 0; y < 16; y += 4) R(g, 0, y, 16, 1, '#7a5230');
+      R(g, 2, 6, 12, 6, '#7a5028'); R(g, 2, 6, 12, 1, '#a87a48');
+      R(g, 3, 12, 2, 3, '#5c3a1e'); R(g, 11, 12, 2, 3, '#5c3a1e');
+      R(g, 4, 8, 5, 3, '#f0e6c8'); R(g, 11, 4, 1, 3, '#f4f4ff'); R(g, 11, 3, 1, 1, '#f2b03a');
+    }),
+    // exit mat
+    'e': bake(g => {
+      R(g, 0, 0, 16, 16, '#9a6b3c');
+      R(g, 1, 2, 14, 12, '#8a3a3a'); R(g, 2, 3, 12, 10, '#a64a4a'); R(g, 3, 4, 10, 8, '#8a3a3a');
+      R(g, 7, 6, 2, 5, '#e0bb80'); R(g, 5, 9, 6, 1, '#e0bb80'); R(g, 6, 10, 4, 1, '#e0bb80');
+    }),
     // server rack (the inference farm, animated LEDs)
     'c': bake((g, f) => {
       R(g, 0, 0, 16, 16, '#5f6773'); R(g, 0, 0, 16, 2, '#727b88');

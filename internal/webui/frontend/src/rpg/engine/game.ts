@@ -1,0 +1,582 @@
+// The game core: one canvas, a scene stack over the world, the player, NPCs
+// (fixed ones from the town plus dynamic ones pushed in by the shell), HUD,
+// and the dialogue/choice/menu scenes. The engine never touches the
+// WebSocket; the shell drives it through the public methods and listens to
+// GameEvents.
+
+import { W, H, TS, hash, type Ctx } from './gfx';
+import { txt, drawText, textW, panel, wrap, LH } from './font';
+import { tiles } from './tiles';
+import { sprite, type Dir } from './actors';
+import { Input } from './input';
+import { blip, isMuted, toggleMute } from './sound';
+import { Dialogue } from './dialogue';
+import type { TownMap } from '../town';
+
+export type Bubble = 'work' | 'done' | 'cast' | null;
+
+export interface NpcDesc {
+  id: string;
+  name: string;
+  sprite: string;
+  x: number;
+  y: number;
+  dir?: Dir;
+  bubble?: Bubble;
+  /** glyph drawn in a 'cast' bubble */
+  glyph?: string;
+}
+
+export interface ChoiceOption {
+  label: string;
+  description?: string;
+}
+
+export interface Hud {
+  model: string;
+  tokens: number;
+  maxTokens: number;
+  label: string;
+  connected: boolean;
+  pending: boolean;
+}
+
+export interface PlanView {
+  title: string;
+  steps: { title: string; status: string }[];
+}
+
+export interface GameEvents {
+  /** the player pressed act while facing an NPC */
+  onTalk(id: string): void;
+  /** the player pressed act while facing a point of interest */
+  onUse(id: string): void;
+  /** the player pressed the log key */
+  onLog(): void;
+  /** the player chose to read the full scroll of a long reply */
+  onScroll(): void;
+}
+
+interface Scene {
+  kind: 'dialogue' | 'choice' | 'menu';
+  update(dt: number): void;
+  draw(ctx: Ctx): void;
+}
+
+const DV: Record<Dir, [number, number]> = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
+const OPPOSITE: Record<Dir, Dir> = { up: 'down', down: 'up', left: 'right', right: 'left' };
+const MOVE_TIME = 0.17;
+const BOX = { x: 8, y: 142, w: 240, h: 74 };
+
+interface Actor {
+  id: string;
+  name: string;
+  sprite: string;
+  x: number;
+  y: number;
+  dir: Dir;
+  bubble: Bubble;
+  glyph?: string;
+}
+
+export class Game {
+  private ctx: Ctx;
+  private input = new Input();
+  private scenes: Scene[] = [];
+  private raf = 0;
+  private last = 0;
+  private animT = 0;
+  private blinkT = 0;
+  private banner: { text: string; t: number } | null = null;
+
+  private player = { x: 0, y: 0, px: 0, py: 0, dir: 'down' as Dir, moving: false, t: 0, frame: 0, step: 0 };
+  private fixed: Actor[];
+  private dynamic: Actor[] = [];
+  private facing = new Map<string, Dir>();
+  private warden: { x: number; y: number } | null = null;
+  private guideBubble: Bubble = null;
+  private guideGlyph = '';
+
+  private hud: Hud = { model: '', tokens: 0, maxTokens: 0, label: '', connected: false, pending: false };
+  private plan: PlanView | null = null;
+  /** the reply currently streaming (or last streamed); survives stepping away */
+  private stream: Dialogue | null = null;
+
+  constructor(
+    private canvas: HTMLCanvasElement,
+    private host: HTMLElement,
+    private map: TownMap,
+    private events: GameEvents,
+  ) {
+    this.ctx = canvas.getContext('2d')!;
+    this.ctx.imageSmoothingEnabled = false;
+    this.fixed = map.npcs.map(n => ({ ...n, bubble: null }));
+    this.player.x = map.spawn.x; this.player.y = map.spawn.y; this.player.dir = map.spawn.dir;
+    this.player.px = this.player.x * TS; this.player.py = this.player.y * TS;
+  }
+
+  // ---- lifecycle ----
+
+  start(): void {
+    this.input.attach(this.canvas, () => this.scenes.length === 0);
+    this.fit();
+    window.addEventListener('resize', this.fit);
+    this.last = performance.now();
+    this.raf = requestAnimationFrame(this.frame);
+    this.showBanner(this.map.name);
+  }
+
+  stop(): void {
+    cancelAnimationFrame(this.raf);
+    window.removeEventListener('resize', this.fit);
+    this.input.detach();
+  }
+
+  private fit = (): void => {
+    const r = this.host.getBoundingClientRect();
+    const s = Math.max(1, Math.min(Math.floor(r.width / W), Math.floor(r.height / H)));
+    this.canvas.style.width = `${W * s}px`;
+    this.canvas.style.height = `${H * s}px`;
+    this.host.style.setProperty('--rpg-scale', String(s));
+  };
+
+  private frame = (now: number): void => {
+    const dt = Math.min(0.05, (now - this.last) / 1000);
+    this.last = now;
+    if (this.input.pressed.has('mute')) { toggleMute(); blip(500, 0.03); }
+    if (this.input.pressed.has('log')) { this.events.onLog(); this.input.pressed.delete('log'); }
+    this.update(dt);
+    this.draw();
+    this.input.endFrame();
+    this.raf = requestAnimationFrame(this.frame);
+  };
+
+  // ---- shell-facing API ----
+
+  /** true when the player cannot walk (a box is open) */
+  busy(): boolean { return this.scenes.length > 0; }
+
+  setNpcs(list: NpcDesc[]): void {
+    this.dynamic = list.map(n => ({
+      id: n.id, name: n.name, sprite: n.sprite, x: n.x, y: n.y,
+      dir: this.facing.get(n.id) ?? n.dir ?? 'down',
+      bubble: n.bubble ?? null, glyph: n.glyph,
+    }));
+  }
+
+  setHud(h: Partial<Hud>): void { Object.assign(this.hud, h); }
+  setPlan(p: PlanView | null): void { this.plan = p; }
+  /** the guide's speech bubble while working on a reply */
+  setGuideBubble(b: Bubble, glyph = ''): void { this.guideBubble = b; this.guideGlyph = glyph; }
+
+  showBanner(text: string): void {
+    this.banner = { text, t: 0 };
+    blip(660, 0.06); setTimeout(() => blip(880, 0.08), 70);
+  }
+
+  /** Static dialogue, finalized. */
+  say(name: string, text: string, hasScroll = false): void {
+    const d = new Dialogue(name, text, true);
+    d.hasScroll = hasScroll;
+    this.push(new DialogueScene(this, d));
+  }
+
+  /** Begin a streamed reply: opens the box and returns its buffer. */
+  openStream(name: string): void {
+    this.stream = new Dialogue(name, '', false);
+    this.closeStreamScene();
+    this.push(new DialogueScene(this, this.stream));
+  }
+  appendStream(text: string): void { this.stream?.append(text); }
+  setStreamText(text: string): void { this.stream?.replace(text); }
+  setInputBlocker(fn: () => boolean): void { this.input.blocker = fn; }
+  finalizeStream(hasScroll: boolean): void { this.stream?.finalize(hasScroll); }
+  /** Re-open the current reply after the player stepped away. */
+  resumeStream(): boolean {
+    if (!this.stream) return false;
+    if (this.scenes.some(s => s instanceof DialogueScene && s.dlg === this.stream)) return true;
+    this.push(new DialogueScene(this, this.stream));
+    return true;
+  }
+  streamOpen(): boolean { return !!this.stream && !this.stream.finalized; }
+  private closeStreamScene(): void {
+    this.scenes = this.scenes.filter(s => !(s instanceof DialogueScene && s.isStream()));
+  }
+
+  /**
+   * Ask the player to pick one option. Resolves with the index, or null on
+   * cancel. With `warden`, the Gate Warden steps onto the path first.
+   */
+  choose(name: string, prompt: string, options: ChoiceOption[], warden = false): Promise<number | null> {
+    return new Promise(resolve => {
+      if (warden) {
+        const [dx, dy] = DV[this.player.dir];
+        this.warden = { x: this.player.x + dx, y: this.player.y + dy };
+        blip(300, 0.08, 0.03);
+      }
+      this.push(new ChoiceScene(this, name, prompt, options, (i) => {
+        if (warden) this.warden = null;
+        resolve(i);
+      }));
+    });
+  }
+
+  // ---- scene stack ----
+
+  push(s: Scene): void { this.scenes.push(s); }
+  pop(s: Scene): void { this.scenes = this.scenes.filter(x => x !== s); }
+  get inputRef(): Input { return this.input; }
+  get time(): number { return this.animT; }
+  get blink(): number { return this.blinkT; }
+  get planView(): PlanView | null { return this.plan; }
+  get hudView(): Hud { return this.hud; }
+  fireScroll(): void { this.events.onScroll(); }
+
+  // ---- world ----
+
+  private tileAt(x: number, y: number): string {
+    if (x < 0 || y < 0 || x >= this.map.w || y >= this.map.h) return 'T';
+    return this.map.grid[y][x];
+  }
+  private actorAt(x: number, y: number): Actor | undefined {
+    return this.dynamic.find(n => n.x === x && n.y === y) ?? this.fixed.find(n => n.x === x && n.y === y);
+  }
+  private walkable(x: number, y: number): boolean {
+    if (this.map.solid.has(this.tileAt(x, y))) return false;
+    if (this.actorAt(x, y)) return false;
+    if (this.warden && this.warden.x === x && this.warden.y === y) return false;
+    return true;
+  }
+
+  private interact(): void {
+    const [dx, dy] = DV[this.player.dir];
+    const tx = this.player.x + dx, ty = this.player.y + dy;
+    const npc = this.actorAt(tx, ty);
+    if (npc) {
+      if (npc.sprite !== 'cat') {
+        npc.dir = OPPOSITE[this.player.dir];
+        this.facing.set(npc.id, npc.dir);
+      }
+      blip(520, 0.05);
+      this.events.onTalk(npc.id);
+      return;
+    }
+    const poi = this.map.pois.get(`${tx},${ty}`);
+    if (poi) { blip(520, 0.05); this.events.onUse(poi.id); }
+  }
+
+  private update(dt: number): void {
+    this.animT += dt; this.blinkT += dt;
+    if (this.banner) { this.banner.t += dt; if (this.banner.t > 3) this.banner = null; }
+
+    const top = this.scenes[this.scenes.length - 1];
+    if (top) { top.update(dt); return; }
+
+    const p = this.player, inp = this.input;
+    if (inp.pressed.has('menu')) { this.push(new MenuScene(this)); blip(560, 0.05); return; }
+    if (inp.pressed.has('act')) { this.interact(); return; }
+
+    if (p.moving) {
+      p.t += dt / MOVE_TIME;
+      const [dx, dy] = DV[p.dir];
+      if (p.t >= 1) {
+        p.x += dx; p.y += dy;
+        p.px = p.x * TS; p.py = p.y * TS;
+        p.moving = false; p.t = 0;
+        p.step++; p.frame = p.step % 2;
+      } else {
+        p.px = (p.x + dx * p.t) * TS;
+        p.py = (p.y + dy * p.t) * TS;
+        p.frame = p.t < 0.5 ? p.step % 2 : (p.step + 1) % 2;
+      }
+    } else {
+      let d: Dir | null = null;
+      for (const k of ['up', 'down', 'left', 'right'] as Dir[]) if (inp.held.has(k)) { d = k; break; }
+      if (d) {
+        p.dir = d;
+        const [dx, dy] = DV[d];
+        if (this.walkable(p.x + dx, p.y + dy)) { p.moving = true; p.t = 0; }
+      } else p.frame = 0;
+    }
+  }
+
+  // ---- draw ----
+
+  private draw(): void {
+    const ctx = this.ctx;
+    this.drawWorld(ctx);
+    for (const s of this.scenes) s.draw(ctx);
+    const top = this.scenes[this.scenes.length - 1];
+    if (!top || top.kind !== 'menu') this.drawHud(ctx);
+    if (this.banner && (!top || top.kind !== 'menu')) this.drawBanner(ctx);
+    if (isMuted()) txt(ctx, 'MUTED', 226, 4, '#ffe06a');
+  }
+
+  private drawWorld(ctx: Ctx): void {
+    const m = this.map, T = tiles(), p = this.player;
+    const camX = Math.max(0, Math.min(m.w * TS - W, Math.round(p.px + 8 - W / 2)));
+    const camY = Math.max(0, Math.min(m.h * TS - H, Math.round(p.py + 8 - H / 2)));
+    const x0 = Math.floor(camX / TS), y0 = Math.floor(camY / TS);
+    const af = Math.floor(this.animT * 6) % 4;
+
+    for (let y = y0; y <= y0 + H / TS; y++) {
+      for (let x = x0; x <= x0 + W / TS; x++) {
+        let ch = this.tileAt(x, y);
+        const rules = m.sprinkle[ch];
+        if (rules) {
+          const hv = hash(x, y);
+          for (const [thr, sub] of rules) if (hv > thr) { ch = sub; break; }
+        }
+        const set = T[ch] || T['.'];
+        let fr = 0;
+        if (set.length > 1) {
+          fr = m.wave.has(ch) ? Math.floor(this.animT * 7 + x * 0.8 + y * 0.35) % set.length : af;
+        }
+        ctx.drawImage(set[fr], x * TS - camX, y * TS - camY);
+      }
+    }
+
+    interface Drawn { px: number; py: number; img: HTMLCanvasElement; bubble: Bubble; glyph?: string }
+    const actors: Drawn[] = [];
+    for (const n of [...this.fixed, ...this.dynamic]) {
+      const isGuide = n.id === 'guide';
+      actors.push({
+        px: n.x * TS, py: n.y * TS, img: sprite(n.sprite)[n.dir][0],
+        bubble: isGuide ? this.guideBubble : n.bubble, glyph: isGuide ? this.guideGlyph : n.glyph,
+      });
+    }
+    if (this.warden) actors.push({ px: this.warden.x * TS, py: this.warden.y * TS, img: sprite('warden')[OPPOSITE[p.dir]][0], bubble: null });
+    actors.push({ px: p.px, py: p.py, img: sprite('player')[p.dir][p.frame], bubble: null });
+    actors.sort((a, b) => a.py - b.py);
+    for (const a of actors) {
+      const sx = Math.round(a.px - camX), sy = Math.round(a.py - camY);
+      ctx.globalAlpha = 0.22;
+      ctx.fillStyle = '#000'; ctx.fillRect(sx + 4, sy + 14, 8, 3);
+      ctx.globalAlpha = 1;
+      ctx.drawImage(a.img, sx, sy);
+    }
+    for (const a of actors) if (a.bubble) this.drawBubble(ctx, Math.round(a.px - camX), Math.round(a.py - camY), a.bubble, a.glyph);
+  }
+
+  private drawBubble(ctx: Ctx, sx: number, sy: number, b: Bubble, glyph?: string): void {
+    const bx = sx + 2, by = sy - 10;
+    ctx.fillStyle = '#0a0a14'; ctx.fillRect(bx - 1, by - 1, 14, 11);
+    ctx.fillStyle = '#f4f4ff'; ctx.fillRect(bx, by, 12, 9);
+    ctx.fillStyle = '#f4f4ff'; ctx.fillRect(bx + 4, by + 9, 2, 1);
+    if (b === 'work') {
+      const n = Math.floor(this.animT * 3) % 4;
+      for (let i = 0; i < n; i++) { ctx.fillStyle = '#2a3a94'; ctx.fillRect(bx + 2 + i * 3, by + 6, 2, 2); }
+    } else if (b === 'done') {
+      drawText(ctx, '!', bx + 3, by + 1, '#c0392b');
+    } else if (b === 'cast') {
+      drawText(ctx, (glyph || '*').slice(0, 1), bx + 3, by + 1, '#2a3a94');
+    }
+  }
+
+  private drawHud(ctx: Ctx): void {
+    const h = this.hud;
+    if (!h.connected) {
+      if (Math.floor(this.blinkT * 2) % 2 === 0) txt(ctx, 'NO SIGNAL', 4, 4, '#ff6a6a');
+    }
+    if (h.maxTokens > 0) {
+      const w = 84, x = W - w - 4, y = 3;
+      panel(ctx, x, y, w, 15);
+      txt(ctx, 'MP', x + 5, y + 4, '#a8c0ff');
+      const bw = w - 26, frac = Math.max(0, Math.min(1, h.tokens / h.maxTokens));
+      ctx.fillStyle = '#0a0a14'; ctx.fillRect(x + 19, y + 5, bw, 5);
+      ctx.fillStyle = frac > 0.8 ? '#e0566f' : frac > 0.5 ? '#e8c46a' : '#6ee0b8';
+      ctx.fillRect(x + 20, y + 6, Math.round((bw - 2) * frac), 3);
+    }
+  }
+
+  private drawBanner(ctx: Ctx): void {
+    const b = this.banner!;
+    const a = b.t < 0.3 ? b.t / 0.3 : b.t > 2.5 ? (3 - b.t) / 0.5 : 1;
+    const w = textW(b.text) + 20;
+    ctx.globalAlpha = Math.max(0, Math.min(1, a));
+    panel(ctx, (W - w) / 2, 22, w, 17);
+    txt(ctx, b.text, (W - textW(b.text)) / 2, 28, '#ffe06a');
+    ctx.globalAlpha = 1;
+  }
+}
+
+// ---- scenes ----
+
+function drawBox(ctx: Ctx, name: string, lines: string[], budget: number): void {
+  const { x, y, w, h } = BOX;
+  panel(ctx, x, y, w, h);
+  if (name) {
+    const nw = textW(name) + 10;
+    panel(ctx, x + 4, y - 11, nw, 15);
+    txt(ctx, name, x + 9, y - 7, '#ffe06a');
+  }
+  let ly = y + 10;
+  for (const line of lines) {
+    txt(ctx, line.slice(0, Math.max(0, budget)), x + 10, ly, '#ffffff', false);
+    budget -= line.length + 1;
+    ly += LH + 2;
+    if (budget <= 0) break;
+  }
+}
+
+function drawMore(ctx: Ctx, blinkT: number): void {
+  if (Math.floor(blinkT * 3) % 2 !== 0) return;
+  const { x, y, w, h } = BOX;
+  ctx.fillStyle = '#ffe06a';
+  ctx.beginPath();
+  ctx.moveTo(x + w - 16, y + h - 14);
+  ctx.lineTo(x + w - 8, y + h - 14);
+  ctx.lineTo(x + w - 12, y + h - 8);
+  ctx.fill();
+}
+
+class DialogueScene implements Scene {
+  kind = 'dialogue' as const;
+  constructor(private game: Game, public dlg: Dialogue) {}
+
+  isStream(): boolean { return !this.dlg.finalized || this.dlg === (this.game as unknown as { stream: Dialogue | null }).stream; }
+
+  update(dt: number): void {
+    const inp = this.game.inputRef;
+    if (this.dlg.tick(dt)) blip(700 + Math.random() * 90, 0.012, 0.02);
+    if (inp.pressed.has('cancel') || inp.pressed.has('menu')) { this.game.pop(this); blip(400, 0.05); return; }
+    if (inp.pressed.has('act')) {
+      const r = this.dlg.advance();
+      if (r === 'close') {
+        this.game.pop(this);
+        blip(400, 0.05);
+        if (this.dlg.hasScroll) {
+          this.game.choose(this.dlg.name, 'The full reply is written on a scroll.', [
+            { label: 'Read the scroll' }, { label: 'Leave it' },
+          ]).then(i => { if (i === 0) this.game.fireScroll(); });
+        }
+      }
+    }
+  }
+
+  draw(ctx: Ctx): void {
+    drawBox(ctx, this.dlg.name, this.dlg.current(), Math.floor(this.dlg.chars));
+    if (this.dlg.waiting()) {
+      const n = Math.floor(this.game.time * 3) % 4;
+      const { x, y, w, h } = BOX;
+      for (let i = 0; i < n; i++) { ctx.fillStyle = '#ffe06a'; ctx.fillRect(x + w - 18 + i * 4, y + h - 10, 2, 2); }
+    } else if (this.dlg.canAdvance()) {
+      drawMore(ctx, this.game.blink);
+    }
+  }
+}
+
+class ChoiceScene implements Scene {
+  kind = 'choice' as const;
+  private cursor = 0;
+  private scroll = 0;
+  private promptLines: string[];
+  private readonly visible = 6;
+
+  constructor(
+    private game: Game,
+    private name: string,
+    prompt: string,
+    private options: ChoiceOption[],
+    private resolve: (i: number | null) => void,
+  ) {
+    this.promptLines = wrap(prompt, 36).slice(0, 2);
+  }
+
+  update(): void {
+    const inp = this.game.inputRef;
+    if (inp.pressed.has('cancel')) { this.finish(null); return; }
+    if (inp.pressed.has('down')) { this.cursor = (this.cursor + 1) % this.options.length; blip(600, 0.02); }
+    if (inp.pressed.has('up')) { this.cursor = (this.cursor - 1 + this.options.length) % this.options.length; blip(600, 0.02); }
+    if (this.cursor < this.scroll) this.scroll = this.cursor;
+    if (this.cursor >= this.scroll + this.visible) this.scroll = this.cursor - this.visible + 1;
+    if (inp.pressed.has('act')) this.finish(this.cursor);
+  }
+
+  private finish(i: number | null): void {
+    this.game.pop(this);
+    blip(i === null ? 300 : 760, 0.05);
+    this.resolve(i);
+  }
+
+  draw(ctx: Ctx): void {
+    const focused = this.options[this.cursor];
+    const lines = [...this.promptLines];
+    if (focused?.description) {
+      while (lines.length < 2) lines.push('');
+      lines.push(...wrap(focused.description, 36).slice(0, 2));
+    }
+    drawBox(ctx, this.name, lines, 9999);
+
+    const labels = this.options.map(o => o.label.slice(0, 30));
+    const lw = Math.max(...labels.map(l => textW(l)), textW('Cancel')) + 22;
+    const shown = labels.slice(this.scroll, this.scroll + this.visible);
+    const lh = shown.length * LH + 12;
+    const x = W - 8 - lw, y = BOX.y - lh - 2;
+    panel(ctx, x, y, lw, lh);
+    let ly = y + 6;
+    shown.forEach((l, k) => {
+      const idx = this.scroll + k;
+      if (idx === this.cursor) txt(ctx, '✦', x + 6, ly, '#ffe06a');
+      txt(ctx, l, x + 16, ly, idx === this.cursor ? '#ffffff' : '#c8d4ff');
+      ly += LH;
+    });
+    if (this.scroll > 0) txt(ctx, '▲', x + lw - 10, y + 4, '#ffe06a');
+    if (this.scroll + this.visible < labels.length) txt(ctx, '▼', x + lw - 10, y + lh - 10, '#ffe06a');
+  }
+}
+
+const STEP_GLYPH: Record<string, string> = { pending: '[ ]', in_progress: '[>]', completed: '[x]', skipped: '[-]' };
+
+class MenuScene implements Scene {
+  kind = 'menu' as const;
+  private scroll = 0;
+  constructor(private game: Game) {}
+
+  update(): void {
+    const inp = this.game.inputRef;
+    if (inp.pressed.has('menu') || inp.pressed.has('act') || inp.pressed.has('cancel')) { this.game.pop(this); blip(400, 0.05); return; }
+    if (inp.pressed.has('down')) this.scroll++;
+    if (inp.pressed.has('up')) this.scroll = Math.max(0, this.scroll - 1);
+  }
+
+  draw(ctx: Ctx): void {
+    panel(ctx, 16, 12, 224, 200);
+    txt(ctx, 'QUEST LOG', 28, 22, '#ffe06a');
+    const h = this.game.hudView;
+    txt(ctx, h.pending ? 'WORKING' : 'IDLE', 190, 22, '#a8c0ff');
+    ctx.fillStyle = '#5a6ac0'; ctx.fillRect(28, 34, 200, 1);
+
+    const rows: { t: string; c: string }[] = [];
+    const plan = this.game.planView;
+    if (plan) {
+      for (const l of wrap(plan.title, 32)) rows.push({ t: l, c: '#ffffff' });
+      for (const s of plan.steps) {
+        const g = STEP_GLYPH[s.status] ?? '[ ]';
+        const ls = wrap(s.title, 28);
+        rows.push({ t: `${g} ${ls[0]}`, c: s.status === 'completed' ? '#7f8fd8' : s.status === 'in_progress' ? '#ffe06a' : '#c8d4ff' });
+        for (const l of ls.slice(1)) rows.push({ t: `    ${l}`, c: '#9fb4ff' });
+      }
+    } else {
+      rows.push({ t: 'No quest has been posted yet.', c: '#c8d4ff' });
+      rows.push({ t: 'Ask Llamington for a plan.', c: '#c8d4ff' });
+    }
+    rows.push({ t: '', c: '' });
+    rows.push({ t: '— STATUS —', c: '#7f8fd8' });
+    rows.push({ t: `CLASS  ${h.model || 'unknown'}`.slice(0, 32), c: '#ffffff' });
+    if (h.maxTokens > 0) rows.push({ t: `MP     ${fmtK(h.tokens)} / ${fmtK(h.maxTokens)}`, c: '#ffffff' });
+    if (h.label) for (const l of wrap(`PLACE  ${h.label}`, 32)) rows.push({ t: l, c: '#ffffff' });
+
+    const per = 14;
+    this.scroll = Math.max(0, Math.min(this.scroll, Math.max(0, rows.length - per)));
+    let y = 44;
+    for (const r of rows.slice(this.scroll, this.scroll + per)) { txt(ctx, r.t, 28, y, r.c); y += LH; }
+    if (this.scroll > 0) txt(ctx, '▲', 224, 44, '#ffe06a');
+    if (this.scroll + per < rows.length) txt(ctx, '▼', 224, 190, '#ffe06a');
+    txt(ctx, 'X / ESC close   L transcript', 28, 200, '#7f8fd8');
+  }
+}
+
+function fmtK(n: number): string {
+  return n >= 1000 ? `${Math.round(n / 1000)}k` : String(n);
+}

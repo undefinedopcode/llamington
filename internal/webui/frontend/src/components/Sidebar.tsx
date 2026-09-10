@@ -92,6 +92,12 @@ export const Sidebar = memo(function Sidebar({
               aria-label="Export conversation"
             >↓</button>
           )}
+          <a
+            className="theme-toggle"
+            href="/rpg"
+            title="RPG mode"
+            aria-label="Open RPG mode"
+          >⚔</a>
           <button
             className="theme-toggle"
             onClick={onToggleTheme}

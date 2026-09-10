@@ -1,0 +1,476 @@
+// RPG mode shell. Owns the canvas mount, the DOM composer, the scroll modal
+// and the session plumbing; the Game instance renders everything else.
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useWebSocket } from '../useWebSocket';
+import { useMessages, nextId } from '../useMessages';
+import { Markdown } from '../components/Markdown';
+import { loadCache, saveCache, contextToChatMessages, toContextMessages } from '../sessionCache';
+import { Update } from '../types';
+import type {
+  ChatMessage, SessionSummary, ContextMessage, RequestPermissionRequest,
+  AskUserQuestionRequest, ArtifactListResult, WorkflowListResult,
+} from '../types';
+import { Game } from './engine/game';
+import { TOWN } from './town';
+import {
+  toPlain, castGlyph, apprentices, apprenticeNpcs, planView, houseSessions, lastExchange,
+} from './bind';
+import './rpg.css';
+
+const HELP = [
+  'ARROWS or WASD to walk. Z, SPACE or ENTER to talk and to turn pages. ESC steps away from a conversation.',
+  'X opens the quest log. L unrolls the whole transcript. M mutes.',
+  'Llamington waits in the square. The guild benches seat apprentices. The library keeps artifacts, the board posts quests, and the houses on the south road remember old tales.',
+].join('\n\n');
+
+type Scroll = { kind: 'reply'; title: string; md: string } | { kind: 'transcript' } | null;
+
+export default function RpgApp() {
+  const ws = useWebSocket();
+  const {
+    messages, setMessages, commands, agentName, model, contextTokens, maxTokens, plan,
+    streamingIdRef, handleUpdate,
+  } = useMessages();
+
+  const hostRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const gameRef = useRef<Game | null>(null);
+  const taRef = useRef<HTMLTextAreaElement>(null);
+
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+  const [composer, setComposer] = useState(false);
+  const [input, setInput] = useState('');
+  const [scroll, setScroll] = useState<Scroll>(null);
+  const [srText, setSrText] = useState('');
+
+  // Latest values for the stable game event handlers.
+  const latest = useRef({ messages, sessions, pending, agentName, model, contextTokens, maxTokens, commands });
+  latest.current = { messages, sessions, pending, agentName, model, contextTokens, maxTokens, commands };
+  const loadedForSessionRef = useRef<string | null>(null);
+  // The Game is built once; its callbacks go through refs so they always see
+  // the current handlers (and the current ws.sessionId) rather than the
+  // first render's.
+  const talkRef = useRef<(id: string) => void>(() => {});
+  const useRef_ = useRef<(id: string) => void>(() => {});
+  // Raw markdown of the reply currently streaming into the dialogue box.
+  const rawRef = useRef('');
+  const streamActiveRef = useRef(false);
+
+  // ---- session plumbing (mirrors App.tsx) ----
+
+  const refreshSessions = useCallback(async () => {
+    if (!ws.sessionId) return;
+    const resp = await ws.call('session/list', { sessionId: ws.sessionId });
+    if (resp.error) return;
+    setSessions((resp.result as { sessions?: SessionSummary[] }).sessions ?? []);
+  }, [ws]);
+
+  useEffect(() => {
+    if (activeSessionId) saveCache(activeSessionId, messages);
+  }, [messages, activeSessionId]);
+
+  useEffect(() => {
+    if (!ws.sessionId) return;
+    if (loadedForSessionRef.current !== ws.sessionId) {
+      loadedForSessionRef.current = ws.sessionId;
+      setActiveSessionId(ws.sessionId);
+      setMessages(loadCache(ws.sessionId));
+    }
+    refreshSessions();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ws.sessionId]);
+
+  const selectSession = useCallback(async (s: SessionSummary) => {
+    const game = gameRef.current;
+    setActiveSessionId(s.id);
+    streamingIdRef.current = null;
+    setMessages(loadCache(s.id));
+    const resp = await ws.call('session/load', { sessionId: s.id });
+    if (resp.error) { game?.say('HOUSE', `The door is stuck. ${resp.error.message}`); return; }
+    const ctx = (resp.result as { messages?: ContextMessage[] }).messages ?? [];
+    const chat = contextToChatMessages(ctx);
+    setMessages(chat);
+    saveCache(s.id, chat);
+    if (ws.sessionId && chat.length > 0) {
+      ws.call('session/load_context', { sessionId: ws.sessionId, messages: toContextMessages(chat) }).catch(() => {});
+    }
+    game?.showBanner(new Date(s.startTime).toLocaleDateString().toUpperCase());
+    const ex = lastExchange(chat);
+    if (ex) {
+      const p = toPlain(ex.assistant);
+      game?.say('LLAMINGTON', `Ah, you're back. Last time you asked: "${ex.user.slice(0, 80)}"\n\n${p.text}`, p.hasScroll);
+    } else {
+      game?.say('LLAMINGTON', 'You settle in. Nothing much happened here yet.');
+    }
+  }, [ws, streamingIdRef, setMessages]);
+
+  const newChat = useCallback(() => {
+    setActiveSessionId(ws.sessionId);
+    setMessages([]);
+    streamingIdRef.current = null;
+    if (ws.sessionId) {
+      ws.call('session/load_context', { sessionId: ws.sessionId, messages: [] }).catch(() => {});
+      saveCache(ws.sessionId, []);
+    }
+    gameRef.current?.showBanner('A NEW TALE');
+  }, [ws, streamingIdRef, setMessages]);
+
+  // ---- prompting ----
+
+  const doSend = useCallback(async (text: string) => {
+    if (!ws.sessionId) return;
+    const game = gameRef.current;
+    setMessages(prev => [...prev, { id: nextId(), role: 'user', content: text, timestamp: Date.now() }]);
+    setPending(true);
+    rawRef.current = '';
+    streamActiveRef.current = true;
+    game?.openStream(latest.current.agentName.toUpperCase());
+    try {
+      const resp = await ws.call('session/prompt', { sessionId: ws.sessionId, prompt: [{ type: 'text', text }] });
+      if (streamingIdRef.current) {
+        const sid = streamingIdRef.current;
+        streamingIdRef.current = null;
+        setMessages(prev => prev.map(m => m.id === sid ? { ...m, streaming: false } : m));
+      }
+      if (resp.error && resp.error.message !== 'timeout') {
+        game?.say('LLAMINGTON', `Something went wrong. ${resp.error.message}`);
+      }
+    } finally {
+      if (streamActiveRef.current) {
+        streamActiveRef.current = false;
+        game?.finalizeStream(toPlain(rawRef.current).hasScroll);
+      }
+      setPending(false);
+      refreshSessions();
+    }
+  }, [ws, streamingIdRef, setMessages, refreshSessions]);
+
+  const submit = useCallback(() => {
+    const text = input.trim();
+    const game = gameRef.current;
+    if (!text) { setComposer(false); return; }
+    setInput('');
+    setComposer(false);
+    if (text.startsWith('/')) {
+      const [cmd] = text.split(/\s+/);
+      if (cmd === '/help') {
+        const help = latest.current.commands.map(c => `/${c.name} ${c.description || ''}`).join('\n');
+        game?.say('SPELLBOOK', help || 'No spells known.', true);
+        return;
+      }
+      if (cmd === '/clear') { newChat(); return; }
+    }
+    doSend(text);
+  }, [input, doSend, newChat]);
+
+  // ---- server requests: permissions and questions ----
+
+  useEffect(() => {
+    const offReq = ws.onRequest(async (method, params, id) => {
+      const game = gameRef.current;
+      if (!game) return;
+      if (method === 'session/request_permission') {
+        const req = params as RequestPermissionRequest;
+        const what = req.toolCall.title || req.toolCall.name;
+        const i = await game.choose('GATE WARDEN', `Halt. Llamington wishes to ${what}. Do you allow it?`,
+          req.options.map(o => ({ label: o.label, description: o.description })), true);
+        if (i === null) ws.sendResponse(id, { outcome: { type: 'cancelled' } });
+        else ws.sendResponse(id, { outcome: { type: 'selected', optionId: req.options[i].id } });
+      } else if (method === 'session/ask_user_question') {
+        const req = params as AskUserQuestionRequest;
+        const answers: Record<string, string> = {};
+        for (const q of req.questions) {
+          const i = await game.choose(q.header.toUpperCase().slice(0, 20) || 'QUESTION', q.question,
+            q.options.map(o => ({ label: o.label, description: o.description })), true);
+          if (i === null) { ws.sendResponse(id, { cancelled: true }); return; }
+          answers[q.question] = q.options[i].label;
+        }
+        ws.sendResponse(id, { answers });
+      }
+    });
+    return () => { offReq(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ---- session updates: reducer for state, direct taps for game beats ----
+
+  useEffect(() => {
+    const offMsg = ws.onMessage((update) => {
+      handleUpdate(update);
+      const game = gameRef.current;
+      if (!game) return;
+      switch (update.sessionUpdate) {
+        case Update.AgentMessageChunk: {
+          const text = (update.content as { text?: string } | undefined)?.text;
+          if (!text) break;
+          if (!streamActiveRef.current) {
+            streamActiveRef.current = true;
+            rawRef.current = '';
+            game.openStream(latest.current.agentName.toUpperCase());
+          }
+          rawRef.current += text;
+          game.setStreamText(toPlain(rawRef.current).text);
+          break;
+        }
+        case Update.AgentMessage: {
+          if (streamActiveRef.current) {
+            streamActiveRef.current = false;
+            const p = toPlain(rawRef.current);
+            game.finalizeStream(p.hasScroll);
+            setSrText(p.text);
+          }
+          break;
+        }
+        case Update.ToolCall:
+        case Update.ToolCallUpdate: {
+          const st = update.status || 'pending';
+          if (streamActiveRef.current && rawRef.current) {
+            streamActiveRef.current = false;
+            game.finalizeStream(toPlain(rawRef.current).hasScroll);
+          }
+          if (st === 'completed' || st === 'failed') game.setGuideBubble('work');
+          else game.setGuideBubble('cast', castGlyph(update.kind || '', update.title || ''));
+          break;
+        }
+        case Update.CommandOutput: {
+          const text = (update.content as { text?: string } | undefined)?.text;
+          if (text) { const p = toPlain(text); game.say('TOWN CRIER', p.text, p.hasScroll); }
+          break;
+        }
+      }
+    });
+    return () => { offMsg(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ---- game lifecycle ----
+
+  useEffect(() => {
+    const canvas = canvasRef.current, host = hostRef.current;
+    if (!canvas || !host) return;
+    const game = new Game(canvas, host, TOWN, {
+      onTalk: (id) => talkRef.current(id),
+      onUse: (id) => useRef_.current(id),
+      onLog: () => setScroll({ kind: 'transcript' }),
+      onScroll: () => {
+        const last = [...latest.current.messages].reverse().find(m => m.role === 'assistant' && m.content);
+        setScroll(last ? { kind: 'reply', title: latest.current.agentName.toUpperCase(), md: last.content } : { kind: 'transcript' });
+      },
+    });
+    gameRef.current = game;
+    game.start();
+    return () => { game.stop(); gameRef.current = null; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    gameRef.current?.setInputBlocker(() => scroll !== null || composer);
+  }, [scroll, composer]);
+
+  useEffect(() => {
+    gameRef.current?.setHud({
+      model, tokens: contextTokens, maxTokens, connected: ws.connected, pending,
+      label: activeSessionId ? `session ${activeSessionId.slice(0, 8)}` : '',
+    });
+  }, [model, contextTokens, maxTokens, ws.connected, pending, activeSessionId]);
+
+  useEffect(() => { gameRef.current?.setPlan(planView(plan)); }, [plan]);
+
+  useEffect(() => {
+    const game = gameRef.current;
+    if (!game) return;
+    if (!pending) game.setGuideBubble(null);
+    else if (!game.streamOpen()) game.setGuideBubble('work');
+  }, [pending]);
+
+  useEffect(() => {
+    gameRef.current?.setNpcs(apprenticeNpcs(apprentices(messages, TOWN.benches.length), TOWN));
+  }, [messages]);
+
+  useEffect(() => {
+    if (composer) requestAnimationFrame(() => taRef.current?.focus());
+  }, [composer]);
+
+  useEffect(() => {
+    if (!scroll) return;
+    const h = (e: KeyboardEvent): void => { if (e.key === 'Escape') { e.stopImmediatePropagation(); setScroll(null); } };
+    window.addEventListener('keydown', h, true);
+    return () => window.removeEventListener('keydown', h, true);
+  }, [scroll]);
+
+  // ---- world interactions ----
+
+  const handleTalk = useCallback(async (id: string) => {
+    const game = gameRef.current;
+    if (!game) return;
+    const L = latest.current;
+    if (id === 'guide') {
+      if (!ws.sessionId) { game.say('LLAMINGTON', 'The wind carries no voice. Wait for the signal to return.'); return; }
+      if (L.pending) {
+        const i = await game.choose('LLAMINGTON', 'I am still working on your last request.', [
+          { label: 'Listen', description: 'Return to the reply in progress.' },
+          { label: 'Interrupt', description: 'Cancel the current turn.' },
+          { label: 'Leave', description: 'Come back later.' },
+        ]);
+        if (i === 0 && !game.resumeStream()) game.say('LLAMINGTON', 'Give me a moment more.');
+        if (i === 1) ws.notify('session/cancel', { sessionId: ws.sessionId });
+        return;
+      }
+      setComposer(true);
+      return;
+    }
+    if (id === 'keeper') { handleUse('library'); return; }
+    if (id === 'innkeeper') { handleUse('inn'); return; }
+    if (id === 'cat') { game.say('CAT', 'Mrrp.'); return; }
+    if (id.startsWith('apprentice:')) {
+      const tcId = id.slice('apprentice:'.length);
+      const a = apprentices(L.messages, TOWN.benches.length).find(x => x.toolCallId === tcId);
+      if (!a) return;
+      if (a.status === 'completed') {
+        const p = toPlain(a.rawOutput || 'Done. Nothing to report.');
+        game.say(a.name, p.text, p.hasScroll || a.rawOutput.length > 400);
+        return;
+      }
+      if (a.status === 'failed') { game.say(a.name, 'I... could not finish it. Sorry.'); return; }
+      const task = toPlain(a.rawInput).text;
+      game.say(a.name, `Working on it.\n\n${task}`);
+    }
+  }, [ws]);
+
+  const handleUse = useCallback(async (id: string) => {
+    const game = gameRef.current;
+    if (!game) return;
+    const L = latest.current;
+    switch (id) {
+      case 'sign': game.say('SIGNPOST', HELP); return;
+      case 'well': {
+        const mp = L.maxTokens ? `${L.contextTokens.toLocaleString()} of ${L.maxTokens.toLocaleString()} drops of mana remain in the context.` : 'The water is still. No mana has been drawn yet.';
+        game.say('THE WELL', `You peer in. ${mp}`);
+        return;
+      }
+      case 'farm': game.say('INFERENCE FARM', `The racks hum. ${L.model ? `A ${L.model} is running.` : 'Nothing is running.'}`); return;
+      case 'guild': {
+        const list = apprentices(L.messages, 8);
+        if (!list.length) { game.say('GUILD HALL', 'The hall is quiet. Apprentices appear on the benches when Llamington delegates work.'); return; }
+        game.say('GUILD HALL', list.map(a => `• ${a.name}: ${a.status}`).join('\n'));
+        return;
+      }
+      case 'inn': {
+        const i = await game.choose('INNKEEPER', 'A fresh room, traveller? Your current tale will be put away.', [
+          { label: 'Yes, a new tale' }, { label: 'Not now' },
+        ]);
+        if (i === 0) newChat();
+        return;
+      }
+      case 'library': {
+        const resp = await ws.call('artifact_list', {});
+        if (resp.error) { game.say('KEEPER', `The shelves are locked. ${resp.error.message}`); return; }
+        const list = (resp.result as ArtifactListResult | null)?.artifacts ?? [];
+        if (!list.length) { game.say('KEEPER', 'The shelves are empty. Ask Llamington to write an artifact.'); return; }
+        const sorted = [...list].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 12);
+        const i = await game.choose('KEEPER', `The shelves hold ${list.length} scroll${list.length === 1 ? '' : 's'}. Which one?`,
+          sorted.map(a => ({ label: a.title.slice(0, 28), description: (a.tags ?? []).join(', ') || a.scope })));
+        if (i !== null) window.open(`/artifact/${sorted[i].uuid}`, '_blank', 'noopener');
+        return;
+      }
+      case 'board': {
+        const resp = await ws.call('workflow_list', {});
+        if (resp.error) { game.say('QUEST BOARD', 'The board is bare. Workflows are not available here.'); return; }
+        const list = (resp.result as WorkflowListResult | null)?.instances ?? [];
+        if (!list.length) { game.say('QUEST BOARD', 'No quests are posted.'); return; }
+        const lines = list.slice(0, 10).map(w => `• ${w.definition} (${w.status}) at ${w.currentState}`);
+        game.say('QUEST BOARD', lines.join('\n'));
+        return;
+      }
+    }
+    if (id.startsWith('house-')) {
+      const idx = Number(id.slice('house-'.length));
+      const s = houseSessions(L.sessions, TOWN.houses.length)[idx];
+      if (!s) { game.say('HOUSE', 'Nobody lives here yet.'); return; }
+      const when = new Date(s.startTime).toLocaleString();
+      const i = await game.choose('HOUSE', `${when}: "${s.preview.slice(0, 60)}"`, [
+        { label: 'Enter', description: 'Load this session and continue it.' }, { label: 'Leave' },
+      ]);
+      if (i === 0) selectSession(s);
+    }
+  }, [ws, newChat, selectSession]);
+
+  talkRef.current = handleTalk;
+  useRef_.current = handleUse;
+
+  const onKey = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); }
+    if (e.key === 'Escape') { e.preventDefault(); setComposer(false); }
+  };
+
+  const lastReply = [...messages].reverse().find(m => m.role === 'assistant' && m.content);
+
+  return (
+    <div className="rpg-root">
+      <div className="rpg-stage" ref={hostRef}>
+        <canvas ref={canvasRef} className="rpg-screen" width={256} height={224} aria-label="Llamington town" />
+        {composer && (
+          <div className="rpg-composer">
+            <div className="rpg-nameplate">YOU</div>
+            <div className="rpg-composer-inner">
+              <textarea
+                ref={taRef}
+                value={input}
+                onChange={e => setInput(e.target.value)}
+                onKeyDown={onKey}
+                placeholder="What do you ask of Llamington?"
+                aria-label="Prompt"
+              />
+              <div className="rpg-composer-foot">
+                <span>ENTER send · SHIFT+ENTER newline · ESC close</span>
+                <span>{commands.length ? '/help spells' : ''}</span>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+      <div className="rpg-hint">
+        <b>ARROWS / WASD</b> move · <b>Z / SPACE</b> talk · <b>X</b> quest log · <b>L</b> transcript · <b>M</b> mute · <a href="/">back to chat</a>
+      </div>
+      <div className="rpg-sr" aria-live="polite">{srText}</div>
+      {scroll && (
+        <div className="rpg-scroll-backdrop" onClick={() => setScroll(null)}>
+          <div className="rpg-scroll" role="dialog" aria-modal="true" onClick={e => e.stopPropagation()}>
+            <div className="rpg-scroll-inner">
+              <div className="rpg-scroll-head">
+                <span>{scroll.kind === 'reply' ? scroll.title : 'THE TRANSCRIPT'}</span>
+                <button onClick={() => setScroll(null)}>CLOSE (ESC)</button>
+              </div>
+              <div className="rpg-scroll-body">
+                {scroll.kind === 'reply' && <Markdown content={scroll.md} />}
+                {scroll.kind === 'transcript' && (messages.length === 0
+                  ? <p>Nothing has been said yet.</p>
+                  : messages.map(m => <Turn key={m.id} m={m} who={agentName} />))}
+                {scroll.kind === 'transcript' && !lastReply && null}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Turn({ m, who }: { m: ChatMessage; who: string }) {
+  if (m.role === 'user') {
+    return <div className="rpg-turn"><div className="rpg-turn-who">YOU</div><div className="rpg-turn-user">{m.content}</div></div>;
+  }
+  if (m.role === 'assistant') {
+    return <div className="rpg-turn"><div className="rpg-turn-who">{who.toUpperCase()}</div><Markdown content={m.content} /></div>;
+  }
+  if (m.role === 'tool' && m.toolCall) {
+    return <div className="rpg-turn"><div className="rpg-turn-who">✦ {m.toolCall.title} · {m.toolCall.status}</div></div>;
+  }
+  if (m.role === 'command') {
+    return <div className="rpg-turn"><div className="rpg-turn-who">TOWN CRIER</div><Markdown content={m.content} /></div>;
+  }
+  return null;
+}

@@ -1,0 +1,191 @@
+/* RPG mode. Scoped under .rpg-root; the global stylesheet's body rules still
+   apply, so the root pins itself over the viewport and paints its own ground. */
+
+.rpg-root {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: #07070c;
+  background-image: radial-gradient(ellipse at 50% 0%, #1a1a2e 0%, #07070c 70%);
+  color: #8a8ab0;
+  font-family: ui-monospace, 'Courier New', monospace;
+  overflow: hidden;
+  --rpg-scale: 1;
+}
+
+.rpg-stage {
+  position: relative;
+  flex: 0 1 auto;
+  width: 100%;
+  height: calc(100% - 60px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.rpg-screen {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  display: block;
+  border: 3px solid #23233a;
+  border-radius: 4px;
+  box-shadow: 0 0 0 6px #101018, 0 18px 50px rgba(0, 0, 0, 0.8);
+  background: #000;
+}
+
+.rpg-hint {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-align: center;
+  line-height: 1.6;
+  padding-bottom: 8px;
+}
+.rpg-hint b { color: #c9c9e8; font-weight: 400; }
+.rpg-hint a { color: #ffd75e; text-decoration: none; }
+.rpg-hint a:hover { text-decoration: underline; }
+
+/* The composer sits exactly where the dialogue box would be, over the canvas. */
+.rpg-composer {
+  position: absolute;
+  left: 50%;
+  bottom: calc(50% - (112px * var(--rpg-scale)) + (8px * var(--rpg-scale)));
+  transform: translateX(-50%);
+  width: calc(240px * var(--rpg-scale));
+  height: calc(74px * var(--rpg-scale));
+  box-sizing: border-box;
+  padding: calc(3px * var(--rpg-scale));
+  background: #0a0a14;
+  box-shadow: inset 0 0 0 calc(1px * var(--rpg-scale)) #0a0a14, inset 0 0 0 calc(2px * var(--rpg-scale)) #e8e8f4;
+}
+.rpg-composer-inner {
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(#2a3a94, #141c58);
+  display: flex;
+  flex-direction: column;
+}
+.rpg-composer textarea {
+  flex: 1;
+  width: 100%;
+  resize: none;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: #fff;
+  font-family: ui-monospace, 'Courier New', monospace;
+  font-size: calc(7px * var(--rpg-scale));
+  line-height: 1.5;
+  padding: calc(6px * var(--rpg-scale)) calc(8px * var(--rpg-scale)) 0;
+  text-shadow: calc(1px * var(--rpg-scale)) calc(1px * var(--rpg-scale)) 0 #0a0a14;
+}
+.rpg-composer textarea::placeholder { color: #7f8fd8; }
+.rpg-composer-foot {
+  display: flex;
+  justify-content: space-between;
+  padding: 0 calc(8px * var(--rpg-scale)) calc(4px * var(--rpg-scale));
+  font-size: calc(5px * var(--rpg-scale));
+  color: #7f8fd8;
+  letter-spacing: 0.05em;
+}
+.rpg-nameplate {
+  position: absolute;
+  left: calc(4px * var(--rpg-scale));
+  top: calc(-11px * var(--rpg-scale));
+  padding: calc(4px * var(--rpg-scale)) calc(5px * var(--rpg-scale));
+  background: linear-gradient(#2a3a94, #141c58);
+  box-shadow: 0 0 0 calc(1px * var(--rpg-scale)) #0a0a14, 0 0 0 calc(2px * var(--rpg-scale)) #e8e8f4, 0 0 0 calc(3px * var(--rpg-scale)) #0a0a14;
+  color: #ffe06a;
+  font-size: calc(6px * var(--rpg-scale));
+  letter-spacing: 0.05em;
+  text-shadow: calc(1px * var(--rpg-scale)) calc(1px * var(--rpg-scale)) 0 #0a0a14;
+}
+
+/* Scroll modal: the real markdown renderer in an SNES frame. */
+.rpg-scroll-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(4, 2, 14, 0.82);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 10;
+}
+.rpg-scroll {
+  width: min(880px, 92vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  background: #0a0a14;
+  padding: 4px;
+  box-shadow: inset 0 0 0 1px #0a0a14, inset 0 0 0 3px #e8e8f4, 0 18px 50px rgba(0, 0, 0, 0.8);
+}
+.rpg-scroll-inner {
+  background: linear-gradient(#1c2870, #101848);
+  color: #e8e8f4;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.rpg-scroll-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 16px;
+  border-bottom: 1px solid #5a6ac0;
+  color: #ffe06a;
+  letter-spacing: 0.12em;
+  font-size: 12px;
+}
+.rpg-scroll-head button {
+  background: transparent;
+  border: 1px solid #5a6ac0;
+  color: #c8d4ff;
+  font-family: inherit;
+  font-size: 11px;
+  padding: 3px 10px;
+  cursor: pointer;
+}
+.rpg-scroll-head button:hover { background: #2a3a94; }
+.rpg-scroll-body {
+  overflow: auto;
+  padding: 12px 20px 20px;
+  font-family: var(--font-serif, Georgia, serif);
+  font-size: 15px;
+  line-height: 1.55;
+  color: #e8e8f4;
+}
+.rpg-scroll-body .rpg-turn { margin: 0 0 18px; }
+.rpg-scroll-body .rpg-turn-who {
+  font-family: ui-monospace, 'Courier New', monospace;
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  color: #ffe06a;
+  margin-bottom: 4px;
+}
+.rpg-scroll-body .rpg-turn-user { color: #c8d4ff; white-space: pre-wrap; }
+.rpg-scroll-body pre {
+  background: #0a0a14;
+  border: 1px solid #5a6ac0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  font-size: 13px;
+}
+.rpg-scroll-body code { font-family: var(--font-mono, monospace); }
+.rpg-scroll-body a { color: #ffd75e; }
+.rpg-scroll-body table { border-collapse: collapse; }
+.rpg-scroll-body th, .rpg-scroll-body td { border: 1px solid #5a6ac0; padding: 4px 8px; }
+
+.rpg-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) { .rpg-hint { font-size: 10px; } }

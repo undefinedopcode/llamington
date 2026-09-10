@@ -156,6 +156,14 @@ export function houseSessions(sessions: SessionSummary[], houses: number): (Sess
   return Array.from({ length: houses }, (_, i) => sorted[i] ?? null);
 }
 
+/** Indices of houses whose session started today (local date). */
+export function litHouses(sessions: SessionSummary[], houses: number, now = new Date()): number[] {
+  const today = now.toDateString();
+  return houseSessions(sessions, houses)
+    .map((s, i) => (s && new Date(s.startTime).toDateString() === today ? i : -1))
+    .filter(i => i >= 0);
+}
+
 /** The last exchange in a loaded session, for the "you settle in" recap. */
 export function lastExchange(messages: ChatMessage[]): { user: string; assistant: string } | null {
   let assistant = '', user = '';

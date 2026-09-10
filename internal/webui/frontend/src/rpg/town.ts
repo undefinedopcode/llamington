@@ -53,6 +53,12 @@ export interface TownMap {
   deliver: { x: number; y: number };
   /** where the guide walks for each kind of tool call */
   errands: Record<string, { x: number; y: number }>;
+  /** the sky applies: day/night tint and lit windows */
+  outdoor: boolean;
+  /** windows that are always lit after dark */
+  lamps: { x: number; y: number }[];
+  /** windows lit while apprentices are about */
+  guildWindows: { x: number; y: number }[];
   /** house doors, in the order sessions are assigned to them */
   houses: { x: number; y: number }[];
 }
@@ -114,6 +120,15 @@ const POIS: Poi[] = [
   { id: 'house-3', name: 'HOUSE', x: 33, y: 21 },
 ];
 
+/** The 'W' window tiles in the wall row around a door. */
+export function windowsNear(grid: string[], door: { x: number; y: number }, reach = 3): { x: number; y: number }[] {
+  const out: { x: number; y: number }[] = [];
+  for (let x = door.x - reach; x <= door.x + reach; x++) {
+    if (grid[door.y]?.[x] === 'W') out.push({ x, y: door.y });
+  }
+  return out;
+}
+
 export const TOWN: TownMap = {
   id: 'town',
   name: 'LLAMINGTON',
@@ -142,6 +157,9 @@ export const TOWN: TownMap = {
     board: { x: 23, y: 13 },
   },
   houses: [{ x: 6, y: 21 }, { x: 13, y: 21 }, { x: 26, y: 21 }, { x: 33, y: 21 }],
+  outdoor: true,
+  lamps: [...windowsNear(ROWS, { x: 33, y: 4 }), ...windowsNear(ROWS, { x: 6, y: 11 })],
+  guildWindows: windowsNear(ROWS, { x: 6, y: 4 }),
 };
 
 // ---- the library interior ----
@@ -203,6 +221,9 @@ export const LIBRARY: TownMap = {
   deliver: { x: 7, y: 4 },
   errands: {},
   houses: [],
+  outdoor: false,
+  lamps: [],
+  guildWindows: [],
 };
 
 export const MAPS: Record<string, TownMap> = { town: TOWN, library: LIBRARY };

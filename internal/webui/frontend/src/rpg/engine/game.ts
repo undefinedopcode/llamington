@@ -11,7 +11,7 @@ import { sprite, type Dir } from './actors';
 import { Input } from './input';
 import { blip, isMuted, toggleMute } from './sound';
 import { Dialogue } from './dialogue';
-import type { TownMap, Warp } from '../town';
+import { windowsNear, type TownMap, type Warp } from '../town';
 
 export type Bubble = 'work' | 'done' | 'cast' | null;
 
@@ -138,6 +138,8 @@ export class Game {
   private guideGlyph = '';
 
   private hud: Hud = { model: '', tokens: 0, maxTokens: 0, label: '', connected: false, pending: false };
+  private hourOverride: number | null = null;
+  private litHouses = new Set<number>();
   private plan: PlanView | null = null;
   /** the reply currently streaming (or last streamed); survives stepping away */
   private stream: Dialogue | null = null;
@@ -318,6 +320,15 @@ export class Game {
   }
 
   setHud(h: Partial<Hud>): void { Object.assign(this.hud, h); }
+  /** Pin the clock (for screenshots); null follows the wall clock. */
+  setHour(h: number | null): void { this.hourOverride = h; }
+  hour(): number {
+    if (this.hourOverride !== null) return this.hourOverride;
+    const d = new Date();
+    return d.getHours() + d.getMinutes() / 60;
+  }
+  /** Which houses (by index) have their windows lit after dark. */
+  setLitHouses(idx: number[]): void { this.litHouses = new Set(idx); }
   setPlan(p: PlanView | null): void { this.plan = p; }
   /** the guide's speech bubble while working on a reply */
   setGuideBubble(b: Bubble, glyph = ''): void { this.guideBubble = b; this.guideGlyph = glyph; }
@@ -519,7 +530,44 @@ export class Game {
       ctx.globalAlpha = 1;
       ctx.drawImage(a.img, sx, sy);
     }
+    if (m.outdoor) this.drawSky(ctx, camX, camY);
     for (const a of actors) if (a.bubble) this.drawBubble(ctx, Math.round(a.px - camX), Math.round(a.py - camY), a.bubble, a.glyph);
+  }
+
+  /** Day/night tint from the clock, then lit windows glowing through it. */
+  private drawSky(ctx: Ctx, camX: number, camY: number): void {
+    const m = this.map;
+    const [r, g, b] = skyTint(this.hour());
+    if (r === 255 && g === 255 && b === 255) return;
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.fillStyle = `rgb(${r},${g},${b})`;
+    ctx.fillRect(0, 0, W, H);
+    ctx.globalCompositeOperation = 'source-over';
+
+    const dark = 1 - (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    if (dark < 0.15) return;
+    const lit: Pt[] = [...m.lamps];
+    if (this.dynamic.some(a => a.map === m.id)) lit.push(...m.guildWindows);
+    for (const i of this.litHouses) {
+      const door = m.houses[i];
+      if (door) lit.push(...windowsNear(m.grid, door));
+    }
+    const flicker = 1 + Math.sin(this.animT * 9) * 0.04 + Math.sin(this.animT * 17.3) * 0.03;
+    for (const w of lit) {
+      const sx = w.x * TS - camX, sy = w.y * TS - camY;
+      if (sx < -TS || sy < -TS || sx > W || sy > H) continue;
+      ctx.fillStyle = '#ffd86a';
+      ctx.fillRect(sx + 5, sy + 5, 6, 5);
+      ctx.fillStyle = '#fff2c0';
+      ctx.fillRect(sx + 6, sy + 6, 2, 2);
+      ctx.globalCompositeOperation = 'lighter';
+      const gr = ctx.createRadialGradient(sx + 8, sy + 8, 2, sx + 8, sy + 8, 22 * flicker);
+      gr.addColorStop(0, `rgba(255,190,90,${0.42 * dark})`);
+      gr.addColorStop(1, 'rgba(255,190,90,0)');
+      ctx.fillStyle = gr;
+      ctx.fillRect(sx - 16, sy - 16, 48, 48);
+      ctx.globalCompositeOperation = 'source-over';
+    }
   }
 
   private drawBubble(ctx: Ctx, sx: number, sy: number, b: Bubble, glyph?: string): void {
@@ -562,6 +610,42 @@ export class Game {
     txt(ctx, b.text, (W - textW(b.text)) / 2, 28, '#ffe06a');
     ctx.globalAlpha = 1;
   }
+}
+
+// ---- sky ----
+
+type RGB = [number, number, number];
+/** Multiply-tint keyframes by hour; the last entry wraps to the first. */
+const SKY: [number, RGB][] = [
+  [5, [88, 104, 176]],      // deep night
+  [6.5, [232, 176, 128]],   // dawn
+  [8, [255, 255, 255]],     // day
+  [18, [255, 255, 255]],
+  [19.5, [232, 176, 128]],  // dusk
+  [21, [88, 104, 176]],     // night
+];
+
+export function skyTint(hour: number): RGB {
+  const h = ((hour % 24) + 24) % 24;
+  for (let i = 0; i < SKY.length; i++) {
+    const [h0, c0] = SKY[i];
+    const [h1raw, c1] = SKY[(i + 1) % SKY.length];
+    const h1 = h1raw <= h0 ? h1raw + 24 : h1raw;
+    const hh = h < h0 ? h + 24 : h;
+    if (hh >= h0 && hh <= h1) {
+      const t = (hh - h0) / (h1 - h0);
+      return [0, 1, 2].map(k => Math.round(c0[k] + (c1[k] - c0[k]) * t)) as RGB;
+    }
+  }
+  return [255, 255, 255];
+}
+
+function skyWord(hour: number): string {
+  const h = ((hour % 24) + 24) % 24;
+  if (h < 5 || h >= 21) return 'NIGHT';
+  if (h < 8) return 'DAWN';
+  if (h < 18) return 'DAY';
+  return 'DUSK';
 }
 
 // ---- pathfinding ----
@@ -820,6 +904,9 @@ class MenuScene implements Scene {
     rows.push({ t: `CLASS  ${h.model || 'unknown'}`.slice(0, 32), c: '#ffffff' });
     if (h.maxTokens > 0) rows.push({ t: `MP     ${fmtK(h.tokens)} / ${fmtK(h.maxTokens)}`, c: '#ffffff' });
     if (h.label) for (const l of wrap(`PLACE  ${h.label}`, 32)) rows.push({ t: l, c: '#ffffff' });
+    const hr = this.game.hour();
+    const hh = String(Math.floor(hr)).padStart(2, '0'), mm = String(Math.floor((hr % 1) * 60)).padStart(2, '0');
+    rows.push({ t: `TIME   ${hh}:${mm}  ${skyWord(hr)}`, c: '#ffffff' });
 
     const per = 14;
     this.scroll = Math.max(0, Math.min(this.scroll, Math.max(0, rows.length - per)));

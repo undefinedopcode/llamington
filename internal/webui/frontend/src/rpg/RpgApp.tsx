@@ -15,12 +15,12 @@ import { Game } from './engine/game';
 import { TOWN, MAPS } from './town';
 import {
   toPlain, castGlyph, apprentices, apprenticeNpcs, planView, houseSessions, lastExchange,
-  bookTurns, shelfSessions, searchSessions, sessionLabel, errandFor,
+  bookTurns, shelfSessions, searchSessions, sessionLabel, errandFor, litHouses,
 } from './bind';
 import './rpg.css';
 
 const HELP = [
-  'ARROWS or WASD to walk. Z, SPACE or ENTER to talk and to turn pages. ESC steps away from a conversation.',
+  'ARROWS or WASD to walk. Z, SPACE or ENTER to talk and to turn pages. ESC steps away from a conversation, even while Llamington is still working; talk to him again to listen.',
   'X opens the quest log. L unrolls the whole transcript. M mutes.',
   'Llamington waits in the square. The guild benches seat apprentices. The library keeps every past tale and the manuscripts, the board posts quests, and the houses on the south road are the most recent tales.',
 ].join('\n\n');
@@ -311,6 +311,8 @@ export default function RpgApp() {
       },
     });
     gameRef.current = game;
+    const hour = new URLSearchParams(window.location.search).get('hour');
+    if (hour !== null && hour !== '' && !Number.isNaN(Number(hour))) game.setHour(Number(hour));
     game.start();
     return () => { game.stop(); gameRef.current = null; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -328,6 +330,10 @@ export default function RpgApp() {
   }, [model, contextTokens, maxTokens, ws.connected, pending, activeSessionId]);
 
   useEffect(() => { gameRef.current?.setPlan(planView(plan)); }, [plan]);
+
+  useEffect(() => {
+    gameRef.current?.setLitHouses(litHouses(sessions, TOWN.houses.length));
+  }, [sessions]);
 
   useEffect(() => {
     const game = gameRef.current;

@@ -1,9 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import {
   toPlain, apprentices, apprenticeNpcs, houseSessions, lastExchange, castGlyph,
-  bookTurns, shelfSessions, searchSessions, sessionLabel, errandFor,
+  bookTurns, shelfSessions, searchSessions, sessionLabel, errandFor, litHouses,
 } from './bind';
-import { findPath } from './engine/game';
+import { findPath, skyTint } from './engine/game';
+import { windowsNear } from './town';
 import { wrap, paginate } from './engine/font';
 import { Dialogue } from './engine/dialogue';
 import { TOWN } from './town';
@@ -169,6 +170,32 @@ describe('the library', () => {
       { name: 'MARGINALIA', text: '✦ read_file\n✦ grep (failed)' },
       { name: 'LLAMINGTON', text: 'a' },
     ]);
+  });
+});
+
+describe('night', () => {
+  it('lights the houses whose session is from today', () => {
+    const now = new Date('2026-09-10T21:00:00');
+    const s: SessionSummary[] = [
+      { id: 'a', startTime: '2026-09-10T08:00:00', preview: 'today' },
+      { id: 'b', startTime: '2026-09-09T23:00:00', preview: 'yesterday' },
+      { id: 'c', startTime: '2026-09-10T20:00:00', preview: 'also today' },
+    ];
+    // houses are newest first: c, a, b
+    expect(litHouses(s, 4, now)).toEqual([0, 1]);
+  });
+  it('finds the window tiles beside a door', () => {
+    expect(windowsNear(TOWN.grid, TOWN.houses[0])).toEqual([{ x: 4, y: 21 }, { x: 5, y: 21 }, { x: 7, y: 21 }, { x: 8, y: 21 }]);
+    expect(TOWN.lamps.length).toBe(12);
+    expect(TOWN.guildWindows.length).toBe(6);
+  });
+  it('tints white by day, warm at dusk, blue at night', () => {
+    expect(skyTint(12)).toEqual([255, 255, 255]);
+    const dusk = skyTint(19.5);
+    expect(dusk[0]).toBeGreaterThan(dusk[2]);
+    const night = skyTint(1);
+    expect(night[2]).toBeGreaterThan(night[0]);
+    expect(skyTint(3)).toEqual(skyTint(27));
   });
 });
 

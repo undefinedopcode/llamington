@@ -12,6 +12,8 @@ import type {
   AskUserQuestionRequest, ArtifactListResult, WorkflowListResult, MemoryListResult,
 } from '../types';
 import { Game } from './engine/game';
+import { installTrueTypeAtlas } from './engine/font';
+import fontUrl from './assets/MinecraftStandard.otf?url';
 import { TOWN, MAPS } from './town';
 import {
   toPlain, castGlyph, apprentices, apprenticeNpcs, planView, houseSessions, lastExchange,
@@ -323,6 +325,18 @@ export default function RpgApp() {
     gameRef.current?.setInputBlocker(() => scroll !== null || composer !== null);
   }, [scroll, composer]);
 
+  // One face for the canvas and the DOM: load the pixel font, then bake it
+  // into the text atlas. Until then the built-in bitmap font draws.
+  useEffect(() => {
+    let cancelled = false;
+    try {
+      const face = new FontFace('MinecraftStandard', `url(${fontUrl})`);
+      document.fonts.add(face);
+      face.load().then(() => { if (!cancelled) installTrueTypeAtlas('MinecraftStandard'); }).catch(() => {});
+    } catch { /* no FontFace API: keep the bitmap font */ }
+    return () => { cancelled = true; };
+  }, []);
+
   useEffect(() => {
     gameRef.current?.setHud({
       model, tokens: contextTokens, maxTokens, connected: ws.connected, pending,
@@ -555,8 +569,8 @@ export default function RpgApp() {
                 aria-label="Prompt"
               />
               <div className="rpg-composer-foot">
-                <span>ENTER send · SHIFT+ENTER newline · ESC close</span>
-                <span>{commands.length ? '/help spells' : ''}</span>
+                <span>ENTER send · ESC close</span>
+                <span>{commands.length ? '/help' : ''}</span>
               </div>
             </div>
           </div>

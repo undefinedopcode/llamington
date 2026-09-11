@@ -1,6 +1,15 @@
 /* RPG mode. Scoped under .rpg-root; the global stylesheet's body rules still
    apply, so the root pins itself over the viewport and paints its own ground. */
 
+/* Minecraft Standard (CC PD, see assets/MinecraftStandard-LICENSE.txt): a
+   pixel face on a 1px grid at 6px. Used at integer multiples of 6px so the
+   DOM composer matches the canvas atlas baked from the same file. */
+@font-face {
+  font-family: 'MinecraftStandard';
+  src: url('./assets/MinecraftStandard.otf') format('opentype');
+  font-display: swap;
+}
+
 .rpg-root {
   position: fixed;
   inset: 0;
@@ -12,7 +21,8 @@
   background: #07070c;
   background-image: radial-gradient(ellipse at 50% 0%, #1a1a2e 0%, #07070c 70%);
   color: #8a8ab0;
-  font-family: ui-monospace, 'Courier New', monospace;
+  font-family: 'MinecraftStandard', ui-monospace, 'Courier New', monospace;
+  -webkit-font-smoothing: none;
   overflow: hidden;
   --rpg-scale: 1;
 }
@@ -38,8 +48,8 @@
 }
 
 .rpg-hint {
-  font-size: 11px;
-  letter-spacing: 0.08em;
+  font-size: 12px;
+  letter-spacing: 0;
   text-align: center;
   line-height: 1.6;
   padding-bottom: 8px;
@@ -76,10 +86,10 @@
   outline: 0;
   background: transparent;
   color: #fff;
-  font-family: ui-monospace, 'Courier New', monospace;
-  font-size: calc(7px * var(--rpg-scale));
-  line-height: 1.5;
-  padding: calc(6px * var(--rpg-scale)) calc(8px * var(--rpg-scale)) 0;
+  font-family: 'MinecraftStandard', ui-monospace, 'Courier New', monospace;
+  font-size: calc(6px * var(--rpg-scale));
+  line-height: calc(12px * var(--rpg-scale));
+  padding: calc(7px * var(--rpg-scale)) calc(10px * var(--rpg-scale)) 0;
   text-shadow: calc(1px * var(--rpg-scale)) calc(1px * var(--rpg-scale)) 0 #0a0a14;
 }
 .rpg-composer textarea::placeholder { color: #7f8fd8; }
@@ -87,9 +97,9 @@
   display: flex;
   justify-content: space-between;
   padding: 0 calc(8px * var(--rpg-scale)) calc(4px * var(--rpg-scale));
-  font-size: calc(5px * var(--rpg-scale));
+  font-size: calc(6px * var(--rpg-scale));
   color: #7f8fd8;
-  letter-spacing: 0.05em;
+  letter-spacing: 0;
 }
 .rpg-nameplate {
   position: absolute;
@@ -100,7 +110,8 @@
   box-shadow: 0 0 0 calc(1px * var(--rpg-scale)) #0a0a14, 0 0 0 calc(2px * var(--rpg-scale)) #e8e8f4, 0 0 0 calc(3px * var(--rpg-scale)) #0a0a14;
   color: #ffe06a;
   font-size: calc(6px * var(--rpg-scale));
-  letter-spacing: 0.05em;
+  line-height: calc(7px * var(--rpg-scale));
+  letter-spacing: 0;
   text-shadow: calc(1px * var(--rpg-scale)) calc(1px * var(--rpg-scale)) 0 #0a0a14;
 }
 
@@ -137,7 +148,7 @@
   padding: 10px 16px;
   border-bottom: 1px solid #5a6ac0;
   color: #ffe06a;
-  letter-spacing: 0.12em;
+  letter-spacing: 0;
   font-size: 12px;
 }
 .rpg-scroll-head button {
@@ -160,9 +171,9 @@
 }
 .rpg-scroll-body .rpg-turn { margin: 0 0 18px; }
 .rpg-scroll-body .rpg-turn-who {
-  font-family: ui-monospace, 'Courier New', monospace;
-  font-size: 11px;
-  letter-spacing: 0.12em;
+  font-family: 'MinecraftStandard', ui-monospace, 'Courier New', monospace;
+  font-size: 12px;
+  letter-spacing: 0;
   color: #ffe06a;
   margin-bottom: 4px;
 }

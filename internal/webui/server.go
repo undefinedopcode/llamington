@@ -27,6 +27,7 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/internal/core"
 	"github.com/undefinedopcode/ollama-acp/internal/mcpserver"
+	"github.com/undefinedopcode/ollama-acp/internal/memory"
 	"github.com/undefinedopcode/ollama-acp/internal/transport"
 	"github.com/undefinedopcode/ollama-acp/internal/workflows"
 	"github.com/undefinedopcode/ollama-acp/pkg/jsonrpc"
@@ -46,6 +47,7 @@ type Server struct {
 	artifactStore *artifacts.Manager   // shared; serves /artifact/<uuid>
 	workflowStore bridge.WorkflowStore // shared; backs workflow.* tools
 	browserStore  bridge.BrowserStore  // shared; backs browser.* tools (dedicated Chrome)
+	memoryStore   *memory.Manager      // shared; serves memory_list to the browser
 	mu            sync.Mutex
 	closed        bool
 }
@@ -153,6 +155,14 @@ func (s *Server) SetWorkflowStore(store bridge.WorkflowStore) {
 // instance over CDP. Must be called before Listen. The same instance is
 // injected into each engine via engine.SetBrowserStore so all tabs share one
 // Chrome process. The server closes the store on Close to kill Chrome.
+// SetMemoryStore injects the shared memory manager for the server's project
+// directory so the browser can list memories directly (memory_list) without a
+// prompt in flight. It must be the same OpenShared instance the per-connection
+// engines use, which holds when both resolve the same directory and config.
+func (s *Server) SetMemoryStore(store *memory.Manager) {
+	s.memoryStore = store
+}
+
 func (s *Server) SetBrowserStore(store bridge.BrowserStore) {
 	s.browserStore = store
 }
@@ -536,6 +546,11 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
+		if handled, err := s.interceptMemoryBrowser(wsWrite, message); err != nil {
+			slog.Debug("memory browser intercept failed", "error", err)
+		} else if handled {
+			continue
+		}
 		if handled, err := s.interceptWorkflowBrowser(ctx, wsWrite, message); err != nil {
 			slog.Debug("websocket read ended", "error", err)
 			return
@@ -778,6 +793,44 @@ func (s *Server) interceptWorkflowBrowser(ctx context.Context, wsWrite func(int,
 	}
 
 	s.sendWorkflowResponse(wsWrite, msg.ID, result, nil)
+	return true, nil
+}
+
+// interceptMemoryBrowser answers memory_list requests from the browser
+// straight from the shared memory store. Params mirror the agent tool: an
+// optional kind, tags and limit. Entries come back newest first. When memory
+// is not configured or not yet open, the request falls through to the engine,
+// which rejects the unknown method, so the client can tell the two apart.
+func (s *Server) interceptMemoryBrowser(wsWrite func(int, []byte) error, raw []byte) (bool, error) {
+	if s.memoryStore == nil || !s.memoryStore.Enabled() {
+		return false, nil
+	}
+	var msg struct {
+		ID     *jsonrpc.RequestID `json:"id"`
+		Method string             `json:"method,omitempty"`
+		Params json.RawMessage    `json:"params,omitempty"`
+	}
+	if err := json.Unmarshal(raw, &msg); err != nil {
+		return false, nil
+	}
+	if msg.ID == nil || msg.ID.IsNil() || msg.Method != memory.ToolList {
+		return false, nil
+	}
+	var args struct {
+		Kind  string   `json:"kind"`
+		Tags  []string `json:"tags"`
+		Limit int      `json:"limit"`
+	}
+	if len(msg.Params) > 0 {
+		_ = json.Unmarshal(msg.Params, &args)
+	}
+	entries := s.memoryStore.ListFiltered(memory.Filter{Kind: memory.Kind(args.Kind), Tags: args.Tags}, args.Limit)
+	if entries == nil {
+		entries = []*memory.Entry{}
+	}
+	s.sendWorkflowResponse(wsWrite, msg.ID, struct {
+		Entries []*memory.Entry `json:"entries"`
+	}{Entries: entries}, nil)
 	return true, nil
 }
 

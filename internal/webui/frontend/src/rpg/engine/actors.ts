@@ -82,6 +82,8 @@ function base(): Record<string, Sprite> {
     keeper: makeActor(P('#d8d8e0', '#7a4fa8', '#573778')),
     crier: makeActor(P('#2a2a30', '#8a3a3a', '#5f2727')),
     innkeeper: makeActor(P('#4a3020', '#e8dcc4', '#c0b298')),
+    guildmaster: makeActor(P('#5a5a5a', '#8a3a3a', '#5f2727')),
+    sage: makeActor(P('#e8e8f0', '#e0e0e8', '#a8a8c0')),
     cat: { down: [catC, catC], up: [catC, catC], left: [catC, catC], right: [catC, catC] },
   };
   return cache;

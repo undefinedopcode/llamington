@@ -213,6 +213,27 @@ export interface ArtifactReadResult {
   html: string;
 }
 
+// ---- Memory (mirror internal/memory.Entry) ----
+
+export type MemoryKind = 'fact' | 'preference' | 'decision' | 'task' | 'episode';
+
+export interface MemoryEntry {
+  id: string;
+  kind: MemoryKind;
+  content: string;
+  importance: number;
+  createdAt: string;    // ISO timestamp
+  lastAccessed: string; // ISO timestamp
+  accessCount: number;
+  origin: string;
+  tags?: string[] | null;
+}
+
+/** memory_list response: { entries: MemoryEntry[] } */
+export interface MemoryListResult {
+  entries: MemoryEntry[];
+}
+
 // ---- Workflows (mirror internal/workflows engine types) ----
 
 /** Lifecycle state of a workflow instance. */

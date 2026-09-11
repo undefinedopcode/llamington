@@ -1,7 +1,7 @@
 // Glue between the chat reducer's state and what the game shows. Pure
 // functions only: no React, no WebSocket, no canvas.
 
-import type { ChatMessage, SessionSummary, PlanState } from '../types';
+import type { ChatMessage, SessionSummary, PlanState, MemoryEntry } from '../types';
 import type { NpcDesc, PlanView, BookTurn } from './engine/game';
 import type { TownMap } from './town';
 
@@ -154,6 +154,48 @@ export function planView(plan: PlanState | null): PlanView | null {
 export function houseSessions(sessions: SessionSummary[], houses: number): (SessionSummary | null)[] {
   const sorted = sessions.filter(s => s.preview.trim() !== '').sort((a, b) => b.startTime.localeCompare(a.startTime));
   return Array.from({ length: houses }, (_, i) => sorted[i] ?? null);
+}
+
+const KIND_GLYPH: Record<string, string> = { fact: 'F', preference: 'P', decision: 'D', task: 'T', episode: 'E' };
+
+/** "3 days ago" style age. */
+export function ago(iso: string, now = Date.now()): string {
+  const ms = now - Date.parse(iso);
+  const m = Math.floor(ms / 60000);
+  if (m < 1) return 'just now';
+  if (m < 60) return `${m} min ago`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h} hour${h === 1 ? '' : 's'} ago`;
+  const d = Math.floor(h / 24);
+  if (d < 30) return `${d} day${d === 1 ? '' : 's'} ago`;
+  const mo = Math.floor(d / 30);
+  return `${mo} moon${mo === 1 ? '' : 's'} ago`;
+}
+
+/** Choice label for a memory: kind glyph plus the opening words. */
+export function memoryLabel(e: MemoryEntry): string {
+  return `${KIND_GLYPH[e.kind] ?? '?'} ${e.content.replace(/\s+/g, ' ').trim().slice(0, 26)}`;
+}
+
+/** Full dialogue text for a memory. */
+export function memoryText(e: MemoryEntry, now = Date.now()): string {
+  const tags = (e.tags ?? []).length ? `\nTags: ${(e.tags ?? []).join(', ')}` : '';
+  return `${toPlain(e.content).text}\n\n${e.kind}, importance ${Math.round(e.importance * 100)}%, ${ago(e.createdAt, now)}, recalled ${e.accessCount}x.${tags}`;
+}
+
+/** An apprentice's task and report as book turns. */
+export function apprenticeBook(a: Apprentice): BookTurn[] {
+  let task = a.rawInput;
+  try {
+    const obj = JSON.parse(a.rawInput) as Record<string, unknown>;
+    const t = obj.prompt ?? obj.task ?? obj.description;
+    if (typeof t === 'string') task = t;
+  } catch { /* not JSON */ }
+  const turns: BookTurn[] = [{ name: 'THE TASK', text: toPlain(task).text || '(no task recorded)' }];
+  if (a.status === 'completed') turns.push({ name: a.name, text: toPlain(a.rawOutput).text || 'Done. Nothing to report.' });
+  else if (a.status === 'failed') turns.push({ name: a.name, text: 'I could not finish it.' });
+  else turns.push({ name: a.name, text: 'Still working on it.' });
+  return turns;
 }
 
 /** Indices of houses whose session started today (local date). */

@@ -188,6 +188,8 @@ export class Game {
     this.last = performance.now();
     this.raf = requestAnimationFrame(this.frame);
     this.showBanner(this.map.name);
+    // Reachable from the console for poking at state: window.__rpg.
+    (window as unknown as { __rpg?: Game }).__rpg = this;
   }
 
   stop(): void {
@@ -204,9 +206,17 @@ export class Game {
     this.host.style.setProperty('--rpg-scale', String(s));
   };
 
+  /** frames rendered since start; a cheap health signal for diagnostics */
+  frameCount = 0;
+  playerPos(): { x: number; y: number; moving: boolean; dir: Dir } {
+    const p = this.player;
+    return { x: p.x, y: p.y, moving: p.moving, dir: p.dir };
+  }
+
   private frame = (now: number): void => {
     const dt = Math.min(0.05, (now - this.last) / 1000);
     this.last = now;
+    this.frameCount++;
     if (this.input.pressed.has('mute')) { toggleMute(); blip(500, 0.03); }
     if (this.input.pressed.has('log')) { this.events.onLog(); this.input.pressed.delete('log'); }
     this.update(dt);
@@ -556,10 +566,12 @@ export class Game {
     for (const w of lit) {
       const sx = w.x * TS - camX, sy = w.y * TS - camY;
       if (sx < -TS || sy < -TS || sx > W || sy > H) continue;
-      ctx.fillStyle = '#ffd86a';
-      ctx.fillRect(sx + 5, sy + 5, 6, 5);
-      ctx.fillStyle = '#fff2c0';
-      ctx.fillRect(sx + 6, sy + 6, 2, 2);
+      if (m.grid[w.y]?.[w.x] === 'W') {
+        ctx.fillStyle = '#ffd86a';
+        ctx.fillRect(sx + 5, sy + 5, 6, 5);
+        ctx.fillStyle = '#fff2c0';
+        ctx.fillRect(sx + 6, sy + 6, 2, 2);
+      }
       ctx.globalCompositeOperation = 'lighter';
       const gr = ctx.createRadialGradient(sx + 8, sy + 8, 2, sx + 8, sy + 8, 22 * flicker);
       gr.addColorStop(0, `rgba(255,190,90,${0.42 * dark})`);

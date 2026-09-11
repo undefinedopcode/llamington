@@ -97,6 +97,27 @@ type Config struct {
 	MaxEntries       int     `json:"maxEntries"`       // soft cap; oldest low-importance pruned
 }
 
+// InheritEmbedding fills the embedding endpoint, model, backend and API key
+// from a RAG configuration where the memory config leaves them empty, so a
+// single embedding service serves both unless memory overrides it. Every
+// opener of a shared store must resolve its config the same way, or the first
+// opener's settings silently win for the rest of the process.
+func (c Config) InheritEmbedding(url, model, backend, apiKey string) Config {
+	if c.EmbeddingURL == "" && url != "" {
+		c.EmbeddingURL = url
+	}
+	if c.EmbeddingModel == "" && model != "" {
+		c.EmbeddingModel = model
+	}
+	if c.EmbeddingBackend == "" && backend != "" {
+		c.EmbeddingBackend = backend
+	}
+	if c.EmbeddingAPIKey == "" && apiKey != "" {
+		c.EmbeddingAPIKey = apiKey
+	}
+	return c
+}
+
 // DefaultConfig returns sensible defaults for memory.
 func DefaultConfig() Config {
 	return Config{

@@ -2,7 +2,9 @@ import { describe, it, expect } from 'vitest';
 import {
   toPlain, apprentices, apprenticeNpcs, houseSessions, lastExchange, castGlyph,
   bookTurns, shelfSessions, searchSessions, sessionLabel, errandFor, litHouses,
+  ago, memoryLabel, memoryText, apprenticeBook,
 } from './bind';
+import { MAPS } from './town';
 import { findPath, skyTint } from './engine/game';
 import { windowsNear } from './town';
 import { wrap, paginate } from './engine/font';
@@ -186,7 +188,7 @@ describe('night', () => {
   });
   it('finds the window tiles beside a door', () => {
     expect(windowsNear(TOWN.grid, TOWN.houses[0])).toEqual([{ x: 4, y: 21 }, { x: 5, y: 21 }, { x: 7, y: 21 }, { x: 8, y: 21 }]);
-    expect(TOWN.lamps.length).toBe(12);
+    expect(TOWN.lamps.length).toBe(13); // 12 windows plus the shrine
     expect(TOWN.guildWindows.length).toBe(6);
   });
   it('tints white by day, warm at dusk, blue at night', () => {
@@ -196,6 +198,47 @@ describe('night', () => {
     const night = skyTint(1);
     expect(night[2]).toBeGreaterThan(night[0]);
     expect(skyTint(3)).toEqual(skyTint(27));
+  });
+});
+
+describe('shrine, guild and inn', () => {
+  const now = Date.parse('2026-09-10T12:00:00Z');
+  it('describes memories', () => {
+    const e = { id: 'x', kind: 'fact' as const, content: 'The **parser** is in pkg/parse.', importance: 0.7, createdAt: '2026-09-07T12:00:00Z', lastAccessed: '', accessCount: 3, origin: '', tags: ['parser'] };
+    expect(memoryLabel(e)).toBe('F The **parser** is in pkg/p');
+    expect(memoryText(e, now)).toBe('The parser is in pkg/parse.\n\nfact, importance 70%, 3 days ago, recalled 3x.\nTags: parser');
+    expect(ago('2026-09-10T11:59:30Z', now)).toBe('just now');
+    expect(ago('2026-07-01T00:00:00Z', now)).toBe('2 moons ago');
+  });
+  it('turns an apprentice into a task and a report', () => {
+    const a = apprentices([tool('t1', 'subagent', 'completed', '{"prompt":"count lines"}')], 4)[0];
+    a.rawOutput = '213';
+    expect(apprenticeBook(a)).toEqual([{ name: 'THE TASK', text: 'count lines' }, { name: 'APPRENTICE 1', text: '213' }]);
+  });
+  it('puts every point of interest on a solid tile and every spawn and exit on open floor', () => {
+    for (const m of Object.values(MAPS)) {
+      for (const poi of m.pois.values()) {
+        expect(m.solid.has(m.grid[poi.y][poi.x]), `${m.id} poi ${poi.id} at ${poi.x},${poi.y}`).toBe(true);
+      }
+      expect(m.solid.has(m.grid[m.spawn.y][m.spawn.x]), `${m.id} spawn`).toBe(false);
+      for (const [k, w] of m.warps) {
+        const [x, y] = k.split(',').map(Number);
+        expect(m.solid.has(m.grid[y][x]), `${m.id} warp tile ${k}`).toBe(false);
+        expect(MAPS[w.to].solid.has(MAPS[w.to].grid[w.y][w.x]), `${m.id} warp target ${k}`).toBe(false);
+      }
+      for (const n of m.npcs) expect(m.solid.has(m.grid[n.y][n.x]), `${m.id} npc ${n.id}`).toBe(false);
+    }
+  });
+  it('has interiors reachable from their doors and back', () => {
+    for (const id of ['guild', 'inn', 'library']) {
+      const m = MAPS[id];
+      const door = [...TOWN.pois.values()].find(p => p.warp?.to === id)!;
+      expect(door).toBeDefined();
+      expect(m.grid[door.warp!.y][door.warp!.x]).toBe('F');
+      const exit = [...m.warps.values()][0];
+      expect(TOWN.solid.has(TOWN.grid[exit.y][exit.x])).toBe(false);
+      expect(findPath(m, m.spawn, [...m.warps.keys()][0].split(',').map(Number) as unknown as { x: number; y: number }).length).toBe(0);
+    }
   });
 });
 

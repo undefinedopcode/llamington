@@ -24,6 +24,7 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/cron"
 	"github.com/undefinedopcode/ollama-acp/internal/llamington"
 	"github.com/undefinedopcode/ollama-acp/internal/mcpserver"
+	"github.com/undefinedopcode/ollama-acp/internal/memory"
 	"github.com/undefinedopcode/ollama-acp/internal/transcript"
 	"github.com/undefinedopcode/ollama-acp/internal/webui"
 	"github.com/undefinedopcode/ollama-acp/internal/workflows"
@@ -649,6 +650,22 @@ func runWebUI(cfg *llamington.Config, addr, devDir string) int {
 	// injected so workflow-step sessions also get the browser.* tools.
 	if we := buildWorkflowStore(serverCfg, sharedSubagentRunner(serverCfg, sharedBrowser)); we != nil {
 		srv.SetWorkflowStore(we)
+	}
+
+	// Share the memory store for the server's working directory with the
+	// browser, so the RPG shrine can list memories without a prompt in flight.
+	// Sessions default their cwd to this directory (see handleSessionNew), and
+	// the config is resolved the same way the bridge does, so OpenShared hands
+	// back the very same manager the per-connection engines use.
+	if serverCfg.Memory != nil && serverCfg.Memory.Enabled {
+		if wd, err := os.Getwd(); err == nil {
+			memCfg := serverCfg.Memory.ToMemory()
+			if serverCfg.RAG != nil {
+				r := serverCfg.RAG.ToRAG()
+				memCfg = memCfg.InheritEmbedding(r.EmbeddingURL, r.EmbeddingModel, r.EmbeddingBackend, r.EmbeddingAPIKey)
+			}
+			srv.SetMemoryStore(memory.OpenShared(context.Background(), memCfg, wd))
+		}
 	}
 
 	actualAddr, err := srv.Listen()

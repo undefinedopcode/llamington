@@ -983,21 +983,11 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 	var memOpts []agent.Option
 	if b.memoryConfig != nil && b.memoryConfig.Enabled {
 		memCfg := *b.memoryConfig
-		// Inherit embedding endpoint from RAG config when unspecified, so a single
-		// Ollama instance serves both unless explicitly overridden.
-		if memCfg.EmbeddingURL == "" && effectiveRAG != nil && effectiveRAG.EmbeddingURL != "" {
-			memCfg.EmbeddingURL = effectiveRAG.EmbeddingURL
-		}
-		if memCfg.EmbeddingModel == "" && effectiveRAG != nil && effectiveRAG.EmbeddingModel != "" {
-			memCfg.EmbeddingModel = effectiveRAG.EmbeddingModel
-		}
-		// Inherit the embedding backend and API key too, so a cloud backend
-		// (e.g. voyage) configured for RAG serves memory unless overridden.
-		if memCfg.EmbeddingBackend == "" && effectiveRAG != nil && effectiveRAG.EmbeddingBackend != "" {
-			memCfg.EmbeddingBackend = effectiveRAG.EmbeddingBackend
-		}
-		if memCfg.EmbeddingAPIKey == "" && effectiveRAG != nil && effectiveRAG.EmbeddingAPIKey != "" {
-			memCfg.EmbeddingAPIKey = effectiveRAG.EmbeddingAPIKey
+		// Inherit embedding endpoint, model, backend and API key from the RAG
+		// config when unspecified, so a single Ollama instance (or cloud
+		// backend) serves both unless explicitly overridden.
+		if effectiveRAG != nil {
+			memCfg = memCfg.InheritEmbedding(effectiveRAG.EmbeddingURL, effectiveRAG.EmbeddingModel, effectiveRAG.EmbeddingBackend, effectiveRAG.EmbeddingAPIKey)
 		}
 		// Shared per-directory: concurrent sessions in the same project must
 		// use one Manager, or their whole-file index rewrites clobber each

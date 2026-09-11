@@ -9,20 +9,21 @@ import { loadCache, saveCache, contextToChatMessages, toContextMessages } from '
 import { Update } from '../types';
 import type {
   ChatMessage, SessionSummary, ContextMessage, RequestPermissionRequest,
-  AskUserQuestionRequest, ArtifactListResult, WorkflowListResult,
+  AskUserQuestionRequest, ArtifactListResult, WorkflowListResult, MemoryListResult,
 } from '../types';
 import { Game } from './engine/game';
 import { TOWN, MAPS } from './town';
 import {
   toPlain, castGlyph, apprentices, apprenticeNpcs, planView, houseSessions, lastExchange,
   bookTurns, shelfSessions, searchSessions, sessionLabel, errandFor, litHouses,
+  memoryLabel, memoryText, apprenticeBook,
 } from './bind';
 import './rpg.css';
 
 const HELP = [
   'ARROWS or WASD to walk. Z, SPACE or ENTER to talk and to turn pages. ESC steps away from a conversation, even while Llamington is still working; talk to him again to listen.',
   'X opens the quest log. L unrolls the whole transcript. M mutes.',
-  'Llamington waits in the square. The guild benches seat apprentices. The library keeps every past tale and the manuscripts, the board posts quests, and the houses on the south road are the most recent tales.',
+  'Llamington waits in the square. The guild hall keeps the apprentice roster, the library keeps every past tale and the manuscripts, the inn offers fresh rooms and a menu of spells, the board posts quests, the shrine by the pond holds what Llamington remembers, and the houses on the south road are the most recent tales.',
 ].join('\n\n');
 
 type Scroll = { kind: 'reply'; title: string; md: string } | { kind: 'transcript' } | null;
@@ -393,7 +394,16 @@ export default function RpgApp() {
       if (i === 2) handleUse('shelf-manuscripts');
       return;
     }
-    if (id === 'innkeeper') { handleUse('inn'); return; }
+    if (id === 'innkeeper') { handleUse('bar'); return; }
+    if (id === 'sage') { handleUse('shrine'); return; }
+    if (id === 'guildmaster') {
+      const list = apprentices(L.messages, 8);
+      const working = list.filter(a => a.status !== 'completed' && a.status !== 'failed').length;
+      game.say('GUILDMASTER', list.length
+        ? `${list.length} apprentice${list.length === 1 ? '' : 's'} on the roster this tale, ${working} still out. Read the board for their reports.`
+        : 'No apprentices have been sent out this tale. Ask Llamington to delegate something.');
+      return;
+    }
     if (id === 'cat') { game.say('CAT', 'Mrrp.'); return; }
     if (id.startsWith('apprentice:')) {
       const tcId = id.slice('apprentice:'.length);
@@ -428,13 +438,55 @@ export default function RpgApp() {
         game.say('GUILD HALL', list.map(a => `• ${a.name}: ${a.status}`).join('\n'));
         return;
       }
-      case 'inn': {
-        const i = await game.choose('INNKEEPER', 'A fresh room, traveller? Your current tale will be put away.', [
-          { label: 'Yes, a new tale' }, { label: 'Not now' },
+      case 'bar': {
+        const i = await game.choose('INNKEEPER', 'Welcome, traveller. What will it be?', [
+          { label: 'A fresh room', description: 'Start a new tale; the current one is put away.' },
+          { label: 'The menu', description: 'Spells Llamington knows: the slash commands.' },
+          { label: 'Nothing, thank you' },
         ]);
-        if (i === 0) newChat();
+        if (i === 0) {
+          const j = await game.choose('INNKEEPER', 'A fresh room? Your current tale will be put away.', [{ label: 'Yes, a new tale' }, { label: 'Not now' }]);
+          if (j === 0) newChat();
+        }
+        if (i === 1) handleUse('menu');
         return;
       }
+      case 'menu': {
+        const cmds = L.commands;
+        if (!cmds.length) { game.say('MENU', 'The board is blank. Llamington knows no spells here.'); return; }
+        const i = await game.choose('MENU', 'Spells on the board. Order one.', cmds.slice(0, 40).map(c => ({
+          label: `/${c.name}${c.args ? ' ...' : ''}`.slice(0, 28), description: c.description?.slice(0, 70),
+        })));
+        if (i === null) return;
+        const c = cmds[i];
+        if (c.args) { setInput(`/${c.name} `); setComposer('prompt'); }
+        else if (L.pending) game.say('INNKEEPER', 'Llamington is busy. Order again when he is back.');
+        else doSend(`/${c.name}`);
+        return;
+      }
+      case 'inn-table': game.say('TABLE', 'A ring from a mug. Someone sat here a long while.'); return;
+      case 'barrel': game.say('BARREL', 'It sloshes. Best not.'); return;
+      case 'shrine': {
+        const resp = await ws.call('memory_list', { limit: 40 });
+        if (resp.error) { game.say('SAGE', 'The shrine is silent. Llamington keeps no memories in this place.'); return; }
+        const list = (resp.result as MemoryListResult | null)?.entries ?? [];
+        if (!list.length) { game.say('SAGE', 'The shrine is empty. Nothing has been remembered yet.'); return; }
+        const i = await game.choose('SHRINE', `${list.length} memor${list.length === 1 ? 'y rests' : 'ies rest'} here. F fact, P preference, D decision, T task, E episode.`,
+          list.map(e => ({ label: memoryLabel(e), description: (e.tags ?? []).join(', ') || e.kind })));
+        if (i === null) return;
+        const text = memoryText(list[i]);
+        game.say(list[i].kind.toUpperCase(), text, text.length > 1400);
+        return;
+      }
+      case 'roster': {
+        const list = apprentices(L.messages, 8);
+        if (!list.length) { game.say('ROSTER', 'The board is bare. No apprentices have been sent out this tale.'); return; }
+        const i = await game.choose('ROSTER', 'Apprentices of this tale.', list.map(a => ({ label: a.name.slice(0, 26), description: a.status })));
+        if (i !== null) game.openBook(apprenticeBook(list[i]));
+        return;
+      }
+      case 'guild-table': game.say('LONG TABLE', 'Crumbs, quills, and a half-finished map of somewhere.'); return;
+      case 'guild-desk': game.say('WRITING DESK', 'Apprentice notes in three different hands. None of them finished the sentence.'); return;
       case 'keeper-counter': handleTalk('keeper'); return;
       case 'desk': game.say('READING DESK', 'A candle, a quill, and a stack of blank pages. Pick a tale from the shelves and read it here.'); return;
       case 'shelf-week': pickSession('RECENT TALES', 'Tales from the last seven days.', shelfSessions(L.sessions, 'week')); return;
@@ -471,7 +523,7 @@ export default function RpgApp() {
       ]);
       if (i === 0) selectSession(s);
     }
-  }, [ws, newChat, selectSession, pickSession]);
+  }, [ws, newChat, selectSession, pickSession, doSend]);
 
   talkRef.current = handleTalk;
   useRef_.current = handleUse;

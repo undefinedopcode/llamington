@@ -89,7 +89,7 @@ const ROWS = [
   'T' + '...' + 'RRRRR' + '..' + 'RRRRR' + '...' + '==' + '...' + 'RRRRR' + '..' + 'RRRRR' + '...' + 'T',
   'T' + '...' + 'WWDWW' + '..' + 'WWDWW' + '...' + '==' + '...' + 'WWDWW' + '..' + 'WWDWW' + '...' + 'T',
   'T' + d(18) + '==' + d(18) + 'T',
-  'T' + '~~~~' + d(14) + '==' + d(15) + 'kk' + '.' + 'T',
+  'T' + '~~~~' + d(5) + 'Y' + d(8) + '==' + d(15) + 'kk' + '.' + 'T',
   'T' + '~~~~~' + d(30) + 'k' + '..' + 'T',
   'T'.repeat(40),
 ];
@@ -99,9 +99,10 @@ for (let i = 0; i < ROWS.length; i++) {
 }
 
 const POIS: Poi[] = [
-  { id: 'guild', name: 'GUILD HALL', x: 6, y: 4 },
+  { id: 'guild', name: 'GUILD HALL', x: 6, y: 4, warp: { to: 'guild', x: 7, y: 11, dir: 'up' } },
   { id: 'library', name: 'LIBRARY', x: 33, y: 4, warp: { to: 'library', x: 7, y: 11, dir: 'up' } },
-  { id: 'inn', name: 'THE INN', x: 6, y: 11 },
+  { id: 'inn', name: 'THE INN', x: 6, y: 11, warp: { to: 'inn', x: 7, y: 11, dir: 'up' } },
+  { id: 'shrine', name: 'SHRINE', x: 10, y: 23 },
   { id: 'board', name: 'QUEST BOARD', x: 23, y: 12 },
   { id: 'sign', name: 'SIGNPOST', x: 22, y: 17 },
   { id: 'well', name: 'THE WELL', x: 19, y: 9 },
@@ -135,14 +136,14 @@ export const TOWN: TownMap = {
   w: 40,
   h: 26,
   grid: ROWS,
-  solid: new Set('T~RUVWwDSQOb|khc'.split('')),
+  solid: new Set('T~RUVWwDSQOb|khcY'.split('')),
   sprinkle: { '.': [[0.93, 'f'], [0.90, 'r']] },
   wave: new Set(['~']),
   pois: new Map(POIS.map(p => [`${p.x},${p.y}`, p])),
   warps: new Map(),
   npcs: [
     { id: 'guide', name: 'LLAMINGTON', sprite: 'guide', x: 18, y: 12, dir: 'down' },
-    { id: 'innkeeper', name: 'INNKEEPER', sprite: 'innkeeper', x: 4, y: 12, dir: 'right' },
+    { id: 'sage', name: 'SAGE', sprite: 'sage', x: 12, y: 23, dir: 'left' },
     { id: 'cat', name: 'CAT', sprite: 'cat', x: 36, y: 6, dir: 'down' },
   ],
   spawn: { x: 20, y: 18, dir: 'up' },
@@ -158,7 +159,7 @@ export const TOWN: TownMap = {
   },
   houses: [{ x: 6, y: 21 }, { x: 13, y: 21 }, { x: 26, y: 21 }, { x: 33, y: 21 }],
   outdoor: true,
-  lamps: [...windowsNear(ROWS, { x: 33, y: 4 }), ...windowsNear(ROWS, { x: 6, y: 11 })],
+  lamps: [...windowsNear(ROWS, { x: 33, y: 4 }), ...windowsNear(ROWS, { x: 6, y: 11 }), { x: 10, y: 23 }],
   guildWindows: windowsNear(ROWS, { x: 6, y: 4 }),
 };
 
@@ -226,4 +227,118 @@ export const LIBRARY: TownMap = {
   guildWindows: [],
 };
 
-export const MAPS: Record<string, TownMap> = { town: TOWN, library: LIBRARY };
+// ---- the guild hall ----
+//
+// The roster board lists this session's apprentices; reading an entry opens
+// the apprentice's task and report as a book. The guildmaster keeps count.
+
+const GUILD_ROWS = [
+  '################',
+  '#LLLLqqqLLLLLLL#',
+  '#FFFFFFFFFFFFFF#',
+  '#FFFFFFFFFFFFFF#',
+  '#FdFFFFFFFFFFdF#',
+  '#FFFFFFFFFFFFFF#',
+  '#FFttttFttttFFF#',
+  '#FFFFFFFFFFFFFF#',
+  '#FdFFFFFFFFFFdF#',
+  '#FFFFFFFFFFFFFF#',
+  '#FFFFFFFFFFFFFF#',
+  '#FFFFFFFFFFFFFF#',
+  '#######ee#######',
+  '################',
+];
+const GUILD_POIS: Poi[] = [];
+for (let x = 5; x <= 7; x++) GUILD_POIS.push({ id: 'roster', name: 'ROSTER', x, y: 1 });
+for (const x of [3, 4, 5, 6, 8, 9, 10, 11]) GUILD_POIS.push({ id: 'guild-table', name: 'LONG TABLE', x, y: 6 });
+for (const [x, y] of [[2, 4], [13, 4], [2, 8], [13, 8]]) GUILD_POIS.push({ id: 'guild-desk', name: 'WRITING DESK', x, y });
+
+export const GUILD: TownMap = {
+  id: 'guild',
+  name: 'THE GUILD HALL',
+  w: 16,
+  h: 14,
+  grid: GUILD_ROWS,
+  solid: new Set('#LqCdt'.split('')),
+  sprinkle: {},
+  wave: new Set(),
+  pois: new Map(GUILD_POIS.map(p => [`${p.x},${p.y}`, p])),
+  warps: new Map([
+    ['7,12', { to: 'town', x: 6, y: 5, dir: 'down' }],
+    ['8,12', { to: 'town', x: 6, y: 5, dir: 'down' }],
+  ]),
+  npcs: [
+    { id: 'guildmaster', name: 'GUILDMASTER', sprite: 'guildmaster', x: 6, y: 2, dir: 'down' },
+  ],
+  spawn: { x: 7, y: 11, dir: 'up' },
+  benches: [],
+  guildDoor: { x: 7, y: 11 },
+  deliver: { x: 7, y: 4 },
+  errands: {},
+  houses: [],
+  outdoor: false,
+  lamps: [],
+  guildWindows: [],
+};
+
+// ---- the inn ----
+//
+// The innkeeper offers a fresh room (a new chat). The menu board lists the
+// slash commands; ordering one sends it, or opens the composer for its args.
+
+const INN_ROWS = [
+  '################',
+  '#jjjLLLLLLLLjjj#',
+  '#FFFFFFFFFFFFFF#',
+  '#FFCCCCCCCCCCFF#',
+  '#FFFFFFFFFFFFFF#',
+  '#qFFFFFFFFFFFFF#',
+  '#FtFFFtFFFtFFFF#',
+  '#FFFFFFFFFFFFFF#',
+  '#FtFFFtFFFtFFFF#',
+  '#FFFFFFFFFFFFFF#',
+  '#FFFFFFFFFFFFFF#',
+  '#FFFFFFFFFFFFFF#',
+  '#######ee#######',
+  '################',
+];
+const INN_POIS: Poi[] = [{ id: 'menu', name: 'MENU', x: 1, y: 5 }];
+for (let x = 3; x <= 12; x++) INN_POIS.push({ id: 'bar', name: 'THE BAR', x, y: 3 });
+for (const [x, y] of [[2, 6], [6, 6], [10, 6], [2, 8], [6, 8], [10, 8]]) INN_POIS.push({ id: 'inn-table', name: 'TABLE', x, y });
+for (const x of [1, 2, 3, 12, 13, 14]) INN_POIS.push({ id: 'barrel', name: 'BARREL', x, y: 1 });
+
+export const INN: TownMap = {
+  id: 'inn',
+  name: 'THE INN',
+  w: 16,
+  h: 14,
+  grid: INN_ROWS,
+  solid: new Set('#LqCjt'.split('')),
+  sprinkle: {},
+  wave: new Set(),
+  pois: new Map(INN_POIS.map(p => [`${p.x},${p.y}`, p])),
+  warps: new Map([
+    ['7,12', { to: 'town', x: 6, y: 12, dir: 'down' }],
+    ['8,12', { to: 'town', x: 6, y: 12, dir: 'down' }],
+  ]),
+  npcs: [
+    { id: 'innkeeper', name: 'INNKEEPER', sprite: 'innkeeper', x: 7, y: 2, dir: 'down' },
+  ],
+  spawn: { x: 7, y: 11, dir: 'up' },
+  benches: [],
+  guildDoor: { x: 7, y: 11 },
+  deliver: { x: 7, y: 4 },
+  errands: {},
+  houses: [],
+  outdoor: false,
+  lamps: [],
+  guildWindows: [],
+};
+
+for (const [name, rows] of [['guild', GUILD_ROWS], ['inn', INN_ROWS]] as const) {
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i].length !== 16) throw new Error(`${name} row ${i} is ${rows[i].length} wide, want 16`);
+  }
+}
+
+export const MAPS: Record<string, TownMap> = { town: TOWN, library: LIBRARY, guild: GUILD, inn: INN };

@@ -145,7 +145,29 @@ func TestReleaseAfterDragCopiesInsteadOfClicking(t *testing.T) {
 		t.Error("release left the selection in the dragging state")
 	}
 	if !m.sel.active {
-		t.Error("release dropped the highlight; it should stay until the next press")
+		t.Fatal("release dropped the highlight; it should stay until the next press")
+	}
+
+	// Clicking while the highlight shows dismisses it and does nothing else:
+	// no message copy, no tool toggle, even with the pointer on the tool.
+	m = mouse(m, 2, tc.RenderY, tea.MouseActionPress, tea.MouseButtonLeft)
+	mm, cmd = m.Update(tea.MouseMsg{X: 2, Y: tc.RenderY, Action: tea.MouseActionRelease, Button: tea.MouseButtonLeft})
+	m = mm.(Model)
+	if m.sel.active {
+		t.Error("click did not dismiss the highlight")
+	}
+	if cmd != nil {
+		t.Error("the dismissing click returned a command; it should copy nothing")
+	}
+	if tc.Expanded {
+		t.Error("the dismissing click toggled the tool under the pointer")
+	}
+
+	// The next click, with nothing selected, is an ordinary click again.
+	m = mouse(m, 2, tc.RenderY, tea.MouseActionPress, tea.MouseButtonLeft)
+	m = mouse(m, 2, tc.RenderY, tea.MouseActionRelease, tea.MouseButtonLeft)
+	if !tc.Expanded {
+		t.Error("click after the dismissal did not toggle the tool")
 	}
 }
 

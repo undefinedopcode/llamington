@@ -32,8 +32,13 @@ import (
 type selection struct {
 	dragging bool // the left button has been held since a press in the chat
 	active   bool // the pointer has moved since that press; the highlight is shown
-	ax, ay   int  // anchor: where the press landed
-	ex, ey   int  // end: where the pointer is, or was on release
+	// dismiss marks a press that landed while an earlier highlight was
+	// showing. Clicking to clear a selection is natural, and that click must
+	// not also copy the message or toggle the tool under the pointer; the
+	// release is swallowed unless the press turns into a new drag.
+	dismiss bool
+	ax, ay  int // anchor: where the press landed
+	ex, ey  int // end: where the pointer is, or was on release
 }
 
 // bounds returns the selection's corners ordered top-left to bottom-right.
@@ -59,9 +64,11 @@ func (m *Model) setChatContent(content string) {
 }
 
 // selectionPress starts a potential drag at a screen position inside the
-// chat. Any earlier highlight is dropped.
+// chat. Any earlier highlight is dropped, and a press that does so is marked
+// as a dismissal so its release is not treated as a click.
 func (m *Model) selectionPress(x, y int) {
-	m.sel = selection{dragging: true, ax: x, ay: y + m.viewport.YOffset, ex: x, ey: y + m.viewport.YOffset}
+	dismiss := m.sel.active
+	m.sel = selection{dragging: true, dismiss: dismiss, ax: x, ay: y + m.viewport.YOffset, ex: x, ey: y + m.viewport.YOffset}
 }
 
 // selectionMove extends the drag to a screen position and reports whether
@@ -88,29 +95,34 @@ func (m *Model) selectionMove(x, y int) bool {
 	return true
 }
 
-// selectionRelease ends the drag. It returns a command that copies the
-// selected text when the pointer moved since the press, and nil when it did
-// not — in which case the caller treats the release as a click. The
+// selectionRelease ends the drag. consumed reports that the release belongs
+// to the selection — it ended a drag, or it was the click that dismissed an
+// earlier highlight — and must not be treated as a click on whatever is
+// under the pointer. cmd copies the selected text when a drag ended. The
 // highlight stays until the next press so what was copied remains visible.
-func (m *Model) selectionRelease() tea.Cmd {
+func (m *Model) selectionRelease() (cmd tea.Cmd, consumed bool) {
 	if !m.sel.dragging {
-		return nil
+		return nil, false
 	}
 	m.sel.dragging = false
 	if !m.sel.active {
-		return nil
+		if m.sel.dismiss {
+			m.sel = selection{}
+			return nil, true
+		}
+		return nil, false
 	}
 	text := m.selectionText()
 	if text == "" {
 		m.sel = selection{}
-		return nil
+		return nil, true
 	}
 	return func() tea.Msg {
 		if err := clipboard.WriteAll(text); err != nil {
 			return CopyFlashMsg{Text: "Copy failed: " + err.Error()}
 		}
 		return CopyFlashMsg{Text: fmt.Sprintf("✓ Copied selection (%d chars)", len([]rune(text)))}
-	}
+	}, true
 }
 
 // clearSelection drops any highlight, e.g. when the user starts typing.

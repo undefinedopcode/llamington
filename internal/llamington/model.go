@@ -856,9 +856,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// button is held extends it. Release below decides between a drag
 		// (copy the selection) and a click (toggle a tool, copy a message).
 		if msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionPress {
-			m.clearSelection()
 			if msg.Y < m.height-chatViewportHeightOff {
 				m.selectionPress(msg.X, msg.Y)
+			} else {
+				m.clearSelection()
 			}
 		}
 		if msg.Action == tea.MouseActionMotion {
@@ -867,10 +868,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		// Only handle mouse release (click complete) to avoid double-toggle
 		if msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionRelease {
-			if cmd := m.selectionRelease(); cmd != nil {
-				// A drag ended: copy what it covered rather than treating the
-				// release as a click on whatever is under the pointer.
-				cmds = append(cmds, cmd)
+			if cmd, consumed := m.selectionRelease(); consumed {
+				// A drag ended (copy what it covered) or a click dismissed a
+				// highlight: neither is a click on what is under the pointer.
+				if cmd != nil {
+					cmds = append(cmds, cmd)
+				}
 			} else {
 				// The status row sits one line below the chat area. Its chips
 				// (model name, task count, running workflows, the plan chip, the

@@ -52,7 +52,7 @@ func (m Model) sendPrompt() (tea.Model, tea.Cmd) {
 		Content:   userContent,
 		Timestamp: time.Now(),
 	})
-	m.viewport.SetContent(m.renderChat())
+	m.setChatContent(m.renderChat())
 	m.viewport.GotoBottom()
 
 	// Convert pending images to ACP image sources.
@@ -99,7 +99,7 @@ func (m Model) runShellCommand(command string) (tea.Model, tea.Cmd) {
 		Content:   "$ " + command,
 		Timestamp: time.Now(),
 	})
-	m.viewport.SetContent(m.renderChat())
+	m.setChatContent(m.renderChat())
 	m.viewport.GotoBottom()
 
 	cwd := m.cwd

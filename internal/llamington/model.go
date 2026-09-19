@@ -55,6 +55,10 @@ type ChatMessage struct {
 	mdRendered   string
 	mdCacheKey   string // content + "|" + width + "|" + theme
 	mdCacheValid bool
+	// layout is the row model behind mdRendered: one entry per drawn line,
+	// recording the structural indent and soft breaks so a drag selection can
+	// copy the content accurately (see layout.go and selection.go).
+	layout *mdLayout
 
 	// codeBlocks maps the fenced code blocks in this message to line ranges
 	// within its rendered output, so a click inside one copies just the code
@@ -193,6 +197,17 @@ type Model struct {
 
 	// Markdown renderer for assistant messages
 	mdRenderer *glamour.TermRenderer
+	// mdWidth is the column budget markdown is laid out to (see
+	// updateMarkdownRenderer); glamour itself no longer wraps.
+	mdWidth int
+
+	// chatContent is the string most recently handed to the chat viewport,
+	// kept so a drag selection can be resolved against exactly what is on
+	// screen (the viewport does not expose its lines).
+	chatContent string
+
+	// sel is the in-progress or most recent drag selection over the chat.
+	sel selection
 
 	// Error state
 	lastError string
@@ -218,11 +233,11 @@ type Model struct {
 
 	// mouseEnabled tracks whether mouse reporting is on. It is on at startup
 	// (main passes tea.WithMouseCellMotion), which is what powers click-to-
-	// copy, tool toggling and hover — but it also means the terminal hands
-	// every drag to the program instead of making a native selection, so
-	// selecting text to copy elsewhere requires holding Shift, and not every
-	// terminal offers that. /mouse turns reporting off so ordinary selection
-	// works, and back on again.
+	// copy, tool toggling, hover and drag selection (selection.go) — but it
+	// also means the terminal never makes a native selection of its own, so
+	// selecting across the status row or the input box needs the terminal's
+	// Shift override, and not every terminal offers that. /mouse turns
+	// reporting off so native selection works, and back on again.
 	mouseEnabled bool
 
 	// Input history
@@ -615,7 +630,7 @@ func (m *Model) closeStaleToolCalls() {
 // unconditionally — the user asked for what's about to appear there.
 func (m *Model) setChatContentFollow(content string) {
 	follow := m.viewport.AtBottom()
-	m.viewport.SetContent(content)
+	m.setChatContent(content)
 	if follow {
 		m.viewport.GotoBottom()
 	}
@@ -627,6 +642,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
+		// Typing drops a lingering selection highlight.
+		m.clearSelection()
 		// Handle dialogs first: a single active dialog owns all key input.
 		if d := m.activeDialog(); d != nil {
 			return d.Update(m, msg)
@@ -661,7 +678,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					Content:   "Cancelled.",
 					Timestamp: time.Now(),
 				})
-				m.viewport.SetContent(m.renderChat())
+				m.setChatContent(m.renderChat())
 				m.viewport.GotoBottom()
 			}
 			return m, nil
@@ -721,7 +738,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if err == nil && img != nil {
 					m.pendingImages = append(m.pendingImages, *img)
 					m.messages = append(m.messages, m.imageMessage(*img, "Image pasted from clipboard"))
-					m.viewport.SetContent(m.renderChat())
+					m.setChatContent(m.renderChat())
 					m.viewport.GotoBottom()
 					return m, m.listenForMessages()
 				}
@@ -730,11 +747,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case tea.KeyTab:
 			// Toggle tool expansion (last tool only)
 			m.toggleLastToolExpansion()
-			m.viewport.SetContent(m.renderChat())
+			m.setChatContent(m.renderChat())
 		case tea.KeyShiftTab:
 			// Toggle all tool expansions
 			m.toggleAllToolExpansion()
-			m.viewport.SetContent(m.renderChat())
+			m.setChatContent(m.renderChat())
 		case tea.KeyUp:
 			// Navigate history (only when textarea is single line or at top)
 			if !m.pendingPrompt && m.textarea.Line() == 0 {
@@ -835,38 +852,57 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setChatContentFollow(m.renderChat())
 		}
 
+		// A left press in the chat anchors a drag selection; motion while the
+		// button is held extends it. Release below decides between a drag
+		// (copy the selection) and a click (toggle a tool, copy a message).
+		if msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionPress {
+			m.clearSelection()
+			if msg.Y < m.height-chatViewportHeightOff {
+				m.selectionPress(msg.X, msg.Y)
+			}
+		}
+		if msg.Action == tea.MouseActionMotion {
+			m.selectionMove(msg.X, msg.Y)
+		}
+
 		// Only handle mouse release (click complete) to avoid double-toggle
 		if msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionRelease {
-			// The status row sits one line below the chat area. Its chips
-			// (model name, task count, running workflows, the plan chip, the
-			// scroll indicator) each label something you would then want to
-			// open, so clicking one opens it.
-			if msg.Y == m.height-chatViewportHeightOff {
-				if cmd, handled := m.runStatusAction(m.statusLayoutOf().ActionAt(msg.X)); handled {
-					if cmd != nil {
+			if cmd := m.selectionRelease(); cmd != nil {
+				// A drag ended: copy what it covered rather than treating the
+				// release as a click on whatever is under the pointer.
+				cmds = append(cmds, cmd)
+			} else {
+				// The status row sits one line below the chat area. Its chips
+				// (model name, task count, running workflows, the plan chip, the
+				// scroll indicator) each label something you would then want to
+				// open, so clicking one opens it.
+				if msg.Y == m.height-chatViewportHeightOff {
+					if cmd, handled := m.runStatusAction(m.statusLayoutOf().ActionAt(msg.X)); handled {
+						if cmd != nil {
+							cmds = append(cmds, cmd)
+						}
+						return m, tea.Batch(cmds...)
+					}
+				}
+
+				// Check if click is in the chat column: above the status bar and
+				// input. The chat spans the full terminal width.
+				viewportHeight := m.height - chatViewportHeightOff
+				if msg.Y < viewportHeight {
+					// Tool blocks take precedence: a click on a tool header toggles
+					// its expansion and is not also treated as copy-to-clipboard.
+					if m.handleToolClick(msg.Y) {
+						m.setChatContent(m.renderChat())
+					} else if cmd := m.handleMessageClick(msg.Y); cmd != nil {
+						// Copy the clicked message's text to the clipboard. The
+						// actual clipboard write runs as a tea.Cmd (a goroutine)
+						// so shelling out to pbcopy/xclip/wl-copy can't block the
+						// UI. The Cmd returns a CopyFlashMsg carrying either a
+						// "✓ Copied N chars" confirmation or a failure reason,
+						// which the CopyFlashMsg case renders and schedules to
+						// clear.
 						cmds = append(cmds, cmd)
 					}
-					return m, tea.Batch(cmds...)
-				}
-			}
-
-			// Check if click is in the chat column: above the status bar and
-			// input. The chat spans the full terminal width.
-			viewportHeight := m.height - chatViewportHeightOff
-			if msg.Y < viewportHeight {
-				// Tool blocks take precedence: a click on a tool header toggles
-				// its expansion and is not also treated as copy-to-clipboard.
-				if m.handleToolClick(msg.Y) {
-					m.viewport.SetContent(m.renderChat())
-				} else if cmd := m.handleMessageClick(msg.Y); cmd != nil {
-					// Copy the clicked message's text to the clipboard. The
-					// actual clipboard write runs as a tea.Cmd (a goroutine)
-					// so shelling out to pbcopy/xclip/wl-copy can't block the
-					// UI. The Cmd returns a CopyFlashMsg carrying either a
-					// "✓ Copied N chars" confirmation or a failure reason,
-					// which the CopyFlashMsg case renders and schedules to
-					// clear.
-					cmds = append(cmds, cmd)
 				}
 			}
 		}
@@ -902,7 +938,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Add client-side commands immediately so /exit works even if connection fails
 			m.commands = append(m.commands, offlineClientCommands()...)
 		}
-		m.viewport.SetContent(m.renderChat())
+		m.setChatContent(m.renderChat())
 
 	case ConnectedMsg:
 		m.connected = true
@@ -925,7 +961,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.commands[i].Name < m.commands[j].Name
 		})
 		// Banner already shown on WindowSizeMsg
-		m.viewport.SetContent(m.renderChat())
+		m.setChatContent(m.renderChat())
 		m.viewport.GotoBottom()
 
 		// If -continue was passed, resume the latest main-session transcript
@@ -1148,7 +1184,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				Content:   "Error loading prompt: " + msg.Err.Error(),
 				Timestamp: time.Now(),
 			})
-			m.viewport.SetContent(m.renderChat())
+			m.setChatContent(m.renderChat())
 		} else {
 			// Create editor with the current prompt. Reserve vertical room
 			// for the dialog chrome: the DialogBox adds 2 border rows + 2
@@ -1172,7 +1208,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Content:   "System prompt updated.",
 			Timestamp: time.Now(),
 		})
-		m.viewport.SetContent(m.renderChat())
+		m.setChatContent(m.renderChat())
 		m.viewport.GotoBottom()
 
 	case SessionsLoadedMsg:
@@ -1182,14 +1218,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				Content:   "Error loading sessions: " + msg.Err.Error(),
 				Timestamp: time.Now(),
 			})
-			m.viewport.SetContent(m.renderChat())
+			m.setChatContent(m.renderChat())
 		} else if len(msg.Sessions) == 0 {
 			m.messages = append(m.messages, ChatMessage{
 				Role:      "command",
 				Content:   "No previous sessions found for this project.",
 				Timestamp: time.Now(),
 			})
-			m.viewport.SetContent(m.renderChat())
+			m.setChatContent(m.renderChat())
 		} else {
 			m.sessionDialog = &SessionDialog{
 				Sessions: msg.Sessions,
@@ -1259,7 +1295,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 		}
-		m.viewport.SetContent(m.renderChat())
+		m.setChatContent(m.renderChat())
 		m.viewport.GotoBottom()
 
 	case ModelSwitchedMsg:
@@ -1301,7 +1337,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Content:   fmt.Sprintf("Switched to model: %s", msg.ModelName),
 			Timestamp: time.Now(),
 		})
-		m.viewport.SetContent(m.renderChat())
+		m.setChatContent(m.renderChat())
 		m.viewport.GotoBottom()
 
 	case ModelSwitchErrorMsg:
@@ -1312,7 +1348,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Content:   "Model switch failed: " + msg.Err.Error(),
 			Timestamp: time.Now(),
 		})
-		m.viewport.SetContent(m.renderChat())
+		m.setChatContent(m.renderChat())
 
 	case spinner.TickMsg:
 		var cmd tea.Cmd

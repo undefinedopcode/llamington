@@ -14,14 +14,14 @@ import (
 	gstyles "github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/reflow/wordwrap"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
 )
 
-// updateMarkdownRenderer creates or updates the markdown renderer for the current width.
+// updateMarkdownRenderer creates or updates the markdown renderer and the
+// column budget markdown is laid out to for the current width.
 func (m *Model) updateMarkdownRenderer() {
-	// Content budget for glamour's word-wrap. Only two things actually
+	// Content budget for the markdown layout. Only two things actually
 	// consume columns of the rendered output:
 	//   - 2 columns for the "⬢ " label that prefixes the first line of
 	//     every assistant message, and the matching 2-space indent that
@@ -41,10 +41,16 @@ func (m *Model) updateMarkdownRenderer() {
 	if width < 20 {
 		width = 20
 	}
+	m.mdWidth = width
 
+	// glamour does no wrapping of its own: a wrap width of 0 gives one
+	// logical line per block line, and layoutRendered inserts every break
+	// (see layout.go). Wrapping inside glamour applied once per paragraph and
+	// again per enclosing list or blockquote, which is what left one-word
+	// lines in the middle of quoted paragraphs.
 	renderer, _ := glamour.NewTermRenderer(
 		glamour.WithStyles(m.markdownStyleConfig()),
-		glamour.WithWordWrap(width),
+		glamour.WithWordWrap(0),
 	)
 	m.mdRenderer = renderer
 }
@@ -141,19 +147,34 @@ func fgHexString(s lipgloss.Style) string {
 	return ""
 }
 
-// renderMarkdown renders markdown content, falling back to plain text on error.
+// renderMarkdown renders markdown content wrapped to the chat width, falling
+// back to plain text on error.
 func (m Model) renderMarkdown(content string) string {
+	return m.layoutMarkdown(content).text
+}
+
+// layoutMarkdown styles markdown with glamour (unwrapped) and lays it out to
+// the chat's markdown width, returning the rows along with the joined text.
+// Fenced blocks are located in glamour's output before wrapping, where every
+// code line is still one row, so the row ranges are exact rather than the
+// best-effort match that wrapped output allowed.
+func (m Model) layoutMarkdown(content string) *mdLayout {
+	width := m.mdWidth
+	if width < 1 {
+		width = m.chatWidth() - 4
+	}
 	if m.mdRenderer == nil {
-		return content
+		return layoutRendered(content, width, nil)
 	}
 
 	rendered, err := m.mdRenderer.Render(content)
 	if err != nil {
-		return content
+		return layoutRendered(content, width, nil)
 	}
 
 	// Trim leading/trailing newlines that glamour adds
-	return strings.Trim(rendered, "\n")
+	rendered = strings.Trim(rendered, "\n")
+	return layoutRendered(rendered, width, findCodeBlocks(content, rendered))
 }
 
 // renderMarkdownCached renders an assistant message's markdown, reusing a
@@ -166,11 +187,12 @@ func (m Model) renderMarkdownCached(msg *ChatMessage) string {
 	if msg.mdCacheValid && msg.mdCacheKey == key {
 		return msg.mdRendered
 	}
-	msg.mdRendered = m.renderMarkdown(msg.Content)
-	// Locate the fenced blocks in the output while it is in hand: the scan
-	// needs the rendered lines, and it shares this cache's invalidation
-	// exactly (content, width and theme all move the blocks).
-	msg.codeBlocks = findCodeBlocks(msg.Content, msg.mdRendered)
+	lay := m.layoutMarkdown(msg.Content)
+	msg.layout = lay
+	msg.mdRendered = lay.text
+	// The fenced blocks come with the layout: it shares this cache's
+	// invalidation exactly (content, width and theme all move the blocks).
+	msg.codeBlocks = lay.codeBlocks
 	msg.mdCacheKey = key
 	msg.mdCacheValid = true
 	return msg.mdRendered
@@ -194,7 +216,7 @@ func (m Model) View() string {
 
 	// Main chat area. The chat always spans the full terminal width — the plan
 	// lives in a dialog, so it never compresses the chat column.
-	b.WriteString(m.viewport.View())
+	b.WriteString(m.overlaySelection(m.viewport.View()))
 	b.WriteString("\n")
 
 	// Status line
@@ -320,19 +342,23 @@ func (m Model) renderChat() string {
 			// content tighter. The block is stretched to the full chat width
 			// (cw) so the border and tint run edge to edge even for short
 			// messages, and it sits flush against the left edge (no label).
-			msgStr = m.styles.UserMessage.Width(cw).Render(wordwrap.String(msg.Content, cw-2))
+			//
+			// Width is the block's content box, to which lipgloss adds the
+			// one-cell border: cw-1 keeps the whole block at cw. At cw it
+			// was one cell wider than the viewport, which clipped it.
+			msgStr = m.styles.UserMessage.Width(cw - 1).Render(wrapText(msg.Content, cw-2))
 		case "assistant":
 			msgStr = m.styles.AssistantLabel.UnsetBold().Render("⬢") + " " + indentContinuations(m.renderMarkdownCached(msg), 2)
 		case "system":
-			msgStr = m.styles.SystemMessage.Render(wordwrap.String(msg.Content, wrapWidth))
+			msgStr = m.styles.SystemMessage.Render(wrapText(msg.Content, wrapWidth))
 		case "command":
-			msgStr = m.styles.CommandOutput.Render(wordwrap.String(msg.Content, wrapWidth-3)) + "\n" // Account for border
+			msgStr = m.styles.CommandOutput.Render(wrapText(msg.Content, wrapWidth-3)) + "\n" // Account for border
 		case "error":
-			msgStr = m.styles.ErrorBox.Render(wordwrap.String(msg.Content, wrapWidth-3)) + "\n" // Account for border
+			msgStr = m.styles.ErrorBox.Render(wrapText(msg.Content, wrapWidth-3)) + "\n" // Account for border
 		case "reasoning":
 			// Dynamic reasoning RAG context (blue border)
 			header := m.styles.ReasoningLabel.Render("RAG Context")
-			content := m.styles.ReasoningText.Render(wordwrap.String(msg.Content, wrapWidth-3)) // Account for border
+			content := m.styles.ReasoningText.Render(wrapText(msg.Content, wrapWidth-3)) // Account for border
 			msgStr = m.styles.ReasoningBorder.Render(header+"\n"+content) + "\n"
 		case "image":
 			// Pasted/loaded image preview. The badge line labels the image

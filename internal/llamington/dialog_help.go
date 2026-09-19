@@ -54,6 +54,7 @@ var helpSections = []helpSection{
 		{"Click a tool header", "Expand or collapse it"},
 		{"Click a code block", "Copy just the code"},
 		{"Click a message", "Copy the whole message"},
+		{"Drag across the chat", "Copy the selected text (wrapped lines rejoin)"},
 		{"Click the model name", "Switch model"},
 		{"Click the plan count", "Open the plan dialog"},
 		{"Click a task or wf count", "Open that list"},

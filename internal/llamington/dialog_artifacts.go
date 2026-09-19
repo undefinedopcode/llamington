@@ -83,7 +83,7 @@ func (m *Model) showArtifactDialog() tea.Cmd {
 			Content:   text,
 			Timestamp: time.Now(),
 		})
-		m.viewport.SetContent(m.renderChat())
+		m.setChatContent(m.renderChat())
 		m.viewport.GotoBottom()
 		return m.listenForMessages()
 	}

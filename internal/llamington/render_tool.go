@@ -644,9 +644,7 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 				lines = append(lines[:maxLines], fmt.Sprintf("... (%d more lines)", len(lines)-maxLines))
 			}
 			for _, line := range lines {
-				if len(line) > wrapWidth {
-					line = line[:wrapWidth-3] + "..."
-				}
+				line = ansi.Truncate(line, wrapWidth, "...")
 				b.WriteString(indent)
 				// Style exit code lines as errors
 				if strings.HasPrefix(line, "[Exit code: ") {
@@ -687,9 +685,7 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 				lines = append(lines[:maxLines], fmt.Sprintf("... (%d more lines)", len(lines)-maxLines))
 			}
 			for _, line := range lines {
-				if len(line) > wrapWidth {
-					line = line[:wrapWidth-3] + "..."
-				}
+				line = ansi.Truncate(line, wrapWidth, "...")
 				b.WriteString(indent)
 				b.WriteString(detailStyle.Render(line))
 				b.WriteString("\n")
@@ -847,9 +843,7 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 				trimmed := strings.TrimSpace(line)
 				if strings.HasPrefix(trimmed, "### ") {
 					title := strings.TrimPrefix(trimmed, "### ")
-					if len(title) > wrapWidth-len(indent)-3 {
-						title = title[:wrapWidth-len(indent)-6] + "..."
-					}
+					title = ansi.Truncate(title, wrapWidth-len(indent)-3, "...")
 					b.WriteString(indent)
 					b.WriteString(m.styles.ToolName.Render("▸ " + title))
 					b.WriteString("\n")
@@ -891,9 +885,7 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 				if trimmed == "" {
 					continue
 				}
-				if len(trimmed) > wrapWidth-len(indent)-3 {
-					trimmed = trimmed[:wrapWidth-len(indent)-6] + "..."
-				}
+				trimmed = ansi.Truncate(trimmed, wrapWidth-len(indent)-3, "...")
 				b.WriteString(indent)
 				b.WriteString(detailStyle.Render(trimmed))
 				b.WriteString("\n")
@@ -976,9 +968,7 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 					if idx := strings.Index(title, "** (relevance:"); idx >= 0 {
 						title = title[:idx]
 					}
-					if len(title) > wrapWidth-len(indent)-3 {
-						title = title[:wrapWidth-len(indent)-6] + "..."
-					}
+					title = ansi.Truncate(title, wrapWidth-len(indent)-3, "...")
 					b.WriteString(indent)
 					b.WriteString(m.styles.ToolName.Render("▸ " + title))
 					b.WriteString("\n")
@@ -986,9 +976,7 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 					// Show source info
 					source := strings.TrimPrefix(trimmed, "Source:")
 					source = strings.TrimSpace(source)
-					if len(source) > wrapWidth-len(indent)-3 {
-						source = source[:wrapWidth-len(indent)-6] + "..."
-					}
+					source = ansi.Truncate(source, wrapWidth-len(indent)-3, "...")
 					b.WriteString(indent)
 					b.WriteString(detailStyle.Render("   " + source))
 					b.WriteString("\n")
@@ -1016,9 +1004,7 @@ func (m Model) renderToolDetails(tc *ToolCallState) string {
 				truncated = true
 			}
 			for _, line := range lines {
-				if len(line) > wrapWidth {
-					line = line[:wrapWidth-3] + "..."
-				}
+				line = ansi.Truncate(line, wrapWidth, "...")
 				b.WriteString(indent)
 				switch {
 				case strings.HasPrefix(line, "diff --git") || strings.HasPrefix(line, "diff --cc"):
@@ -1083,9 +1069,7 @@ func (m Model) renderSubagentDetails(tc *ToolCallState, indent string, wrapWidth
 	// Header: the prompt (the user-visible "what was the child asked").
 	if req.Prompt != "" {
 		promptLine := req.Prompt
-		if len(promptLine) > wrapWidth-len(indent) {
-			promptLine = truncateRunes(promptLine, wrapWidth-len(indent)-3) + "..."
-		}
+		promptLine = ansi.Truncate(promptLine, wrapWidth-len(indent), "...")
 		b.WriteString(indent)
 		b.WriteString(m.styles.ToolEmphasis.Render("▸ " + promptLine))
 		b.WriteString("\n")
@@ -1206,9 +1190,7 @@ func (m Model) renderSubagentDetails(tc *ToolCallState, indent string, wrapWidth
 			lines = append(lines[:maxLines], fmt.Sprintf("... (%d more lines)", len(lines)-maxLines))
 		}
 		for _, line := range lines {
-			if len(line) > wrapWidth-len(indent) {
-				line = truncateRunes(line, wrapWidth-len(indent)-3) + "..."
-			}
+			line = ansi.Truncate(line, wrapWidth-len(indent), "...")
 			b.WriteString(indent)
 			b.WriteString("  ")
 			b.WriteString(detailStyle.Render(line))

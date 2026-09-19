@@ -51,7 +51,7 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 			Content:   note,
 			Timestamp: time.Now(),
 		})
-		m.viewport.SetContent(m.renderChat())
+		m.setChatContent(m.renderChat())
 		m.viewport.GotoBottom()
 		return true, *m, tea.Batch(toggle, m.listenForMessages())
 
@@ -64,7 +64,7 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 				Content:   themeList,
 				Timestamp: time.Now(),
 			})
-			m.viewport.SetContent(m.renderChat())
+			m.setChatContent(m.renderChat())
 			m.viewport.GotoBottom()
 			return true, *m, m.listenForMessages()
 		}
@@ -86,7 +86,7 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 				Content:   fmt.Sprintf("Unknown theme: %s\nAvailable: %s", themeName, strings.Join(ThemeNames, ", ")),
 				Timestamp: time.Now(),
 			})
-			m.viewport.SetContent(m.renderChat())
+			m.setChatContent(m.renderChat())
 			m.viewport.GotoBottom()
 			return true, *m, m.listenForMessages()
 		}
@@ -112,7 +112,7 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 				Timestamp: time.Now(),
 			})
 		}
-		m.viewport.SetContent(m.renderChat())
+		m.setChatContent(m.renderChat())
 		m.viewport.GotoBottom()
 		return true, *m, tea.Batch(m.listenForMessages(), blink)
 
@@ -138,7 +138,7 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 					Timestamp: time.Now(),
 				})
 			}
-			m.viewport.SetContent(m.renderChat())
+			m.setChatContent(m.renderChat())
 			m.viewport.GotoBottom()
 			return true, *m, m.listenForMessages()
 		}
@@ -151,7 +151,7 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 				Content:   "Cleared all queued images.",
 				Timestamp: time.Now(),
 			})
-			m.viewport.SetContent(m.renderChat())
+			m.setChatContent(m.renderChat())
 			m.viewport.GotoBottom()
 			return true, *m, m.listenForMessages()
 		}
@@ -164,13 +164,13 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 				Content:   fmt.Sprintf("Failed to load image: %v", err),
 				Timestamp: time.Now(),
 			})
-			m.viewport.SetContent(m.renderChat())
+			m.setChatContent(m.renderChat())
 			m.viewport.GotoBottom()
 			return true, *m, m.listenForMessages()
 		}
 		m.pendingImages = append(m.pendingImages, *img)
 		m.messages = append(m.messages, m.imageMessage(*img, "Image queued"))
-		m.viewport.SetContent(m.renderChat())
+		m.setChatContent(m.renderChat())
 		m.viewport.GotoBottom()
 		return true, *m, m.listenForMessages()
 
@@ -211,7 +211,7 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 			return true, *m, m.showSessionDialog()
 		case "/permissions":
 			m.handlePermissionsCommand(parts)
-			m.viewport.SetContent(m.renderChat())
+			m.setChatContent(m.renderChat())
 			m.viewport.GotoBottom()
 			return true, *m, m.listenForMessages()
 		case "/prompt":
@@ -248,7 +248,7 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 					Content:   "/" + cc.Name,
 					Timestamp: time.Now(),
 				})
-				m.viewport.SetContent(m.renderChat())
+				m.setChatContent(m.renderChat())
 				m.viewport.GotoBottom()
 				// Substitute {{args}} placeholders with user-provided arguments
 				promptContent := strings.ReplaceAll(cc.Content, "{{args}}", userArgs)
@@ -278,7 +278,7 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 				Content:   fmt.Sprintf("Unknown command: %s\nType /help for available commands.", cmd),
 				Timestamp: time.Now(),
 			})
-			m.viewport.SetContent(m.renderChat())
+			m.setChatContent(m.renderChat())
 			m.viewport.GotoBottom()
 			return true, *m, m.listenForMessages()
 		}

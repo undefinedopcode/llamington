@@ -62,7 +62,7 @@ func (m *Model) showWorkflowDialog() tea.Cmd {
 			Content:   "Workflows are not enabled (running in external mode, or disabled in config).",
 			Timestamp: time.Now(),
 		})
-		m.viewport.SetContent(m.renderChat())
+		m.setChatContent(m.renderChat())
 		m.viewport.GotoBottom()
 		return m.listenForMessages()
 	}
@@ -73,7 +73,7 @@ func (m *Model) showWorkflowDialog() tea.Cmd {
 			Content:   "No workflow instances.",
 			Timestamp: time.Now(),
 		})
-		m.viewport.SetContent(m.renderChat())
+		m.setChatContent(m.renderChat())
 		m.viewport.GotoBottom()
 		return m.listenForMessages()
 	}

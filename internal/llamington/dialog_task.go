@@ -28,7 +28,7 @@ func (m *Model) showTaskDialog() tea.Cmd {
 			Content:   "No background tasks.",
 			Timestamp: time.Now(),
 		})
-		m.viewport.SetContent(m.renderChat())
+		m.setChatContent(m.renderChat())
 		m.viewport.GotoBottom()
 		return m.listenForMessages()
 	}

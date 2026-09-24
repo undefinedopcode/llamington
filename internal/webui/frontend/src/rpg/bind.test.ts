@@ -2,13 +2,13 @@ import { describe, it, expect } from 'vitest';
 import {
   toPlain, apprentices, apprenticeNpcs, houseSessions, lastExchange, castGlyph,
   bookTurns, shelfSessions, searchSessions, sessionLabel, errandFor, litHouses,
-  ago, memoryLabel, memoryText, apprenticeBook,
+  ago, memoryLabel, memoryText, apprenticeBook, wardenDetail,
 } from './bind';
 import { MAPS } from './town';
-import { findPath, skyTint } from './engine/game';
+import { findPath, skyTint, manaLeft } from './engine/game';
 import { windowsNear } from './town';
 import { wrap, paginate } from './engine/font';
-import { Dialogue } from './engine/dialogue';
+import { Dialogue, setTextSpeed, cycleTextSpeed, CHARS_PER_SEC, HOLD_BOOST } from './engine/dialogue';
 import { TOWN } from './town';
 import type { ChatMessage, SessionSummary } from '../types';
 
@@ -62,7 +62,7 @@ describe('Dialogue streaming', () => {
     expect(d.advance()).toBe('wait');
     d.replace('one two three four');
     expect(d.page).toBe(0);
-    d.finalize(false);
+    d.finalize(null);
     d.tick(10);
     expect(d.advance()).toBe('close');
   });
@@ -73,6 +73,26 @@ describe('Dialogue streaming', () => {
     expect(d.advance()).toBe('next');
     expect(d.advance()).toBe('snap');
     expect(d.advance()).toBe('close');
+  });
+  it('types faster while hurried and at once when instant', () => {
+    setTextSpeed('normal');
+    const text = 'x'.repeat(100);
+    const slow = new Dialogue('X', text);
+    slow.tick(0.5);
+    expect(Math.floor(slow.chars)).toBe(CHARS_PER_SEC / 2);
+    const hurried = new Dialogue('X', text);
+    hurried.tick(0.1, true);
+    expect(Math.round(hurried.chars)).toBe(Math.min(100, Math.round(CHARS_PER_SEC * HOLD_BOOST * 0.1)));
+    setTextSpeed('instant');
+    const instant = new Dialogue('X', text);
+    instant.tick(0.001);
+    expect(instant.done()).toBe(true);
+    expect(cycleTextSpeed()).toBe('normal');
+  });
+  it('keeps the scroll markdown given at finalize', () => {
+    const d = new Dialogue('X', 'short', false);
+    d.finalize('# long\n\n```\ncode\n```');
+    expect(d.scroll).toContain('code');
   });
   it('shows an ellipsis for an empty finalized reply', () => {
     const d = new Dialogue('X', '', false);
@@ -263,5 +283,29 @@ describe('findPath', () => {
     expect(findPath(TOWN, { x: 20, y: 18 }, { x: 19, y: 9 }).length).toBeGreaterThan(0); // the well is solid but a valid target
     expect(findPath(TOWN, { x: 20, y: 18 }, { x: 0, y: 0 })).toEqual([]); // corner tree boxed in by trees
     expect(findPath(TOWN, { x: 20, y: 18 }, { x: -5, y: 0 })).toEqual([]);
+  });
+});
+
+describe('the gate warden', () => {
+  it('names the command, file or URL a request would touch', () => {
+    expect(wardenDetail(JSON.stringify({ command: 'rm  -rf\n build' }))).toBe('$ rm -rf build');
+    expect(wardenDetail(JSON.stringify({ file_path: '/home/x/proj/internal/rpg/bind.ts' }))).toBe('.../rpg/bind.ts');
+    expect(wardenDetail(JSON.stringify({ url: 'https://example.com' }))).toBe('https://example.com');
+    expect(wardenDetail(JSON.stringify({ other: 1 }))).toBe('');
+    expect(wardenDetail('not json')).toBe('');
+    expect(wardenDetail(undefined)).toBe('');
+  });
+  it('clips a long command', () => {
+    const d = wardenDetail(JSON.stringify({ command: 'x'.repeat(200) }));
+    expect(d.length).toBe(70);
+    expect(d.endsWith('...')).toBe(true);
+  });
+});
+
+describe('mana', () => {
+  it('is the context left, clamped', () => {
+    expect(manaLeft(3000, 8000)).toBe(5000);
+    expect(manaLeft(9000, 8000)).toBe(0);
+    expect(manaLeft(-5, 8000)).toBe(8000);
   });
 });

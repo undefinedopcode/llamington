@@ -5,6 +5,37 @@
 import { wrap, paginate, MAXCOLS, LINES_PER_PAGE } from './font';
 
 export const CHARS_PER_SEC = 52;
+/** holding the act key speeds the typewriter up by this much */
+export const HOLD_BOOST = 8;
+
+export type TextSpeed = 'normal' | 'fast' | 'instant';
+const SPEEDS: TextSpeed[] = ['normal', 'fast', 'instant'];
+const RATE: Record<TextSpeed, number> = { normal: CHARS_PER_SEC, fast: CHARS_PER_SEC * 3, instant: Infinity };
+const SPEED_KEY = 'rpg.textSpeed';
+
+function initialSpeed(): TextSpeed {
+  try {
+    const v = localStorage.getItem(SPEED_KEY);
+    if (v && (SPEEDS as string[]).includes(v)) return v as TextSpeed;
+  } catch { /* storage unavailable */ }
+  try {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return 'instant';
+  } catch { /* no matchMedia (tests) */ }
+  return 'normal';
+}
+
+let speed: TextSpeed | null = null;
+export function textSpeed(): TextSpeed { return (speed ??= initialSpeed()); }
+export function setTextSpeed(s: TextSpeed): void {
+  speed = s;
+  try { localStorage.setItem(SPEED_KEY, s); } catch { /* storage unavailable */ }
+}
+/** Step to the next speed and remember it; returns the new one. */
+export function cycleTextSpeed(): TextSpeed {
+  const next = SPEEDS[(SPEEDS.indexOf(textSpeed()) + 1) % SPEEDS.length];
+  setTextSpeed(next);
+  return next;
+}
 
 export class Dialogue {
   text = '';
@@ -13,8 +44,8 @@ export class Dialogue {
   chars = 0;
   /** stream has ended; the last page closes the box */
   finalized: boolean;
-  /** a longer/richer version exists (markdown scroll) */
-  hasScroll = false;
+  /** markdown of a longer/richer version (the scroll), if there is one */
+  scroll: string | null = null;
 
   constructor(public name: string, text = '', finalized = true) {
     this.finalized = finalized;
@@ -33,9 +64,9 @@ export class Dialogue {
     this.append(t);
   }
 
-  finalize(hasScroll = false): void {
+  finalize(scroll: string | null = null): void {
     this.finalized = true;
-    this.hasScroll = hasScroll;
+    this.scroll = scroll;
     if (!this.text.trim()) {
       this.text = '';
       this.append('...');
@@ -52,12 +83,17 @@ export class Dialogue {
   /** the reader can move on: a next page exists, or the stream is finished */
   canAdvance(): boolean { return this.done() && (!this.isLast() || this.finalized); }
 
-  /** Advance the typewriter; returns true on ticks that should blip. */
-  tick(dt: number): boolean {
+  /**
+   * Advance the typewriter at the current text speed (times HOLD_BOOST while
+   * `boost`); returns true on ticks that should blip.
+   */
+  tick(dt: number, boost = false): boolean {
     const total = this.total();
     if (this.chars >= total) { this.chars = total; return false; }
     const before = Math.floor(this.chars);
-    this.chars = Math.min(total, this.chars + dt * CHARS_PER_SEC);
+    const rate = RATE[textSpeed()] * (boost ? HOLD_BOOST : 1);
+    this.chars = Math.min(total, this.chars + dt * rate);
+    if (this.chars >= total) return false;
     return Math.floor(this.chars) !== before && Math.floor(this.chars) % 3 === 0;
   }
 

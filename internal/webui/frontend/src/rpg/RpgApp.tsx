@@ -5,30 +5,35 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useWebSocket } from '../useWebSocket';
 import { useMessages, nextId } from '../useMessages';
 import { Markdown } from '../components/Markdown';
+import { ToolDetails } from '../components/ToolDetails';
 import { loadCache, saveCache, contextToChatMessages, toContextMessages } from '../sessionCache';
 import { Update } from '../types';
 import type {
-  ChatMessage, SessionSummary, ContextMessage, RequestPermissionRequest,
+  ChatMessage, SessionSummary, ContextMessage, RequestPermissionRequest, ToolCallState,
   AskUserQuestionRequest, ArtifactListResult, WorkflowListResult, MemoryListResult,
 } from '../types';
-import { Game } from './engine/game';
+import { Game, manaLeft } from './engine/game';
 import { installTrueTypeAtlas } from './engine/font';
 import fontUrl from './assets/MinecraftStandard.otf?url';
 import { TOWN, MAPS } from './town';
 import {
   toPlain, castGlyph, apprentices, apprenticeNpcs, planView, houseSessions, lastExchange,
   bookTurns, shelfSessions, searchSessions, sessionLabel, errandFor, litHouses,
-  memoryLabel, memoryText, apprenticeBook,
+  memoryLabel, memoryText, apprenticeBook, wardenDetail,
 } from './bind';
 import './rpg.css';
 
 const HELP = [
   'ARROWS or WASD to walk. Z, SPACE or ENTER to talk and to turn pages. ESC steps away from a conversation, even while Llamington is still working; talk to him again to listen.',
-  'X opens the quest log. L unrolls the whole transcript. M mutes.',
+  'Hold Z to hurry the words along; T cycles the text speed. X opens the quest log. L unrolls the scroll of a long reply while it is on screen, or the whole transcript otherwise. M mutes.',
   'Llamington waits in the square. The guild hall keeps the apprentice roster, the library keeps every past tale and the manuscripts, the inn offers fresh rooms and a menu of spells, the board posts quests, the shrine by the pond holds what Llamington remembers, and the houses on the south road are the most recent tales.',
 ].join('\n\n');
 
-type Scroll = { kind: 'reply'; title: string; md: string } | { kind: 'transcript' } | null;
+type Scroll =
+  | { kind: 'reply'; title: string; md: string }
+  | { kind: 'transcript' }
+  | { kind: 'inspect'; title: string; tc: ToolCallState }
+  | null;
 
 export default function RpgApp() {
   const ws = useWebSocket();
@@ -62,6 +67,14 @@ export default function RpgApp() {
   // Raw markdown of the reply currently streaming into the dialogue box.
   const rawRef = useRef('');
   const streamActiveRef = useRef(false);
+  // Resolvers waiting for the scroll modal to close (the warden's Inspect).
+  const scrollWaitersRef = useRef<(() => void)[]>([]);
+  const readScroll = useCallback((s: NonNullable<Scroll>) => new Promise<void>(resolve => {
+    scrollWaitersRef.current.push(resolve);
+    setScroll(s);
+  }), []);
+  // The raw reply as the scroll when the dialogue box cannot do it justice.
+  const scrollOf = (md: string): string | null => (toPlain(md).hasScroll ? md : null);
 
   // ---- session plumbing (mirrors App.tsx) ----
 
@@ -105,7 +118,7 @@ export default function RpgApp() {
     const ex = lastExchange(chat);
     if (ex) {
       const p = toPlain(ex.assistant);
-      game?.say('LLAMINGTON', `Ah, you're back. Last time you asked: "${ex.user.slice(0, 80)}"\n\n${p.text}`, p.hasScroll);
+      game?.say('LLAMINGTON', `Ah, you're back. Last time you asked: "${ex.user.slice(0, 80)}"\n\n${p.text}`, scrollOf(ex.assistant));
     } else {
       game?.say('LLAMINGTON', 'You settle in. Nothing much happened here yet.');
     }
@@ -180,7 +193,7 @@ export default function RpgApp() {
     } finally {
       if (streamActiveRef.current) {
         streamActiveRef.current = false;
-        game?.finalizeStream(toPlain(rawRef.current).hasScroll);
+        game?.finalizeStream(scrollOf(rawRef.current));
       }
       setPending(false);
       refreshSessions();
@@ -203,8 +216,9 @@ export default function RpgApp() {
     if (text.startsWith('/')) {
       const [cmd] = text.split(/\s+/);
       if (cmd === '/help') {
-        const help = latest.current.commands.map(c => `/${c.name} ${c.description || ''}`).join('\n');
-        game?.say('SPELLBOOK', help || 'No spells known.', true);
+        const cmds = latest.current.commands;
+        const help = cmds.map(c => `/${c.name} ${c.description || ''}`).join('\n');
+        game?.say('SPELLBOOK', help || 'No spells known.', cmds.length ? cmds.map(c => `- \`/${c.name}\` ${c.description || ''}`).join('\n') : null);
         return;
       }
       if (cmd === '/clear') { newChat(); return; }
@@ -218,11 +232,27 @@ export default function RpgApp() {
     const offReq = ws.onRequest(async (method, params, id) => {
       const game = gameRef.current;
       if (!game) return;
+      // A request must be answerable at once: put the composer away (its
+      // draft stays in `input`) so the input blocker lets the choice through.
+      setComposer(null);
       if (method === 'session/request_permission') {
         const req = params as RequestPermissionRequest;
         const what = req.toolCall.title || req.toolCall.name;
-        const i = await game.choose('GATE WARDEN', `Halt. Llamington wishes to ${what}. Do you allow it?`,
-          req.options.map(o => ({ label: o.label, description: o.description })), true);
+        const detail = wardenDetail(req.toolCall.rawInput);
+        const prompt = detail ? `Halt. Llamington wishes to ${what}:\n${detail}` : `Halt. Llamington wishes to ${what}. Allow it?`;
+        const options = req.options.map(o => ({ label: o.label, description: o.description }));
+        const inspect = options.length;
+        options.push({ label: 'Inspect', description: 'Read the full request on a scroll first.' });
+        const tc: ToolCallState = {
+          id: req.toolCall.toolCallId, title: req.toolCall.name, kind: req.toolCall.kind || '',
+          status: 'pending', rawInput: req.toolCall.rawInput || '', rawOutput: '', expanded: true,
+        };
+        let i: number | null;
+        for (;;) {
+          i = await game.choose('GATE WARDEN', prompt, options, true);
+          if (i !== inspect) break;
+          await readScroll({ kind: 'inspect', title: `THE WARDEN'S WRIT: ${what.toUpperCase()}`, tc });
+        }
         if (i === null) ws.sendResponse(id, { outcome: { type: 'cancelled' } });
         else ws.sendResponse(id, { outcome: { type: 'selected', optionId: req.options[i].id } });
       } else if (method === 'session/ask_user_question') {
@@ -265,9 +295,8 @@ export default function RpgApp() {
         case Update.AgentMessage: {
           if (streamActiveRef.current) {
             streamActiveRef.current = false;
-            const p = toPlain(rawRef.current);
-            game.finalizeStream(p.hasScroll);
-            setSrText(p.text);
+            game.finalizeStream(scrollOf(rawRef.current));
+            setSrText(toPlain(rawRef.current).text);
           }
           break;
         }
@@ -276,7 +305,7 @@ export default function RpgApp() {
           const st = update.status || 'pending';
           if (streamActiveRef.current && rawRef.current) {
             streamActiveRef.current = false;
-            game.finalizeStream(toPlain(rawRef.current).hasScroll);
+            game.finalizeStream(scrollOf(rawRef.current));
           }
           if (st === 'completed' || st === 'failed') {
             game.setGuideBubble('work');
@@ -290,7 +319,7 @@ export default function RpgApp() {
         }
         case Update.CommandOutput: {
           const text = (update.content as { text?: string } | undefined)?.text;
-          if (text) { const p = toPlain(text); game.say('TOWN CRIER', p.text, p.hasScroll); }
+          if (text) game.say('TOWN CRIER', toPlain(text).text, scrollOf(text));
           break;
         }
       }
@@ -308,10 +337,7 @@ export default function RpgApp() {
       onTalk: (id) => talkRef.current(id),
       onUse: (id) => useRef_.current(id),
       onLog: () => setScroll({ kind: 'transcript' }),
-      onScroll: () => {
-        const last = [...latest.current.messages].reverse().find(m => m.role === 'assistant' && m.content);
-        setScroll(last ? { kind: 'reply', title: latest.current.agentName.toUpperCase(), md: last.content } : { kind: 'transcript' });
-      },
+      onScroll: (title, md) => setScroll({ kind: 'reply', title, md }),
     });
     gameRef.current = game;
     const hour = new URLSearchParams(window.location.search).get('hour');
@@ -364,6 +390,13 @@ export default function RpgApp() {
   useEffect(() => {
     if (composer) requestAnimationFrame(() => taRef.current?.focus());
   }, [composer]);
+
+  useEffect(() => {
+    if (scroll) return;
+    const waiters = scrollWaitersRef.current;
+    scrollWaitersRef.current = [];
+    for (const w of waiters) w();
+  }, [scroll]);
 
   useEffect(() => {
     if (!scroll) return;
@@ -425,7 +458,7 @@ export default function RpgApp() {
       if (!a) return;
       if (a.status === 'completed') {
         const p = toPlain(a.rawOutput || 'Done. Nothing to report.');
-        game.say(a.name, p.text, p.hasScroll || a.rawOutput.length > 400);
+        game.say(a.name, p.text, p.hasScroll || a.rawOutput.length > 400 ? a.rawOutput : null);
         return;
       }
       if (a.status === 'failed') { game.say(a.name, 'I... could not finish it. Sorry.'); return; }
@@ -441,7 +474,9 @@ export default function RpgApp() {
     switch (id) {
       case 'sign': game.say('SIGNPOST', HELP); return;
       case 'well': {
-        const mp = L.maxTokens ? `${L.contextTokens.toLocaleString()} of ${L.maxTokens.toLocaleString()} drops of mana remain in the context.` : 'The water is still. No mana has been drawn yet.';
+        const mp = L.maxTokens
+          ? `${manaLeft(L.contextTokens, L.maxTokens).toLocaleString()} of ${L.maxTokens.toLocaleString()} drops of mana remain; ${L.contextTokens.toLocaleString()} have been drawn into the context.`
+          : 'The water is still. No mana has been drawn yet.';
         game.say('THE WELL', `You peer in. ${mp}`);
         return;
       }
@@ -489,7 +524,7 @@ export default function RpgApp() {
           list.map(e => ({ label: memoryLabel(e), description: (e.tags ?? []).join(', ') || e.kind })));
         if (i === null) return;
         const text = memoryText(list[i]);
-        game.say(list[i].kind.toUpperCase(), text, text.length > 1400);
+        game.say(list[i].kind.toUpperCase(), text, text.length > 1400 ? list[i].content : null);
         return;
       }
       case 'roster': {
@@ -577,7 +612,7 @@ export default function RpgApp() {
         )}
       </div>
       <div className="rpg-hint">
-        <b>ARROWS / WASD</b> move · <b>Z / SPACE</b> talk · <b>X</b> quest log · <b>L</b> transcript · <b>M</b> mute · <a href="/">back to chat</a>
+        <b>ARROWS / WASD</b> move · <b>Z / SPACE</b> talk · <b>X</b> quest log · <b>L</b> scroll / transcript · <b>T</b> text speed · <b>M</b> mute · <a href="/">back to chat</a>
       </div>
       <div className="rpg-sr" aria-live="polite">{srText}</div>
       {scroll && (
@@ -585,11 +620,14 @@ export default function RpgApp() {
           <div className="rpg-scroll" role="dialog" aria-modal="true" onClick={e => e.stopPropagation()}>
             <div className="rpg-scroll-inner">
               <div className="rpg-scroll-head">
-                <span>{scroll.kind === 'reply' ? scroll.title : 'THE TRANSCRIPT'}</span>
+                <span>{scroll.kind === 'transcript' ? 'THE TRANSCRIPT' : scroll.title}</span>
                 <button onClick={() => setScroll(null)}>CLOSE (ESC)</button>
               </div>
               <div className="rpg-scroll-body">
                 {scroll.kind === 'reply' && <Markdown content={scroll.md} />}
+                {scroll.kind === 'inspect' && (scroll.tc.rawInput
+                  ? <ToolDetails tc={scroll.tc} />
+                  : <p>The writ is blank: the request carries no arguments.</p>)}
                 {scroll.kind === 'transcript' && (messages.length === 0
                   ? <p>Nothing has been said yet.</p>
                   : messages.map(m => <Turn key={m.id} m={m} who={agentName} />))}

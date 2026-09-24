@@ -4,6 +4,7 @@
 import type { ChatMessage, SessionSummary, PlanState, MemoryEntry } from '../types';
 import type { NpcDesc, PlanView, BookTurn } from './engine/game';
 import type { TownMap } from './town';
+import { shortPath } from '../toolRender';
 
 export interface PlainText {
   text: string;
@@ -58,6 +59,23 @@ export function toPlain(md: string): PlainText {
   s = s.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   if (s.length > 1400) hasScroll = true;
   return { text: s, hasScroll };
+}
+
+/**
+ * One line naming what a permission request would touch, for the Gate
+ * Warden's challenge: the command for a shell call, else the file or URL.
+ * Empty when the input says nothing recognisable.
+ */
+export function wardenDetail(rawInput: string | undefined, max = 70): string {
+  let obj: Record<string, unknown>;
+  try { obj = JSON.parse(rawInput || '') as Record<string, unknown>; } catch { return ''; }
+  if (!obj || typeof obj !== 'object') return '';
+  const str = (k: string): string => (typeof obj[k] === 'string' ? (obj[k] as string).replace(/\s+/g, ' ').trim() : '');
+  let d = '';
+  if (str('command')) d = `$ ${str('command')}`;
+  else if (str('file_path') || str('path')) d = shortPath(str('file_path') || str('path'));
+  else if (str('url')) d = str('url');
+  return d.length > max ? `${d.slice(0, max - 3)}...` : d;
 }
 
 /** Glyph shown in the guide's casting bubble for a tool kind. */

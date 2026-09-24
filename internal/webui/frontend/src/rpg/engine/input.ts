@@ -1,13 +1,13 @@
 // Keyboard + pointer input as per-frame `held` and `pressed` sets. Keys are
 // ignored while a text field has focus so the DOM composer can take over.
 
-export type Action = 'up' | 'down' | 'left' | 'right' | 'act' | 'menu' | 'mute' | 'log' | 'cancel';
+export type Action = 'up' | 'down' | 'left' | 'right' | 'act' | 'menu' | 'mute' | 'log' | 'cancel' | 'speed';
 
 const KEYMAP: Record<string, Action> = {
   ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right',
   KeyW: 'up', KeyS: 'down', KeyA: 'left', KeyD: 'right',
   KeyZ: 'act', Space: 'act', Enter: 'act',
-  KeyX: 'menu', Escape: 'cancel', KeyM: 'mute', KeyL: 'log',
+  KeyX: 'menu', Escape: 'cancel', KeyM: 'mute', KeyL: 'log', KeyT: 'speed',
 };
 
 function textFieldFocused(): boolean {

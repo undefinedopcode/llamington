@@ -10,7 +10,7 @@ import { tiles } from './tiles';
 import { sprite, type Dir } from './actors';
 import { Input } from './input';
 import { blip, isMuted, toggleMute } from './sound';
-import { Dialogue } from './dialogue';
+import { Dialogue, cycleTextSpeed } from './dialogue';
 import { windowsNear, type TownMap, type Warp } from '../town';
 
 export type Bubble = 'work' | 'done' | 'cast' | null;
@@ -67,8 +67,8 @@ export interface GameEvents {
   onUse(id: string): void;
   /** the player pressed the log key */
   onLog(): void;
-  /** the player chose to read the full scroll of a long reply */
-  onScroll(): void;
+  /** the player asked for the full scroll of the dialogue on screen */
+  onScroll(title: string, md: string): void;
 }
 
 interface Scene {
@@ -218,7 +218,17 @@ export class Game {
     this.last = now;
     this.frameCount++;
     if (this.input.pressed.has('mute')) { toggleMute(); blip(500, 0.03); }
-    if (this.input.pressed.has('log')) { this.events.onLog(); this.input.pressed.delete('log'); }
+    if (this.input.pressed.has('log')) {
+      // L unrolls the scroll of the box on screen if it has one, else the transcript.
+      const top = this.scenes[this.scenes.length - 1];
+      if (top instanceof DialogueScene && top.dlg.scroll) this.events.onScroll(top.dlg.name, top.dlg.scroll);
+      else this.events.onLog();
+      this.input.pressed.delete('log');
+    }
+    if (this.input.pressed.has('speed')) {
+      this.showBanner(`TEXT SPEED: ${cycleTextSpeed().toUpperCase()}`);
+      this.input.pressed.delete('speed');
+    }
     this.update(dt);
     this.draw();
     this.input.endFrame();
@@ -268,7 +278,7 @@ export class Game {
 
   /** Send a fixed NPC (the guide) on an errand; it stays there until sent home. */
   errand(id: string, to: Pt): void {
-    const a = this.actors().find(n => n.id === id);
+    const a = this.allActors().find(n => n.id === id);
     if (!a) return;
     if (a.path.length && a.then === 'stay') {
       const last = a.path[a.path.length - 1];
@@ -279,7 +289,7 @@ export class Game {
   }
 
   sendHome(id: string): void {
-    const a = this.actors().find(n => n.id === id);
+    const a = this.allActors().find(n => n.id === id);
     if (!a) return;
     if (a.x === a.home.x && a.y === a.home.y && !a.path.length) return;
     this.walkTo(a, a.home, 'stay');
@@ -297,10 +307,13 @@ export class Game {
     }
   }
 
+  /** Every NPC on every map: errands and walk-outs carry on off screen. */
+  private allActors(): Actor[] {
+    return [...[...this.fixed.values()].flat(), ...this.dynamic];
+  }
+
   private updateActors(dt: number): void {
-    const here = this.map.id;
-    for (const a of this.actors()) {
-      if (a.map !== here) continue;
+    for (const a of this.allActors()) {
       if (a.moving) {
         a.t += dt / NPC_MOVE_TIME;
         if (a.t >= 1) {
@@ -354,10 +367,10 @@ export class Game {
     this.push(new BookScene(this, turns));
   }
 
-  /** Static dialogue, finalized. */
-  say(name: string, text: string, hasScroll = false): void {
+  /** Static dialogue, finalized; `scroll` is markdown the L key unrolls. */
+  say(name: string, text: string, scroll: string | null = null): void {
     const d = new Dialogue(name, text, true);
-    d.hasScroll = hasScroll;
+    d.scroll = scroll;
     this.push(new DialogueScene(this, d));
   }
 
@@ -370,7 +383,7 @@ export class Game {
   appendStream(text: string): void { this.stream?.append(text); }
   setStreamText(text: string): void { this.stream?.replace(text); }
   setInputBlocker(fn: () => boolean): void { this.input.blocker = fn; }
-  finalizeStream(hasScroll: boolean): void { this.stream?.finalize(hasScroll); }
+  finalizeStream(scroll: string | null): void { this.stream?.finalize(scroll); }
   /** Re-open the current reply after the player stepped away. */
   resumeStream(): boolean {
     if (!this.stream) return false;
@@ -410,7 +423,6 @@ export class Game {
   get blink(): number { return this.blinkT; }
   get planView(): PlanView | null { return this.plan; }
   get hudView(): Hud { return this.hud; }
-  fireScroll(): void { this.events.onScroll(); }
 
   // ---- world ----
 
@@ -606,9 +618,10 @@ export class Game {
       const w = 84, x = W - w - 4, y = 3;
       panel(ctx, x, y, w, 15);
       txt(ctx, 'MP', x + 5, y + 4, '#a8c0ff');
-      const bw = w - 26, frac = Math.max(0, Math.min(1, h.tokens / h.maxTokens));
+      // Mana is the context left: the bar drains as the conversation grows.
+      const bw = w - 26, frac = manaLeft(h.tokens, h.maxTokens) / h.maxTokens;
       ctx.fillStyle = '#0a0a14'; ctx.fillRect(x + 19, y + 5, bw, 5);
-      ctx.fillStyle = frac > 0.8 ? '#e0566f' : frac > 0.5 ? '#e8c46a' : '#6ee0b8';
+      ctx.fillStyle = frac < 0.2 ? '#e0566f' : frac < 0.5 ? '#e8c46a' : '#6ee0b8';
       ctx.fillRect(x + 20, y + 6, Math.round((bw - 2) * frac), 3);
     }
   }
@@ -730,32 +743,42 @@ function drawMore(ctx: Ctx, blinkT: number): void {
   ctx.fill();
 }
 
+/**
+ * Holding act hurries the typewriter, but only once act has been let go
+ * inside the scene: the press that opened the box must not skim it.
+ */
+class Hurry {
+  private armed = false;
+  held(inp: Input): boolean {
+    const down = inp.held.has('act');
+    if (!down) this.armed = true;
+    return this.armed && down;
+  }
+}
+
 class DialogueScene implements Scene {
   kind = 'dialogue' as const;
+  private hurry = new Hurry();
   constructor(private game: Game, public dlg: Dialogue) {}
 
   isStream(): boolean { return !this.dlg.finalized || this.dlg === (this.game as unknown as { stream: Dialogue | null }).stream; }
 
   update(dt: number): void {
     const inp = this.game.inputRef;
-    if (this.dlg.tick(dt)) blip(700 + Math.random() * 90, 0.012, 0.02);
+    if (this.dlg.tick(dt, this.hurry.held(inp))) blip(700 + Math.random() * 90, 0.012, 0.02);
     if (inp.pressed.has('cancel') || inp.pressed.has('menu')) { this.game.pop(this); blip(400, 0.05); return; }
-    if (inp.pressed.has('act')) {
-      const r = this.dlg.advance();
-      if (r === 'close') {
-        this.game.pop(this);
-        blip(400, 0.05);
-        if (this.dlg.hasScroll) {
-          this.game.choose(this.dlg.name, 'The full reply is written on a scroll.', [
-            { label: 'Read the scroll' }, { label: 'Leave it' },
-          ]).then(i => { if (i === 0) this.game.fireScroll(); });
-        }
-      }
+    if (inp.pressed.has('act') && this.dlg.advance() === 'close') {
+      this.game.pop(this);
+      blip(400, 0.05);
     }
   }
 
   draw(ctx: Ctx): void {
     drawBox(ctx, this.dlg.name, this.dlg.current(), Math.floor(this.dlg.chars));
+    if (this.dlg.scroll) {
+      const tag = 'L SCROLL';
+      txt(ctx, tag, BOX.x + BOX.w - 8 - textW(tag), BOX.y - 7, '#a8c0ff');
+    }
     if (this.dlg.waiting()) {
       const n = Math.floor(this.game.time * 3) % 4;
       const { x, y, w, h } = BOX;
@@ -780,7 +803,7 @@ class ChoiceScene implements Scene {
     private options: ChoiceOption[],
     private resolve: (i: number | null) => void,
   ) {
-    this.promptLines = wrap(prompt, 36).slice(0, 2);
+    this.promptLines = wrap(prompt, 36).slice(0, 3);
   }
 
   update(): void {
@@ -801,10 +824,13 @@ class ChoiceScene implements Scene {
 
   draw(ctx: Ctx): void {
     const focused = this.options[this.cursor];
+    // The box holds four lines: the prompt (up to three) and then as much of
+    // the focused option's description as fits.
     const lines = [...this.promptLines];
     if (focused?.description) {
-      while (lines.length < 2) lines.push('');
-      lines.push(...wrap(focused.description, 36).slice(0, 2));
+      const top = Math.max(2, lines.length);
+      while (lines.length < top) lines.push('');
+      lines.push(...wrap(focused.description, 36).slice(0, 4 - top));
     }
     drawBox(ctx, this.name, lines, 9999);
 
@@ -848,6 +874,7 @@ class FadeScene implements Scene {
 
 class BookScene implements Scene {
   kind = 'book' as const;
+  private hurry = new Hurry();
   private idx = 0;
   private dlg: Dialogue;
   constructor(private game: Game, private turns: BookTurn[]) {
@@ -856,7 +883,7 @@ class BookScene implements Scene {
 
   update(dt: number): void {
     const inp = this.game.inputRef;
-    if (this.dlg.tick(dt)) blip(700 + Math.random() * 90, 0.012, 0.02);
+    if (this.dlg.tick(dt, this.hurry.held(inp))) blip(700 + Math.random() * 90, 0.012, 0.02);
     if (inp.pressed.has('cancel') || inp.pressed.has('menu')) { this.game.pop(this); blip(400, 0.05); return; }
     if (inp.pressed.has('act')) {
       if (this.dlg.advance() !== 'close') return;
@@ -914,7 +941,7 @@ class MenuScene implements Scene {
     rows.push({ t: '', c: '' });
     rows.push({ t: '— STATUS —', c: '#7f8fd8' });
     rows.push({ t: `CLASS  ${h.model || 'unknown'}`.slice(0, 32), c: '#ffffff' });
-    if (h.maxTokens > 0) rows.push({ t: `MP     ${fmtK(h.tokens)} / ${fmtK(h.maxTokens)}`, c: '#ffffff' });
+    if (h.maxTokens > 0) rows.push({ t: `MP     ${fmtK(manaLeft(h.tokens, h.maxTokens))} / ${fmtK(h.maxTokens)}`, c: '#ffffff' });
     if (h.label) for (const l of wrap(`PLACE  ${h.label}`, 32)) rows.push({ t: l, c: '#ffffff' });
     const hr = this.game.hour();
     const hh = String(Math.floor(hr)).padStart(2, '0'), mm = String(Math.floor((hr % 1) * 60)).padStart(2, '0');
@@ -928,6 +955,11 @@ class MenuScene implements Scene {
     if (this.scroll + per < rows.length) txt(ctx, '▼', 224, 190, '#ffe06a');
     txt(ctx, 'X / ESC close   L transcript', 28, 200, '#7f8fd8');
   }
+}
+
+/** Context tokens still free, clamped to [0, max]. */
+export function manaLeft(used: number, max: number): number {
+  return Math.max(0, Math.min(max, max - used));
 }
 
 function fmtK(n: number): string {

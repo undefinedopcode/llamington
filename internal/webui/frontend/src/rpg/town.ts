@@ -1,6 +1,6 @@
-// The town: one 40x26 map. Buildings are never entered; their doors are
-// points of interest that the React shell turns into protocol calls
-// (sessions, artifacts, workflows, new chat).
+// The town: one 40x26 map. The guild hall, library and inn open into
+// interiors; the other doors (houses, the forge) are points of interest that
+// the React shell turns into protocol calls.
 
 import type { Dir } from './engine/actors';
 
@@ -51,8 +51,10 @@ export interface TownMap {
   guildDoor: { x: number; y: number };
   /** where an apprentice brings its finished work */
   deliver: { x: number; y: number };
-  /** where the guide walks for each kind of tool call */
-  errands: Record<string, { x: number; y: number }>;
+  /** where the guide walks for each kind of tool call, and which way he then faces */
+  errands: Record<string, { x: number; y: number; dir?: Dir }>;
+  /** a chimney that smokes (the forge) */
+  chimney?: { x: number; y: number };
   /** the sky applies: day/night tint and lit windows */
   outdoor: boolean;
   /** windows that are always lit after dark */
@@ -78,9 +80,9 @@ const ROWS = [
   'T' + '..' + 'RRRRRRR' + d(4) + 'ppppp' + 'OO' + 'ppp' + d(9) + '|||||' + '.' + 'T',
   'T' + '..' + 'RRRRRRR' + d(4) + 'ppppp' + 'OO' + 'ppp' + d(9) + '|ccc|' + '.' + 'T',
   'T' + '..' + 'WWWDWWW' + d(4) + 'pppppppppp' + d(9) + '|ccc|' + '.' + 'T',
-  'T' + d(13) + 'ppppppppp' + 'Q' + d(9) + '|||||' + '.' + 'T',
-  'T' + d(13) + 'pppppppppp' + d(15) + 'T',
-  'T' + d(13) + 'pppppppppp' + d(15) + 'T',
+  'T' + d(13) + 'ppppppppp' + 'Q' + '..' + 'GGGHG' + '..' + '|||||' + '.' + 'T',
+  'T' + d(13) + 'pppppppppp' + '..' + 'GGGGG' + d(8) + 'T',
+  'T' + d(13) + 'pppppppppp' + '..' + 'WWDWW' + '..' + 'A' + d(5) + 'T',
   'T' + '='.repeat(38) + 'T',
   'T' + '='.repeat(38) + 'T',
   'T' + d(21) + 'S' + d(16) + 'T',
@@ -109,6 +111,8 @@ const POIS: Poi[] = [
   { id: 'well', name: 'THE WELL', x: 20, y: 9 },
   { id: 'well', name: 'THE WELL', x: 19, y: 10 },
   { id: 'well', name: 'THE WELL', x: 20, y: 10 },
+  { id: 'forge', name: 'THE FORGE', x: 28, y: 14 },
+  { id: 'forge', name: 'ANVIL', x: 33, y: 14 },
   { id: 'farm', name: 'INFERENCE FARM', x: 34, y: 10 },
   { id: 'farm', name: 'INFERENCE FARM', x: 35, y: 10 },
   { id: 'farm', name: 'INFERENCE FARM', x: 36, y: 10 },
@@ -136,7 +140,7 @@ export const TOWN: TownMap = {
   w: 40,
   h: 26,
   grid: ROWS,
-  solid: new Set('T~RUVWwDSQOb|khcY'.split('')),
+  solid: new Set('T~RUVWwDSQOb|khcYGHA'.split('')),
   sprinkle: { '.': [[0.93, 'f'], [0.90, 'r']] },
   wave: new Set(['~']),
   pois: new Map(POIS.map(p => [`${p.x},${p.y}`, p])),
@@ -145,21 +149,25 @@ export const TOWN: TownMap = {
     { id: 'guide', name: 'LLAMINGTON', sprite: 'guide', x: 18, y: 12, dir: 'down' },
     { id: 'sage', name: 'SAGE', sprite: 'sage', x: 12, y: 23, dir: 'left' },
     { id: 'cat', name: 'CAT', sprite: 'cat', x: 36, y: 6, dir: 'down' },
+    { id: 'smith', name: 'SMITH', sprite: 'smith', x: 32, y: 14, dir: 'right' },
   ],
   spawn: { x: 20, y: 18, dir: 'up' },
   benches: [{ x: 3, y: 6 }, { x: 5, y: 6 }, { x: 7, y: 6 }, { x: 9, y: 6 }],
   guildDoor: { x: 6, y: 5 },
   deliver: { x: 17, y: 12 },
   errands: {
-    library: { x: 33, y: 5 },
-    farm: { x: 35, y: 13 },
-    guild: { x: 6, y: 5 },
-    well: { x: 19, y: 11 },
-    board: { x: 23, y: 13 },
+    library: { x: 33, y: 5, dir: 'up' },
+    farm: { x: 35, y: 13, dir: 'up' },
+    forge: { x: 34, y: 14, dir: 'left' },
+    guild: { x: 6, y: 5, dir: 'up' },
+    well: { x: 19, y: 11, dir: 'up' },
+    board: { x: 23, y: 13, dir: 'up' },
   },
+  chimney: { x: 29, y: 12 },
   houses: [{ x: 6, y: 21 }, { x: 13, y: 21 }, { x: 26, y: 21 }, { x: 33, y: 21 }],
   outdoor: true,
-  lamps: [...windowsNear(ROWS, { x: 33, y: 4 }), ...windowsNear(ROWS, { x: 6, y: 11 }), { x: 10, y: 23 }],
+  // the library, the inn, the shrine's candles, and the forge fire that never goes out
+  lamps: [...windowsNear(ROWS, { x: 33, y: 4 }), ...windowsNear(ROWS, { x: 6, y: 11 }), { x: 10, y: 23 }, ...windowsNear(ROWS, { x: 28, y: 14 }, 2)],
   guildWindows: windowsNear(ROWS, { x: 6, y: 4 }),
 };
 

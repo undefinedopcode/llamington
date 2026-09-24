@@ -11,6 +11,7 @@ import { sprite, type Dir } from './actors';
 import { Input } from './input';
 import { blip, isMuted, toggleMute } from './sound';
 import { Dialogue, cycleTextSpeed } from './dialogue';
+import { Fx, type FxKind } from './fx';
 import { windowsNear, type TownMap, type Warp } from '../town';
 
 export type Bubble = 'work' | 'done' | 'cast' | null;
@@ -80,6 +81,13 @@ interface Scene {
 const DV: Record<Dir, [number, number]> = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
 const OPPOSITE: Record<Dir, Dir> = { up: 'down', down: 'up', left: 'right', right: 'left' };
 const MOVE_TIME = 0.17;
+/** seconds between work bursts, by kind */
+const WORK_RATE: Partial<Record<FxKind, number>> = { sparks: 0.28, pages: 0.35, bits: 0.2, drops: 0.45, motes: 0.3 };
+const rnd = (a: number, b: number): number => a + Math.random() * (b - a);
+/** a finished tool call is shown only after the guide has worked this long... */
+const MIN_WORK = 1.1;
+/** ...or after this long waiting for him to get there */
+const MAX_FINISH_WAIT = 8;
 const NPC_MOVE_TIME = 0.14;
 const BOX = { x: 8, y: 142, w: 240, h: 74 };
 
@@ -106,6 +114,8 @@ interface Actor {
   dwell: number;
   home: Pt;
   exit?: Pt;
+  /** turn this way on arriving (an errand spot faces its work) */
+  face?: Dir;
   bubble: Bubble;
   glyph?: string;
 }
@@ -136,6 +146,15 @@ export class Game {
   private warden: { x: number; y: number } | null = null;
   private guideBubble: Bubble = null;
   private guideGlyph = '';
+  private fx = new Fx();
+  /** what the guide is doing with his hands right now, or null */
+  private guideWork: FxKind | null = null;
+  private workT = 0;
+  private smokeT = 0;
+  /** seconds the guide has stood at the current work */
+  private workedFor = 0;
+  /** a finished tool call waiting for the guide to be seen doing it */
+  private finish: { ok: boolean; label: string; wait: number } | null = null;
 
   private hud: Hud = { model: '', tokens: 0, maxTokens: 0, label: '', connected: false, pending: false };
   private hourOverride: number | null = null;
@@ -276,23 +295,105 @@ export class Game {
     this.dynamic = next;
   }
 
-  /** Send a fixed NPC (the guide) on an errand; it stays there until sent home. */
-  errand(id: string, to: Pt): void {
+  /**
+   * Send a fixed NPC (the guide) on an errand; it stays there, facing `face`,
+   * until sent home.
+   */
+  errand(id: string, to: Pt, face?: Dir): void {
     const a = this.allActors().find(n => n.id === id);
     if (!a) return;
+    if (id === 'guide') this.flushFinish(false);
+    a.face = face;
     if (a.path.length && a.then === 'stay') {
       const last = a.path[a.path.length - 1];
       if (last.x === to.x && last.y === to.y) return;
     }
-    if (!a.path.length && a.x === to.x && a.y === to.y) return;
+    if (!a.path.length && a.x === to.x && a.y === to.y) { if (face && !a.moving) a.dir = face; return; }
     this.walkTo(a, to, 'stay');
   }
 
   sendHome(id: string): void {
     const a = this.allActors().find(n => n.id === id);
     if (!a) return;
+    // a finished call still being shown sends him home itself
+    if (id === 'guide' && this.finish) return;
+    a.face = 'down';
     if (a.x === a.home.x && a.y === a.home.y && !a.path.length) return;
     this.walkTo(a, a.home, 'stay');
+  }
+
+  /**
+   * What the guide is working at: while set and he stands still, bursts of
+   * that kind rise from the tile he faces (sparks off the anvil, pages at
+   * the library door). null stops them.
+   */
+  setGuideWork(kind: FxKind | null): void {
+    if (kind !== null) this.flushFinish(false);
+    else if (this.finish) return;
+    if (kind !== this.guideWork) { this.workT = 0; this.workedFor = 0; }
+    this.guideWork = kind;
+  }
+
+  /**
+   * A tool call finished. Tools are often quicker than the walk to the
+   * forge, so the guide first gets there and works for a moment; then the
+   * result rises over him and he heads home.
+   */
+  finishWork(ok: boolean, label: string): void {
+    this.flushFinish(false);
+    if (!this.guideWork) { this.toolResult(ok, label); this.sendHome('guide'); return; }
+    this.finish = { ok, label, wait: 0 };
+  }
+
+  /** Show a waiting result now; `home` also ends the work and walks him back. */
+  private flushFinish(home: boolean): void {
+    const f = this.finish;
+    if (!f) return;
+    this.finish = null;
+    this.toolResult(f.ok, f.label);
+    if (home) { this.guideWork = null; this.sendHome('guide'); }
+  }
+
+  /** A tool call finished: its label rises over the guide, with a glint or a puff. */
+  toolResult(ok: boolean, label: string): void {
+    const a = this.allActors().find(n => n.id === 'guide');
+    if (!a) return;
+    const cx = a.px + 8;
+    this.fx.emit(a.map, ok ? 'glint' : 'puff', cx, a.py + 4);
+    if (label) this.fx.float(a.map, label, cx, a.py - 14, ok ? '#b8ffc8' : '#ff9a9a');
+    if (a.map !== this.map.id) return;
+    if (ok) { blip(880, 0.04, 0.025); setTimeout(() => blip(1175, 0.05, 0.025), 60); }
+    else { blip(330, 0.06, 0.03); setTimeout(() => blip(220, 0.09, 0.03), 80); }
+  }
+
+  /** live effect counts, for tests and the console */
+  fxStats(): { particles: number; floats: number } { return this.fx.stats(); }
+
+  private updateWork(dt: number): void {
+    // The forge fire never quite goes out: a wisp now and then, a column
+    // while the guide is at the anvil.
+    for (const m of Object.values(this.maps)) {
+      if (!m.chimney) continue;
+      this.smokeT -= dt;
+      if (this.smokeT <= 0) {
+        this.smokeT = this.guideWork === 'sparks' ? 0.35 : 2.4;
+        this.fx.emit(m.id, 'smoke', m.chimney.x * TS + 8, m.chimney.y * TS + 2);
+      }
+    }
+    if (!this.guideWork) return;
+    const a = this.allActors().find(n => n.id === 'guide');
+    if (this.finish) {
+      this.finish.wait += dt;
+      if (this.workedFor >= MIN_WORK || this.finish.wait >= MAX_FINISH_WAIT || !a) { this.flushFinish(true); return; }
+    }
+    if (!a || a.moving || a.path.length) return;
+    this.workedFor += dt;
+    this.workT -= dt;
+    if (this.workT > 0) return;
+    this.workT = WORK_RATE[this.guideWork] ?? 0.4;
+    const [dx, dy] = DV[a.dir];
+    this.fx.emit(a.map, this.guideWork, (a.x + dx) * TS + 8, (a.y + dy) * TS + 8);
+    if (this.guideWork === 'sparks' && a.map === this.map.id) blip(rnd(1500, 1900), 0.015, 0.012);
   }
 
   private walkTo(a: Actor, to: Pt, then: Actor['then'], dwell = 0): void {
@@ -336,6 +437,7 @@ export class Game {
         continue;
       }
       // arrived
+      if (a.face && a.then === 'stay') { a.dir = a.face; a.face = undefined; }
       if (a.dwell > 0) { a.dwell -= dt; continue; }
       if (a.then === 'home') { this.walkTo(a, a.home, 'stay'); a.dir = 'down'; }
       else if (a.then === 'despawn') this.dynamic = this.dynamic.filter(x => x !== a);
@@ -463,6 +565,8 @@ export class Game {
     this.animT += dt; this.blinkT += dt;
     if (this.banner) { this.banner.t += dt; if (this.banner.t > 3) this.banner = null; }
     this.updateActors(dt);
+    this.updateWork(dt);
+    this.fx.update(dt);
 
     const top = this.scenes[this.scenes.length - 1];
     if (top) { top.update(dt); return; }
@@ -537,9 +641,12 @@ export class Game {
     const actors: Drawn[] = [];
     for (const n of this.actors()) {
       const isGuide = n.id === 'guide';
+      // Once the guide stands at his work, the work itself (sparks, pages)
+      // says what he is doing; the bubble would only cover it.
+      const atWork = isGuide && this.guideWork !== null && !n.moving && !n.path.length;
       actors.push({
         px: n.px, py: n.py, img: sprite(n.sprite)[n.dir][n.frame],
-        bubble: isGuide ? this.guideBubble : n.bubble, glyph: isGuide ? this.guideGlyph : n.glyph,
+        bubble: isGuide ? (atWork ? null : this.guideBubble) : n.bubble, glyph: isGuide ? this.guideGlyph : n.glyph,
       });
     }
     if (this.warden) actors.push({ px: this.warden.x * TS, py: this.warden.y * TS, img: sprite('warden')[OPPOSITE[p.dir]][0], bubble: null });
@@ -553,6 +660,7 @@ export class Game {
       ctx.drawImage(a.img, sx, sy);
     }
     if (m.outdoor) this.drawSky(ctx, camX, camY);
+    this.fx.draw(ctx, m.id, camX, camY);
     for (const a of actors) if (a.bubble) this.drawBubble(ctx, Math.round(a.px - camX), Math.round(a.py - camY), a.bubble, a.glyph);
   }
 

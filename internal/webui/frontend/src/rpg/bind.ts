@@ -1,7 +1,8 @@
 // Glue between the chat reducer's state and what the game shows. Pure
 // functions only: no React, no WebSocket, no canvas.
 
-import type { ChatMessage, SessionSummary, PlanState, MemoryEntry } from '../types';
+import type { ChatMessage, SessionSummary, PlanState, MemoryEntry, ToolCallState } from '../types';
+import type { FxKind } from './engine/fx';
 import type { NpcDesc, PlanView, BookTurn } from './engine/game';
 import type { TownMap } from './town';
 import { shortPath } from '../toolRender';
@@ -100,10 +101,54 @@ export function errandFor(kind: string, title: string): string | null {
     case 'search': return 'library';
     case 'execute': return 'farm';
     case 'edit':
-    case 'delete': return 'guild';
+    case 'delete': return 'forge';
     case 'fetch': return 'well';
     default: return null;
   }
+}
+
+/** What rises from the guide's work for a tool call; null for none (apprentices show their own). */
+export function workFx(kind: string, title: string): FxKind | null {
+  if (isSubagentCall(title)) return null;
+  switch (kind) {
+    case 'read':
+    case 'search': return 'pages';
+    case 'edit':
+    case 'delete': return 'sparks';
+    case 'execute': return 'bits';
+    case 'fetch': return 'drops';
+    default: return 'motes';
+  }
+}
+
+const baseName = (p: string): string => p.replace(/\/+$/, '').split('/').pop() || p;
+
+/**
+ * The word that rises over the guide when a tool call finishes: the file's
+ * name, the command's first words, the host fetched, else the tool's title.
+ * Short enough to float over the town.
+ */
+export function toolLabel(title: string, rawInput: string, max = 16): string {
+  let obj: Record<string, unknown> = {};
+  try { obj = (JSON.parse(rawInput || '{}') ?? {}) as Record<string, unknown>; } catch { /* not JSON */ }
+  const str = (k: string): string => (typeof obj[k] === 'string' ? (obj[k] as string).trim() : '');
+  let l = '';
+  if (str('file_path') || str('path')) l = baseName(str('file_path') || str('path'));
+  else if (str('command')) l = str('command').split(/\s+/).slice(0, 2).join(' ');
+  else if (str('url')) { try { l = new URL(str('url')).host; } catch { l = str('url'); } }
+  else if (str('pattern')) l = `"${str('pattern')}"`;
+  else l = title;
+  return l.length > max ? `${l.slice(0, max - 1)}~` : l;
+}
+
+/** Tool calls that changed files this tale, newest first: the forge's ledger. */
+export function forgedItems(messages: ChatMessage[]): ToolCallState[] {
+  const out: ToolCallState[] = [];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const tc = messages[i].toolCall;
+    if (tc && (tc.kind === 'edit' || tc.kind === 'delete')) out.push(tc);
+  }
+  return out;
 }
 
 export function isSubagentCall(title: string): boolean {

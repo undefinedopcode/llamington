@@ -19,14 +19,14 @@ import { TOWN, MAPS } from './town';
 import {
   toPlain, castGlyph, apprentices, apprenticeNpcs, planView, houseSessions, lastExchange,
   bookTurns, shelfSessions, searchSessions, sessionLabel, errandFor, litHouses,
-  memoryLabel, memoryText, apprenticeBook, wardenDetail,
+  memoryLabel, memoryText, apprenticeBook, wardenDetail, workFx, toolLabel, forgedItems,
 } from './bind';
 import './rpg.css';
 
 const HELP = [
   'ARROWS or WASD to walk. Z, SPACE or ENTER to talk and to turn pages. ESC steps away from a conversation, even while Llamington is still working; talk to him again to listen.',
   'Hold Z to hurry the words along; T cycles the text speed. X opens the quest log. L unrolls the scroll of a long reply while it is on screen, or the whole transcript otherwise. M mutes.',
-  'Llamington waits in the square. The guild hall keeps the apprentice roster, the library keeps every past tale and the manuscripts, the inn offers fresh rooms and a menu of spells, the board posts quests, the shrine by the pond holds what Llamington remembers, and the houses on the south road are the most recent tales.',
+  'Llamington waits in the square. The guild hall keeps the apprentice roster, the library keeps every past tale and the manuscripts, the inn offers fresh rooms and a menu of spells, the smith at the forge keeps every file Llamington has reforged, the board posts quests, the shrine by the pond holds what Llamington remembers, and the houses on the south road are the most recent tales.',
 ].join('\n\n');
 
 type Scroll =
@@ -73,6 +73,10 @@ export default function RpgApp() {
     scrollWaitersRef.current.push(resolve);
     setScroll(s);
   }), []);
+  // Tool calls seen this turn: the first non-empty input (updates may omit
+  // it) for the rising label, and which have already been announced.
+  const toolInputsRef = useRef(new Map<string, string>());
+  const toolsDoneRef = useRef(new Set<string>());
   // The raw reply as the scroll when the dialogue box cannot do it justice.
   const scrollOf = (md: string): string | null => (toPlain(md).hasScroll ? md : null);
 
@@ -303,17 +307,28 @@ export default function RpgApp() {
         case Update.ToolCall:
         case Update.ToolCallUpdate: {
           const st = update.status || 'pending';
+          const tcId = update.toolCallId || '';
+          const kind = update.kind || '', title = update.title || '';
+          const raw = typeof update.rawInput === 'string' ? update.rawInput : update.rawInput ? JSON.stringify(update.rawInput) : '';
+          if (raw && !toolInputsRef.current.has(tcId)) toolInputsRef.current.set(tcId, raw);
           if (streamActiveRef.current && rawRef.current) {
             streamActiveRef.current = false;
             game.finalizeStream(scrollOf(rawRef.current));
           }
           if (st === 'completed' || st === 'failed') {
             game.setGuideBubble('work');
-            game.sendHome('guide');
+            if (!toolsDoneRef.current.has(tcId)) {
+              toolsDoneRef.current.add(tcId);
+              game.finishWork(st === 'completed', toolLabel(title, toolInputsRef.current.get(tcId) || ''));
+            } else {
+              game.sendHome('guide');
+            }
           } else {
-            game.setGuideBubble('cast', castGlyph(update.kind || '', update.title || ''));
-            const spot = errandFor(update.kind || '', update.title || '');
-            if (spot && TOWN.errands[spot]) game.errand('guide', TOWN.errands[spot]);
+            game.setGuideBubble('cast', castGlyph(kind, title));
+            game.setGuideWork(workFx(kind, title));
+            const spot = errandFor(kind, title);
+            const at = spot ? TOWN.errands[spot] : undefined;
+            if (at) game.errand('guide', at, at.dir);
           }
           break;
         }
@@ -379,7 +394,7 @@ export default function RpgApp() {
   useEffect(() => {
     const game = gameRef.current;
     if (!game) return;
-    if (!pending) { game.setGuideBubble(null); game.sendHome('guide'); }
+    if (!pending) { game.setGuideBubble(null); game.setGuideWork(null); game.sendHome('guide'); }
     else if (!game.streamOpen()) game.setGuideBubble('work');
   }, [pending]);
 
@@ -452,6 +467,7 @@ export default function RpgApp() {
       return;
     }
     if (id === 'cat') { game.say('CAT', 'Mrrp.'); return; }
+    if (id === 'smith') { handleUse('forge'); return; }
     if (id.startsWith('apprentice:')) {
       const tcId = id.slice('apprentice:'.length);
       const a = apprentices(L.messages, TOWN.benches.length).find(x => x.toolCallId === tcId);
@@ -511,6 +527,23 @@ export default function RpgApp() {
         if (c.args) { setInput(`/${c.name} `); setComposer('prompt'); }
         else if (L.pending) game.say('INNKEEPER', 'Llamington is busy. Order again when he is back.');
         else doSend(`/${c.name}`);
+        return;
+      }
+      case 'forge': {
+        const items = forgedItems(L.messages);
+        if (!items.length) {
+          game.say('SMITH', 'Cold iron so far this tale. When Llamington changes a file, he hammers it out on my anvil, and I keep the ledger.');
+          return;
+        }
+        const shown = items.slice(0, 12);
+        const i = await game.choose('SMITH', `${items.length} piece${items.length === 1 ? '' : 's'} reforged this tale. Which shall I show you?`,
+          shown.map(tc => ({
+            label: toolLabel(tc.title, tc.rawInput, 26),
+            description: `${tc.title}, ${tc.status === 'completed' ? 'done' : tc.status}`,
+          })));
+        if (i === null) return;
+        const tc = shown[i];
+        setScroll({ kind: 'inspect', title: `THE FORGE: ${toolLabel(tc.title, tc.rawInput, 40).toUpperCase()}`, tc });
         return;
       }
       case 'inn-table': game.say('TABLE', 'A ring from a mug. Someone sat here a long while.'); return;

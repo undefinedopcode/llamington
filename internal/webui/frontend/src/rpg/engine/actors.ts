@@ -83,6 +83,8 @@ function base(): Record<string, Sprite> {
     crier: makeActor(P('#2a2a30', '#8a3a3a', '#5f2727')),
     innkeeper: makeActor(P('#4a3020', '#e8dcc4', '#c0b298')),
     guildmaster: makeActor(P('#5a5a5a', '#8a3a3a', '#5f2727')),
+    // the smith: soot-dark hair, leather apron, sun-browned
+    smith: makeActor(P('#2a1a10', '#7a5028', '#3a3446', '#c98a5a')),
     sage: makeActor(P('#e8e8f0', '#e0e0e8', '#a8a8c0')),
     cat: { down: [catC, catC], up: [catC, catC], left: [catC, catC], right: [catC, catC] },
   };

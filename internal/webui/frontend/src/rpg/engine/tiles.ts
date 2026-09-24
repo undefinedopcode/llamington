@@ -82,6 +82,27 @@ export function tiles(): Record<string, HTMLCanvasElement[]> {
       for (let y = 3; y < 16; y += 4) R(g, 0, y, 16, 1, '#2c6640');
       for (let y = 3; y < 16; y += 4) for (let x = 3; x < 16; x += 6) R(g, x, y - 3, 1, 3, '#2c6640');
     }),
+    // slate roof (the forge)
+    'G': bake(g => {
+      R(g, 0, 0, 16, 16, '#4a4e5c'); R(g, 0, 0, 16, 2, '#5e6374');
+      for (let y = 3; y < 16; y += 4) R(g, 0, y, 16, 1, '#363a46');
+      for (let y = 3; y < 16; y += 4) for (let x = 3; x < 16; x += 6) R(g, x, y - 3, 1, 3, '#363a46');
+    }),
+    // brick chimney on the slate roof, embers glowing in its mouth
+    'H': bake(g => {
+      R(g, 0, 0, 16, 16, '#4a4e5c'); R(g, 0, 0, 16, 2, '#5e6374');
+      for (let y = 3; y < 16; y += 4) R(g, 0, y, 16, 1, '#363a46');
+      R(g, 4, 1, 8, 13, '#8a3a2a'); R(g, 4, 1, 8, 2, '#a84a36');
+      for (const [x, y] of [[4, 5], [8, 5], [6, 9], [10, 9], [4, 12]]) R(g, x, y, 3, 1, '#6a2a1e');
+      R(g, 5, 1, 6, 1, '#2a1a14'); R(g, 6, 1, 4, 1, '#e0602a');
+    }),
+    // anvil on a stump, on grass
+    'A': bake(g => {
+      grassBase(g);
+      R(g, 5, 10, 6, 5, '#6b4423'); R(g, 5, 10, 6, 1, '#8a5a2b'); R(g, 5, 14, 6, 1, '#4a2e17');
+      R(g, 2, 5, 12, 3, '#4a4a55'); R(g, 2, 5, 12, 1, '#8a8a99'); R(g, 1, 5, 2, 2, '#4a4a55');
+      R(g, 5, 8, 6, 2, '#3a3a44'); R(g, 11, 4, 2, 1, '#ffb040');
+    }),
     // wall with window
     'W': bake(g => {
       wallBase(g);

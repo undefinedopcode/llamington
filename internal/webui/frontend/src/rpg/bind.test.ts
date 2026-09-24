@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   toPlain, apprentices, apprenticeNpcs, houseSessions, lastExchange, castGlyph,
   bookTurns, shelfSessions, searchSessions, sessionLabel, errandFor, litHouses,
-  ago, memoryLabel, memoryText, apprenticeBook, wardenDetail,
+  ago, memoryLabel, memoryText, apprenticeBook, wardenDetail, workFx, toolLabel, forgedItems,
 } from './bind';
 import { MAPS } from './town';
 import { findPath, skyTint, manaLeft } from './engine/game';
@@ -125,6 +125,8 @@ describe('apprentices', () => {
     expect(errandFor('execute', 'bash')).toBe('farm');
     expect(errandFor('other', 'subagent')).toBe('guild');
     expect(errandFor('other', 'memory_list')).toBeNull();
+    expect(errandFor('edit', 'edit_file')).toBe('forge');
+    expect(TOWN.errands.forge).toBeDefined();
   });
   it('gives apprentices a spawn point and a delivery spot', () => {
     const npcs = apprenticeNpcs(apprentices([tool('t9', 'subagent', 'in_progress')], 4), TOWN);
@@ -208,7 +210,7 @@ describe('night', () => {
   });
   it('finds the window tiles beside a door', () => {
     expect(windowsNear(TOWN.grid, TOWN.houses[0])).toEqual([{ x: 4, y: 21 }, { x: 5, y: 21 }, { x: 7, y: 21 }, { x: 8, y: 21 }]);
-    expect(TOWN.lamps.length).toBe(13); // 12 windows plus the shrine
+    expect(TOWN.lamps.length).toBe(17); // 12 windows, the shrine, and the forge's 4
     expect(TOWN.guildWindows.length).toBe(6);
   });
   it('tints white by day, warm at dusk, blue at night', () => {
@@ -307,5 +309,40 @@ describe('mana', () => {
     expect(manaLeft(3000, 8000)).toBe(5000);
     expect(manaLeft(9000, 8000)).toBe(0);
     expect(manaLeft(-5, 8000)).toBe(8000);
+  });
+});
+
+describe('the forge and tool effects', () => {
+  it('picks an effect per kind, none for subagents', () => {
+    expect(workFx('edit', 'edit_file')).toBe('sparks');
+    expect(workFx('read', 'read_file')).toBe('pages');
+    expect(workFx('execute', 'bash')).toBe('bits');
+    expect(workFx('fetch', 'fetch')).toBe('drops');
+    expect(workFx('other', 'memory_list')).toBe('motes');
+    expect(workFx('other', 'subagent')).toBeNull();
+  });
+  it('labels a finished call by file, command, host or pattern', () => {
+    expect(toolLabel('edit', JSON.stringify({ file_path: '/a/b/bind.ts' }))).toBe('bind.ts');
+    expect(toolLabel('bash', JSON.stringify({ command: 'go  test ./... -run X' }))).toBe('go test');
+    expect(toolLabel('fetch', JSON.stringify({ url: 'https://example.com/x?y' }))).toBe('example.com');
+    expect(toolLabel('grep', JSON.stringify({ pattern: 'TODO' }))).toBe('"TODO"');
+    expect(toolLabel('memory_list', '')).toBe('memory_list');
+    expect(toolLabel('x', JSON.stringify({ path: '/p/a_very_long_file_name_indeed.go' }))).toBe('a_very_long_fil~');
+  });
+  it('keeps a ledger of edits, newest first', () => {
+    const e1 = tool('e1', 'edit_file', 'completed');
+    const r1 = tool('r1', 'read_file', 'completed');
+    const e2 = tool('e2', 'write_file', 'failed');
+    e1.toolCall!.kind = 'edit'; r1.toolCall!.kind = 'read'; e2.toolCall!.kind = 'edit';
+    expect(forgedItems([e1, r1, e2]).map(t => t.id)).toEqual(['e2', 'e1']);
+  });
+  it('builds the forge where the map says: smith and anvil reachable, chimney on the roof', () => {
+    expect(TOWN.grid[TOWN.chimney!.y][TOWN.chimney!.x]).toBe('H');
+    expect(TOWN.grid[14][33]).toBe('A');
+    expect(TOWN.grid[14][28]).toBe('D');
+    const f = TOWN.errands.forge;
+    expect(findPath(TOWN, { x: 18, y: 12 }, f).length).toBeGreaterThan(0);
+    expect(TOWN.grid[f.y][f.x - 1]).toBe('A'); // facing left at the spot means facing the anvil
+    expect(TOWN.solid.has(TOWN.grid[f.y][f.x])).toBe(false);
   });
 });

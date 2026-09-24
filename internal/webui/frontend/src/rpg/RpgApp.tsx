@@ -25,7 +25,7 @@ import './rpg.css';
 
 const HELP = [
   'ARROWS or WASD to walk. Z, SPACE or ENTER to talk and to turn pages. ESC steps away from a conversation, even while Llamington is still working; talk to him again to listen.',
-  'Hold Z to hurry the words along; T cycles the text speed. X opens the quest log. L unrolls the scroll of a long reply while it is on screen, or the whole transcript otherwise. M mutes.',
+  'Hold Z to hurry the words along; T cycles the text speed. X opens the quest log. L unrolls the scroll of a long reply while it is on screen, or the whole transcript otherwise. M cycles the sound: music and effects, effects only, or none.',
   'Llamington waits in the square. The guild hall keeps the apprentice roster, the library keeps every past tale and the manuscripts, the inn offers fresh rooms and a menu of spells, the smith at the forge keeps every file Llamington has reforged, the board posts quests, the shrine by the pond holds what Llamington remembers, and the houses on the south road are the most recent tales.',
 ].join('\n\n');
 
@@ -387,6 +387,9 @@ export default function RpgApp() {
 
   useEffect(() => { gameRef.current?.setPlan(planView(plan)); }, [plan]);
 
+  // The streamed reply is headed with the agent's name; give it his face.
+  useEffect(() => { gameRef.current?.setPortrait(agentName.toUpperCase(), 'guide'); }, [agentName]);
+
   useEffect(() => {
     gameRef.current?.setLitHouses(litHouses(sessions, TOWN.houses.length));
   }, [sessions]);
@@ -645,7 +648,7 @@ export default function RpgApp() {
         )}
       </div>
       <div className="rpg-hint">
-        <b>ARROWS / WASD</b> move · <b>Z / SPACE</b> talk · <b>X</b> quest log · <b>L</b> scroll / transcript · <b>T</b> text speed · <b>M</b> mute · <a href="/">back to chat</a>
+        <b>ARROWS / WASD</b> move · <b>Z / SPACE</b> talk · <b>X</b> quest log · <b>L</b> scroll / transcript · <b>T</b> text speed · <b>M</b> sound · <a href="/">back to chat</a>
       </div>
       <div className="rpg-sr" aria-live="polite">{srText}</div>
       {scroll && (

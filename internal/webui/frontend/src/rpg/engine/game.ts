@@ -9,9 +9,11 @@ import { txt, drawText, textW, panel, wrap, LH } from './font';
 import { tiles } from './tiles';
 import { sprite, type Dir } from './actors';
 import { Input } from './input';
-import { blip, isMuted, toggleMute } from './sound';
+import { blip, isMuted, cycleSound } from './sound';
+import { music, type ThemeId } from './music';
 import { Dialogue, cycleTextSpeed } from './dialogue';
 import { Fx, type FxKind } from './fx';
+import { portrait } from './portraits';
 import { windowsNear, type TownMap, type Warp } from '../town';
 
 export type Bubble = 'work' | 'done' | 'cast' | null;
@@ -147,6 +149,8 @@ export class Game {
   private guideBubble: Bubble = null;
   private guideGlyph = '';
   private fx = new Fx();
+  /** speaker name -> sprite key whose portrait shows beside their words */
+  private faces = new Map<string, string>([['GATE WARDEN', 'warden'], ['YOU', 'player'], ['TOWN CRIER', 'crier']]);
   /** what the guide is doing with his hands right now, or null */
   private guideWork: FxKind | null = null;
   private workT = 0;
@@ -172,7 +176,10 @@ export class Game {
   ) {
     this.ctx = canvas.getContext('2d')!;
     this.ctx.imageSmoothingEnabled = false;
-    for (const m of Object.values(maps)) this.fixed.set(m.id, m.npcs.map(n => newActor(n, m.id, n, n)));
+    for (const m of Object.values(maps)) {
+      this.fixed.set(m.id, m.npcs.map(n => newActor(n, m.id, n, n)));
+      for (const n of m.npcs) this.faces.set(n.name, n.sprite);
+    }
     this.map = maps[startMap];
     const sp = this.map.spawn;
     this.player.x = sp.x; this.player.y = sp.y; this.player.dir = sp.dir;
@@ -213,6 +220,7 @@ export class Game {
 
   stop(): void {
     cancelAnimationFrame(this.raf);
+    music.stop();
     window.removeEventListener('resize', this.fit);
     this.input.detach();
   }
@@ -236,7 +244,14 @@ export class Game {
     const dt = Math.min(0.05, (now - this.last) / 1000);
     this.last = now;
     this.frameCount++;
-    if (this.input.pressed.has('mute')) { toggleMute(); blip(500, 0.03); }
+    // Browsers only allow sound after a gesture: the first press starts the music.
+    if (!music.started && this.input.pressed.size > 0) music.start();
+    music.setTheme(this.theme());
+    music.setBusy(this.hud.pending);
+    if (this.input.pressed.has('mute')) {
+      const m = cycleSound();
+      this.showBanner(m === 'all' ? 'SOUND: MUSIC + EFFECTS' : m === 'sfx' ? 'SOUND: EFFECTS ONLY' : 'SOUND: OFF');
+    }
     if (this.input.pressed.has('log')) {
       // L unrolls the scroll of the box on screen if it has one, else the transcript.
       const top = this.scenes[this.scenes.length - 1];
@@ -269,6 +284,7 @@ export class Game {
     const byId = new Map(this.dynamic.map(a => [a.id, a]));
     const next: Actor[] = [];
     for (const d of list) {
+      this.faces.set(d.name, d.sprite);
       const map = d.map ?? this.map.id;
       let a = byId.get(d.id);
       if (!a) {
@@ -445,6 +461,27 @@ export class Game {
   }
 
   setHud(h: Partial<Hud>): void { Object.assign(this.hud, h); }
+  /** The tune for where the player is: interiors have their own, the town follows the sky. */
+  theme(): ThemeId {
+    if (!this.map.outdoor) return 'interior';
+    const h = ((this.hour() % 24) + 24) % 24;
+    return h >= 19.5 || h < 6.5 ? 'night' : 'day';
+  }
+  /** Show `key`'s portrait whenever `name` speaks (null: no portrait). */
+  setPortrait(name: string, key: string | null): void {
+    if (key) this.faces.set(name, key); else this.faces.delete(name);
+  }
+  /**
+   * The portrait frame for a speaker right now: the mouth flaps while their
+   * words are still typing, and every few seconds they blink.
+   */
+  faceFor(name: string, talking: boolean): HTMLCanvasElement | undefined {
+    const key = this.faces.get(name);
+    if (!key) return undefined;
+    const [rest, talk, blink] = portrait(key);
+    if (talking && Math.floor(this.animT * 9) % 2 === 1) return talk;
+    return this.animT % 3.3 < 0.13 ? blink : rest;
+  }
   /** Pin the clock (for screenshots); null follows the wall clock. */
   setHour(h: number | null): void { this.hourOverride = h; }
   hour(): number {
@@ -610,7 +647,7 @@ export class Game {
     const top = this.scenes[this.scenes.length - 1];
     if (!top || top.kind !== 'menu') this.drawHud(ctx);
     if (this.banner && (!top || top.kind !== 'menu')) this.drawBanner(ctx);
-    if (isMuted()) txt(ctx, 'MUTED', 226, 4, '#ffe06a');
+    if (isMuted()) txt(ctx, 'MUTED', 4, 14, '#ffe06a');
   }
 
   private drawWorld(ctx: Ctx): void {
@@ -823,13 +860,21 @@ export { findPath };
 
 // ---- scenes ----
 
-function drawBox(ctx: Ctx, name: string, lines: string[], budget: number): void {
+function drawBox(ctx: Ctx, name: string, lines: string[], budget: number, face?: HTMLCanvasElement): void {
   const { x, y, w, h } = BOX;
   panel(ctx, x, y, w, h);
+  // The portrait sits in its own frame above the box's left corner, so the
+  // text keeps its full width; the nameplate moves over beside it.
+  let nx = x + 4;
+  if (face) {
+    panel(ctx, x + 2, y - 40, 38, 38);
+    ctx.drawImage(face, x + 5, y - 37);
+    nx = x + 44;
+  }
   if (name) {
     const nw = textW(name) + 10;
-    panel(ctx, x + 4, y - 11, nw, 15);
-    txt(ctx, name, x + 9, y - 7, '#ffe06a');
+    panel(ctx, nx, y - 11, nw, 15);
+    txt(ctx, name, nx + 5, y - 7, '#ffe06a');
   }
   let ly = y + 10;
   for (const line of lines) {
@@ -882,7 +927,7 @@ class DialogueScene implements Scene {
   }
 
   draw(ctx: Ctx): void {
-    drawBox(ctx, this.dlg.name, this.dlg.current(), Math.floor(this.dlg.chars));
+    drawBox(ctx, this.dlg.name, this.dlg.current(), Math.floor(this.dlg.chars), this.game.faceFor(this.dlg.name, !this.dlg.done()));
     if (this.dlg.scroll) {
       const tag = 'L SCROLL';
       txt(ctx, tag, BOX.x + BOX.w - 8 - textW(tag), BOX.y - 7, '#a8c0ff');
@@ -940,7 +985,7 @@ class ChoiceScene implements Scene {
       while (lines.length < top) lines.push('');
       lines.push(...wrap(focused.description, 36).slice(0, 4 - top));
     }
-    drawBox(ctx, this.name, lines, 9999);
+    drawBox(ctx, this.name, lines, 9999, this.game.faceFor(this.name, false));
 
     const labels = this.options.map(o => o.label.slice(0, 30));
     const lw = Math.max(...labels.map(l => textW(l)), textW('Cancel')) + 22;
@@ -1004,7 +1049,7 @@ class BookScene implements Scene {
   }
 
   draw(ctx: Ctx): void {
-    drawBox(ctx, this.dlg.name, this.dlg.current(), Math.floor(this.dlg.chars));
+    drawBox(ctx, this.dlg.name, this.dlg.current(), Math.floor(this.dlg.chars), this.game.faceFor(this.dlg.name, !this.dlg.done()));
     const counter = `${this.idx + 1}/${this.turns.length}`;
     txt(ctx, counter, BOX.x + BOX.w - 8 - textW(counter), BOX.y - 7, '#a8c0ff');
     if (this.dlg.canAdvance()) drawMore(ctx, this.game.blink);

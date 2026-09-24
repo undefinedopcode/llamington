@@ -10,6 +10,8 @@ import { windowsNear } from './town';
 import { wrap, paginate } from './engine/font';
 import { Dialogue, setTextSpeed, cycleTextSpeed, CHARS_PER_SEC, HOLD_BOOST } from './engine/dialogue';
 import { TOWN } from './town';
+import { portraitGrid, portraitFrames } from './engine/portraits';
+import { compile, noteFreq, THEMES } from './engine/music';
 import type { ChatMessage, SessionSummary } from '../types';
 
 describe('toPlain', () => {
@@ -344,5 +346,52 @@ describe('the forge and tool effects', () => {
     expect(findPath(TOWN, { x: 18, y: 12 }, f).length).toBeGreaterThan(0);
     expect(TOWN.grid[f.y][f.x - 1]).toBe('A'); // facing left at the spot means facing the anvil
     expect(TOWN.solid.has(TOWN.grid[f.y][f.x])).toBe(false);
+  });
+});
+
+describe('portraits', () => {
+  const rows = (g: string[]): void => { expect(g).toHaveLength(16); for (const r of g) expect(r).toHaveLength(16); };
+  it('draws every style on a 16x16 grid, with a talking and a blinking frame', () => {
+    for (const style of ['short', 'long', 'helmet', 'llama', 'cat'] as const) {
+      for (const beard of [false, true]) {
+        const [rest, talk, blink] = portraitFrames(portraitGrid({ style, beard }));
+        rows(rest); rows(talk); rows(blink);
+        expect(talk, `${style} talks`).not.toEqual(rest);
+        expect(blink.join('')).not.toMatch(/[kw]/);
+      }
+    }
+  });
+  it('opens the mouth where the mouth is', () => {
+    const [rest, talk] = portraitFrames(portraitGrid({ style: 'short' }));
+    const count = (g: string[]): number => g.join('').split('m').length - 1;
+    expect(count(talk)).toBeGreaterThan(count(rest));
+    // nothing above the mouth row changes
+    const mouth = rest.findIndex(r => r.includes('mm'));
+    expect(talk.slice(0, mouth)).toEqual(rest.slice(0, mouth));
+  });
+  it('keeps the cat nose out of its mouth', () => {
+    const [rest, talk] = portraitFrames(portraitGrid({ style: 'cat' }));
+    expect(rest.join('')).toContain('nn');
+    expect(talk.join('').split('n').length).toBe(rest.join('').split('n').length);
+  });
+});
+
+describe('music', () => {
+  it('reads note names', () => {
+    expect(noteFreq('A4')).toBeCloseTo(440);
+    expect(noteFreq('C4')).toBeCloseTo(261.63, 1);
+    expect(noteFreq('F#5')).toBeCloseTo(739.99, 1);
+    expect(noteFreq('-')).toBeNull();
+  });
+  it('compiles every theme into one loop where melody and bass agree', () => {
+    for (const [id, t] of Object.entries(THEMES)) {
+      const c = compile(t);
+      expect(c.steps, id).toBe(64);
+      expect(c.notes.length, id).toBeGreaterThan(20);
+      for (const n of c.notes) expect(n.step + n.len, `${id} note at ${n.step}`).toBeLessThanOrEqual(c.steps);
+    }
+  });
+  it('rejects a bar with the wrong count', () => {
+    expect(() => compile({ bpm: 100, lead: 'square', melody: ['C5 - -'], bass: ['C3 - - -'] })).toThrow(/bar 1/);
   });
 });

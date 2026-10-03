@@ -24,6 +24,7 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
 	"github.com/undefinedopcode/ollama-acp/internal/embedstore"
 	"github.com/undefinedopcode/ollama-acp/internal/notify"
+	"github.com/undefinedopcode/ollama-acp/internal/remote"
 )
 
 // RAGConfig holds retrieval-augmented generation settings. It is shared by the
@@ -557,6 +558,11 @@ type Config struct {
 	// away from the TUI/web window mid-turn. Nil falls back to the defaults
 	// (enabled for all events). See internal/notify.
 	Notifications *NotificationsConfig `json:"notifications,omitempty" yaml:"notifications"`
+
+	// Remote configures Llamington Remote: a phone as a second screen and
+	// keyboard for the TUI session (internal/remote). Off unless enabled; the
+	// pairing secret lives in ~/.llamington/remote.json, not here.
+	Remote *remote.Config `json:"remote,omitempty" yaml:"remote"`
 
 	// ---- TUI settings ----
 

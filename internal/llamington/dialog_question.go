@@ -95,6 +95,7 @@ func (d *QuestionDialog) Update(m Model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		resp := &acp.AskUserQuestionResponse{Cancelled: true}
 		m.client.RespondToRequest(d.RequestID, resp)
 		m.questionDialog = nil
+		m.remoteRequestClosed(d.RequestID, "cancelled")
 	}
 	return m, m.listenForMessages()
 }
@@ -105,8 +106,10 @@ func (m *Model) advanceQuestion() {
 	if m.questionDialog.CurrentQ >= len(m.questionDialog.Questions) {
 		// All questions answered, send response
 		resp := &acp.AskUserQuestionResponse{Answers: m.questionDialog.Answers}
-		m.client.RespondToRequest(m.questionDialog.RequestID, resp)
+		id := m.questionDialog.RequestID
+		m.client.RespondToRequest(id, resp)
 		m.questionDialog = nil
+		m.remoteRequestClosed(id, "tui")
 	} else {
 		// Reset selection state for next question
 		m.questionDialog.Selected = 0

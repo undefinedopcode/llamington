@@ -47,6 +47,7 @@ func (d *PermissionDialog) Update(m Model, msg tea.KeyMsg) (tea.Model, tea.Cmd) 
 		}
 		m.client.RespondToRequest(d.RequestID, resp)
 		m.permDialog = nil
+		m.remoteRequestClosed(d.RequestID, "cancelled")
 	case tea.KeyRunes:
 		switch string(msg.Runes) {
 		case "j": // Scroll content down
@@ -88,6 +89,7 @@ func (d *PermissionDialog) activate(m Model) (tea.Model, tea.Cmd) {
 	}
 	m.client.RespondToRequest(d.RequestID, resp)
 	m.permDialog = nil
+	m.remoteRequestClosed(d.RequestID, "tui")
 	return m, m.listenForMessages()
 }
 

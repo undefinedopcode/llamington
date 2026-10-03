@@ -624,6 +624,7 @@ const (
 	statusActionWorkflows
 	statusActionPlan
 	statusActionScrollBottom
+	statusActionRemote
 )
 
 // statusPart is one chip on the right-hand side of the status row.
@@ -766,6 +767,10 @@ func (m Model) statusLayoutOf() statusLayout {
 		if chip := planChip(m.plan); chip != "" {
 			add(chip, statusActionPlan)
 		}
+	}
+	// Phones attached through Llamington Remote; click opens /remote.
+	if chip := m.remoteStatusChip(); chip != "" {
+		add(chip, statusActionRemote)
 	}
 
 	// Width budget for the row. The segments actually emitted below are

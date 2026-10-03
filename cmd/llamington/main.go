@@ -25,6 +25,7 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/llamington"
 	"github.com/undefinedopcode/ollama-acp/internal/mcpserver"
 	"github.com/undefinedopcode/ollama-acp/internal/memory"
+	"github.com/undefinedopcode/ollama-acp/internal/remote"
 	"github.com/undefinedopcode/ollama-acp/internal/transcript"
 	"github.com/undefinedopcode/ollama-acp/internal/webui"
 	"github.com/undefinedopcode/ollama-acp/internal/workflows"
@@ -143,6 +144,20 @@ func main() {
 	// view guards on that.
 	model := llamington.NewModel(client, handlers, stores, inProcOpts, cfg, teaChan, workDir, acpBinary)
 
+	// Llamington Remote. The hub exists whether or not it listens, so /remote
+	// can start it later; the client tees session traffic to it and phone
+	// input comes back through the model's message channel.
+	if hub := buildRemoteHub(cfg); hub != nil {
+		model.SetRemote(hub)
+		client.SetTee(hub.Tee)
+		if cfg.Remote != nil && cfg.Remote.Enabled {
+			if _, err := hub.Start(); err != nil {
+				fmt.Fprintf(os.Stderr, "llamington: remote not started: %v\n", err)
+			}
+		}
+		defer hub.Stop()
+	}
+
 	// -continue: resume the most recent main-session transcript for this
 	// project on startup. Subagent transcripts live in a subagents/ subfolder
 	// and are excluded by transcript.ListSessions, so only top-level sessions
@@ -172,6 +187,24 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// buildRemoteHub creates the remote hub from config, loading (or creating)
+// the pairing secret. Returns nil, with a note on stderr, when the secret
+// cannot be read or written: the TUI runs without a remote rather than with
+// one it cannot secure.
+func buildRemoteHub(cfg *llamington.Config) *remote.Hub {
+	var rc remote.Config
+	if cfg.Remote != nil {
+		rc = *cfg.Remote
+	}
+	path := remote.DefaultSecretsPath()
+	secrets, err := remote.LoadOrCreateSecrets(path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "llamington: remote disabled: %v\n", err)
+		return nil
+	}
+	return remote.New(rc, secrets, path, webui.DistFS())
 }
 
 // latestMainSessionPath resolves the transcript path of the most recent

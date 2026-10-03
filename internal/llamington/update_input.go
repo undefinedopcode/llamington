@@ -33,6 +33,12 @@ func (m Model) sendPrompt() (tea.Model, tea.Cmd) {
 		return newModel, cmd
 	}
 
+	return m.submitPrompt(text, "tui")
+}
+
+// submitPrompt starts a turn with text as the user's prompt. origin says
+// where it was typed ("tui" or "remote") so every screen can show it.
+func (m Model) submitPrompt(text, origin string) (tea.Model, tea.Cmd) {
 	m.pendingPrompt = true
 	// New turn: the previous turn's cached streaming prefix is stale, and any
 	// late-chunk merge target from the prior turn no longer applies.
@@ -54,6 +60,8 @@ func (m Model) sendPrompt() (tea.Model, tea.Cmd) {
 	})
 	m.setChatContent(m.renderChat())
 	m.viewport.GotoBottom()
+	m.remoteUserPrompt(text, origin)
+	m.remoteTurnStarted()
 
 	// Convert pending images to ACP image sources.
 	acpImages := make([]acp.ImageSource, len(m.pendingImages))

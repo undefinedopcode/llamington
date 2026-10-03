@@ -20,6 +20,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/remote"
 	"github.com/undefinedopcode/ollama-acp/internal/version"
 )
 
@@ -154,6 +155,12 @@ type Model struct {
 
 	// Permission dialog (nil if not showing)
 	permDialog *PermissionDialog
+
+	// Llamington Remote: the hub (nil when the build has none), the number of
+	// phones attached (status chip), and the /remote dialog. See remote.go.
+	remote        *remote.Hub
+	remoteClients int
+	remoteDialog  *RemoteDialog
 
 	// Model selection dialog (nil if not showing)
 	modelDialog *ModelDialog
@@ -652,35 +659,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch msg.Type {
 		case tea.KeyCtrlC:
 			// Cancel current prompt, don't quit (use /exit to quit)
-			if m.pendingPrompt && m.sessionID != "" {
-				m.client.Cancel(context.Background(), m.sessionID)
-				m.pendingPrompt = false
-				// The turn was cancelled: sweep tool entries stuck in a
-				// non-terminal status (a cancelled tool never completes).
-				m.closeStaleToolCalls()
-				// Flush any partial stream content before showing cancelled.
-				// Record the index so a late straggler chunk merges in
-				// (same race as PromptDoneMsg).
-				m.streamFlushedIdx = -1
-				if m.streamBuffer.Len() > 0 {
-					m.messages = append(m.messages, ChatMessage{
-						Role:      "assistant",
-						Content:   m.streamBuffer.String(),
-						Timestamp: time.Now(),
-					})
-					m.streamFlushedIdx = len(m.messages) - 1
-					m.streamBuffer.Reset()
-				}
-				// Open the straggler window (closed by agent_message).
-				m.stragglerWindowOpen = true
-				m.messages = append(m.messages, ChatMessage{
-					Role:      "system",
-					Content:   "Cancelled.",
-					Timestamp: time.Now(),
-				})
-				m.setChatContent(m.renderChat())
-				m.viewport.GotoBottom()
-			}
+			m.cancelTurn()
 			return m, nil
 		case tea.KeyCtrlO:
 			// Open model dialog if not in pending prompt and have models
@@ -917,6 +896,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.viewport.LineDown(3)
 		}
 
+	case RemotePromptMsg:
+		return m.handleRemotePrompt(msg)
+
+	case RemoteCancelMsg:
+		m.cancelTurn()
+
+	case RemoteAnswerMsg:
+		m.handleRemoteAnswer(msg)
+
+	case RemoteClientsMsg:
+		m.remoteClients = msg.N
+
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
@@ -947,6 +938,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.connected = true
 		m.sessionID = msg.SessionID
 		m.gitBranch = getGitBranch(m.cwd)
+		m.remoteSession()
 		// Add agent-provided commands
 		m.commands = append(m.commands, m.client.Commands()...)
 		// Add custom commands from .llamington/commands/
@@ -1029,6 +1021,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case PromptDoneMsg:
 		m.pendingPrompt = false
 		m.turnCount++
+		m.remoteTurnEnded(msg.StopReason)
 		// The turn is over: nothing is still running, so drop any tool entry
 		// that never received a terminal status — otherwise it would haunt
 		// the status line's "running ..." label on every later turn.
@@ -1100,6 +1093,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case ErrorMsg:
+		if m.pendingPrompt {
+			m.remoteTurnEnded("error")
+		}
 		m.pendingPrompt = false
 		m.lastError = msg.Err.Error()
 		// Auto-clear the toast so it doesn't linger over the transcript; the
@@ -1313,6 +1309,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.liveModel = ""
 		m.sessionID = msg.SessionID
 		m.connected = true
+		m.remoteSession()
 		m.commands = m.client.Commands() // Refresh commands for new connection
 		// Re-add client-side commands. The reassignment above dropped the ones
 		// the banner added, so both halves have to come back, not just the
@@ -1463,6 +1460,9 @@ func (m *Model) runStatusAction(a statusAction) (tea.Cmd, bool) {
 	case statusActionScrollBottom:
 		m.viewport.GotoBottom()
 		return nil, true
+	case statusActionRemote:
+		m.showRemoteDialog()
+		return m.listenForMessages(), true
 	}
 	return nil, false
 }
@@ -1534,6 +1534,44 @@ func (m Model) hasRunningTools() bool {
 // frame instead of drifting against each other.
 func (m Model) spinnerGlyph() string {
 	return strings.TrimSpace(ansi.Strip(m.spinner.View()))
+}
+
+// cancelTurn cancels the running turn, flushing partial output and noting
+// the cancellation in the transcript. Shared by Ctrl+C and the remote's
+// cancel. It reports whether there was a turn to cancel.
+func (m *Model) cancelTurn() bool {
+	if !m.pendingPrompt || m.sessionID == "" {
+		return false
+	}
+	m.client.Cancel(context.Background(), m.sessionID)
+	m.pendingPrompt = false
+	// The turn was cancelled: sweep tool entries stuck in a
+	// non-terminal status (a cancelled tool never completes).
+	m.closeStaleToolCalls()
+	// Flush any partial stream content before showing cancelled.
+	// Record the index so a late straggler chunk merges in
+	// (same race as PromptDoneMsg).
+	m.streamFlushedIdx = -1
+	if m.streamBuffer.Len() > 0 {
+		m.messages = append(m.messages, ChatMessage{
+			Role:      "assistant",
+			Content:   m.streamBuffer.String(),
+			Timestamp: time.Now(),
+		})
+		m.streamFlushedIdx = len(m.messages) - 1
+		m.streamBuffer.Reset()
+	}
+	// Open the straggler window (closed by agent_message).
+	m.stragglerWindowOpen = true
+	m.messages = append(m.messages, ChatMessage{
+		Role:      "system",
+		Content:   "Cancelled.",
+		Timestamp: time.Now(),
+	})
+	m.setChatContent(m.renderChat())
+	m.viewport.GotoBottom()
+	m.remoteTurnEnded("cancelled")
+	return true
 }
 
 // syncTurnClock starts the turn clock when a turn begins and clears it when

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -35,6 +36,16 @@ import (
 
 //go:embed dist/*
 var embeddedFrontend embed.FS
+
+// DistFS returns the built web app rooted at its index.html, for other
+// servers that embed the same app (the remote hub serves it at /remote).
+func DistFS() fs.FS {
+	sub, err := fs.Sub(embeddedFrontend, "dist")
+	if err != nil {
+		return embeddedFrontend
+	}
+	return sub
+}
 
 // Server serves the web UI over HTTP.
 type Server struct {

@@ -51,6 +51,11 @@ type Client struct {
 	// Channel to send messages to bubbletea
 	teaChan chan tea.Msg
 
+	// tee, when set, receives a copy of every session/update notification and
+	// every permission or question request before it is pushed to the UI.
+	// It is how Llamington Remote mirrors the session to a phone.
+	tee func(json.RawMessage)
+
 	// Tracks in-flight notification goroutines so we can wait for them
 	// to finish sending to teaChan before handling responses.
 	notifyWG sync.WaitGroup
@@ -360,7 +365,7 @@ func (c *Client) Prompt(ctx context.Context, sessionID, text string, images []ac
 	blocks = append(blocks, acp.ContentBlock{Type: "text", Text: text})
 	for _, img := range images {
 		blocks = append(blocks, acp.ContentBlock{
-			Type:   "image",
+			Type: "image",
 			Source: &acp.ImageSource{
 				Type:      img.Type,
 				MediaType: img.MediaType,
@@ -519,9 +524,27 @@ func (c *Client) handleResponse(resp *jsonrpc.Response) {
 	}
 }
 
+// SetTee installs a function that receives a copy of each session/update
+// notification and each human-facing request (session/request_permission,
+// session/ask_user_question) as the JSON-RPC frame it arrived in. It is
+// called on the read goroutine and must not block.
+func (c *Client) SetTee(tee func(json.RawMessage)) {
+	c.tee = tee
+}
+
+func (c *Client) teeRequest(req *jsonrpc.Request) {
+	if c.tee == nil {
+		return
+	}
+	if data, err := json.Marshal(req); err == nil {
+		c.tee(data)
+	}
+}
+
 func (c *Client) handleRequest(ctx context.Context, req *jsonrpc.Request) {
 	// Check for session/update notifications first
 	if req.Method == "session/update" {
+		c.teeRequest(req)
 		var notification acp.SessionUpdateNotification
 		if err := json.Unmarshal(req.Params, &notification); err == nil {
 			c.teaChan <- SessionUpdateMsg{Update: notification.Update}
@@ -544,6 +567,7 @@ func (c *Client) handleRequest(ctx context.Context, req *jsonrpc.Request) {
 	// Send as tea.Msg for UI to handle
 	switch req.Method {
 	case "session/request_permission":
+		c.teeRequest(req)
 		var permReq acp.RequestPermissionRequest
 		if err := json.Unmarshal(req.Params, &permReq); err == nil {
 			c.teaChan <- PermissionRequestMsg{
@@ -553,6 +577,7 @@ func (c *Client) handleRequest(ctx context.Context, req *jsonrpc.Request) {
 		}
 		return
 	case "session/ask_user_question":
+		c.teeRequest(req)
 		var askReq acp.AskUserQuestionRequest
 		if err := json.Unmarshal(req.Params, &askReq); err == nil {
 			c.teaChan <- AskUserQuestionMsg{

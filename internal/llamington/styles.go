@@ -425,8 +425,11 @@ type Styles struct {
 	UserLabel      lipgloss.Style
 	UserMessage    lipgloss.Style
 	AssistantLabel lipgloss.Style
-	SystemMessage  lipgloss.Style
-	CommandOutput  lipgloss.Style
+	// QRCode paints a pairing code: black modules on a white ground whatever
+	// the theme, because phone scanners expect dark-on-light.
+	QRCode        lipgloss.Style
+	SystemMessage lipgloss.Style
+	CommandOutput lipgloss.Style
 
 	// Dynamic reasoning RAG context (accent border)
 	ReasoningBorder lipgloss.Style
@@ -538,6 +541,7 @@ func BuildStyles(t Theme) Styles {
 			PaddingLeft(1).
 			Foreground(lipgloss.Color(t.Fg)),
 		AssistantLabel: fg(t.Warm).Bold(true),
+		QRCode:         lipgloss.NewStyle().Foreground(lipgloss.Color("#000000")).Background(lipgloss.Color("#ffffff")),
 		SystemMessage:  fg(t.Muted).Italic(true),
 		CommandOutput: lipgloss.NewStyle().
 			Border(lipgloss.ThickBorder(), false, false, false, true).

@@ -33,6 +33,11 @@ func (m *Model) handleClientCommand(text string) (bool, Model, tea.Cmd) {
 		m.showHelpDialog()
 		return true, *m, m.listenForMessages()
 
+	case "/remote":
+		// Pair a phone, or see what is paired: the hub status and QR code.
+		m.showRemoteDialog()
+		return true, *m, m.listenForMessages()
+
 	case "/mouse":
 		// Mouse reporting powers click-to-copy, tool toggling and hover, but
 		// while it is on the terminal routes drags to us rather than making a
@@ -301,6 +306,7 @@ func offlineClientCommands() []acp.SlashCommand {
 		{Name: "exit", Description: "Quit llamington"},
 		{Name: "plan", Description: "Open the plan dialog"},
 		{Name: "help", Description: "Show keys, gestures and commands"},
+		{Name: "remote", Description: "Pair a phone to watch and steer this session"},
 		{Name: "mouse", Description: "Toggle mouse reporting (off restores native text selection)"},
 		{Name: "settings", Description: "Browse and edit llamington settings"},
 	}

@@ -40,6 +40,10 @@ type RemoteAnswerMsg struct {
 // chip.
 type RemoteClientsMsg struct{ N int }
 
+// RemoteRoleMsg says this process started or stopped leading or following
+// the machine's remote; the view re-renders so /remote and the chip agree.
+type RemoteRoleMsg struct{ Role remote.Role }
+
 // SetRemote attaches the hub: phone input is routed onto teaChan, and the
 // subscriber count feeds the status chip. The hub need not be running.
 func (m *Model) SetRemote(hub *remote.Hub) {
@@ -54,6 +58,7 @@ func (m *Model) SetRemote(hub *remote.Hub) {
 		Respond: func(id, result json.RawMessage) { ch <- RemoteAnswerMsg{ID: id, Result: result} },
 	})
 	hub.OnClientsChanged = func(n int) { ch <- RemoteClientsMsg{N: n} }
+	hub.OnRoleChanged = func(r remote.Role) { ch <- RemoteRoleMsg{Role: r} }
 }
 
 // remoteSession tells the hub which session the phone is looking at.
@@ -155,8 +160,14 @@ func (m Model) remoteStatusChip() string {
 	if m.remoteClients <= 0 {
 		return ""
 	}
-	if m.remoteClients == 1 {
-		return "📱 1 phone"
+	chip := "📱 1 phone"
+	if m.remoteClients != 1 {
+		chip = "📱 " + strconv.Itoa(m.remoteClients) + " phones"
 	}
-	return "📱 " + strconv.Itoa(m.remoteClients) + " phones"
+	if m.remote != nil && m.remote.Role() == remote.RoleFollower {
+		// The phones are attached to another terminal's hub; this one is
+		// one of the sessions it shows.
+		chip += " via leader"
+	}
+	return chip
 }

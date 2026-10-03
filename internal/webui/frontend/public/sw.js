@@ -39,6 +39,9 @@ self.addEventListener('notificationclick', (e) => {
     for (const c of windows) {
       if ('focus' in c) {
         await c.focus();
+        // The page is already open: tell it which session the notification
+        // was about rather than reloading it.
+        c.postMessage({ type: 'open', url });
         return;
       }
     }

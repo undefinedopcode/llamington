@@ -1,9 +1,11 @@
 // useRemote: the phone's connection to the Llamington Remote hub.
 //
-// One WebSocket, text frames, each a JSON object with a `type`. ACP messages
-// travel verbatim inside `acp` frames so the chat reducer is the web UI's
-// reducer; six small envelope types carry what ACP does not say (turn state,
-// who typed, who answered). See internal/remote/hub.go for the other side.
+// One WebSocket to the machine's leader, text frames, each a JSON object
+// with a `type`. The leader speaks for every llamington session on the
+// machine: sequenced frames carry a `session` id and a per-session `seq`, a
+// `sessions` frame announces the list, and phone input names the session it
+// is for. ACP messages travel verbatim inside `acp` frames so the chat
+// reducer is the web UI's reducer. See internal/remote for the other side.
 //
 // Module-scoped singleton, like useWebSocket: one connection per page, a
 // stable API object, and handler sets so several components can subscribe.
@@ -12,27 +14,14 @@ import { useEffect, useState } from 'react';
 import type { SessionUpdate } from '../types';
 
 const TOKEN_KEY = 'llamington.remote.token';
-const CLIENT = 'remote-pwa/0.1';
+const ACTIVE_KEY = 'llamington.remote.active';
+const CLIENT = 'remote-pwa/0.3';
 
 export interface Turn {
   active: boolean;
   startedAt?: string;
   stopReason?: string;
   elapsed?: number;
-}
-
-export interface Snapshot {
-  sessionId: string;
-  model: string;
-  cwd: string;
-  branch?: string;
-  host: string;
-  turn: Turn;
-  pending?: JsonRpcRequest | null;
-  plan?: { title: string; steps: { id: string; title: string; status: string }[] } | null;
-  seq: number;
-  vapidPublicKey?: string;
-  pushSubscriptions?: number;
 }
 
 export interface JsonRpcRequest {
@@ -42,49 +31,82 @@ export interface JsonRpcRequest {
   params?: unknown;
 }
 
+export interface SessionState {
+  id: string;
+  host: string;
+  cwd: string;
+  name: string;
+  model: string;
+  branch?: string;
+  acpSessionId: string;
+  turn: Turn;
+  pending?: JsonRpcRequest | null;
+  plan?: { title: string; steps: { id: string; title: string; status: string }[] } | null;
+  seq: number;
+  startedAt: string;
+}
+
+export interface Snapshot {
+  host: string;
+  sessions: SessionState[];
+  vapidPublicKey?: string;
+  pushSubscriptions?: number;
+}
+
 export type Status = 'pairing' | 'connecting' | 'replaying' | 'live' | 'offline';
 
-type Frame = { type: string; seq?: number } & Record<string, unknown>;
+type Frame = { type: string; seq?: number; session?: string } & Record<string, unknown>;
 
-type UpdateHandler = (u: SessionUpdate) => void;
-type RequestHandler = (method: string, params: unknown, id: number | string | null) => void;
-type ClosedHandler = (id: unknown, by: string) => void;
-type UserHandler = (text: string, origin: string) => void;
-type TurnHandler = (t: Turn) => void;
-type SnapshotHandler = (s: Snapshot) => void;
+type UpdateHandler = (session: string, u: SessionUpdate) => void;
+type RequestHandler = (session: string, method: string, params: unknown, id: number | string | null) => void;
+type ClosedHandler = (session: string, id: unknown, by: string) => void;
+type UserHandler = (session: string, text: string, origin: string) => void;
+type SessionsHandler = (sessions: SessionState[]) => void;
 type StatusHandler = (s: Status) => void;
 type ErrorHandler = (message: string) => void;
 type PushOkHandler = (subscribed: boolean, count: number, sent?: number) => void;
+type ActiveHandler = (id: string | null) => void;
 
 const updateHandlers = new Set<UpdateHandler>();
 const requestHandlers = new Set<RequestHandler>();
 const closedHandlers = new Set<ClosedHandler>();
 const userHandlers = new Set<UserHandler>();
-const turnHandlers = new Set<TurnHandler>();
-const snapshotHandlers = new Set<SnapshotHandler>();
+const sessionsHandlers = new Set<SessionsHandler>();
 const statusHandlers = new Set<StatusHandler>();
 const errorHandlers = new Set<ErrorHandler>();
 const pushOkHandlers = new Set<PushOkHandler>();
+const activeHandlers = new Set<ActiveHandler>();
 
 let ws: WebSocket | null = null;
 let status: Status = 'pairing';
-let lastSeq = 0;
 let snapshot: Snapshot | null = null;
+const sessions = new Map<string, SessionState>();
+const lastSeq: Record<string, number> = {};
+let activeId: string | null = null;
 let shouldRun = false;
 let backoff = 1000;
 let reconnectTimer: number | null = null;
 
-// ---- token -----------------------------------------------------------------
+// ---- token and the session named in the address ------------------------------
 
 /** Reads a token from the pairing fragment (#pair=…) into storage and strips
- * it from the address bar, then returns whatever token is stored. */
+ * it from the address bar, then returns whatever token is stored. A session
+ * named in the fragment (#s=…) becomes the active one. */
 export function adoptPairingToken(): string | null {
-  const m = /[#&]pair=([A-Za-z0-9_-]+)/.exec(window.location.hash);
-  if (m) {
-    try { localStorage.setItem(TOKEN_KEY, m[1]); } catch { /* private mode */ }
+  const pair = /[#&]pair=([A-Za-z0-9_-]+)/.exec(window.location.hash);
+  if (pair) {
+    try { localStorage.setItem(TOKEN_KEY, pair[1]); } catch { /* private mode */ }
+  }
+  adoptSessionFromHash(window.location.hash);
+  if (pair || /[#&]s=/.test(window.location.hash)) {
     history.replaceState(null, '', window.location.pathname + window.location.search);
   }
   try { return localStorage.getItem(TOKEN_KEY); } catch { return null; }
+}
+
+export function adoptSessionFromHash(hash: string): void {
+  const m = /[#&]s=([A-Za-z0-9]+)/.exec(hash);
+  if (m) setActive(m[1]);
 }
 
 export function setToken(token: string): void {
@@ -102,7 +124,35 @@ function token(): string | null {
   try { return localStorage.getItem(TOKEN_KEY); } catch { return null; }
 }
 
-// ---- connection -------------------------------------------------------------
+function setActive(id: string | null): void {
+  if (activeId === id) return;
+  activeId = id;
+  try { if (id) localStorage.setItem(ACTIVE_KEY, id); } catch { /* ignore */ }
+  for (const h of activeHandlers) h(id);
+}
+
+/** Picks an active session when none is set or the set one is gone: the
+ * remembered one if it is back, else the oldest. */
+function ensureActive(): void {
+  if (activeId && sessions.has(activeId)) return;
+  let remembered: string | null = null;
+  try { remembered = localStorage.getItem(ACTIVE_KEY); } catch { /* ignore */ }
+  if (remembered && sessions.has(remembered)) { setActive(remembered); return; }
+  const list = sessionList();
+  setActive(list.length ? list[0].id : null);
+}
+
+function sessionList(): SessionState[] {
+  return [...sessions.values()].sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+}
+
+function emitSessions(): void {
+  ensureActive();
+  const list = sessionList();
+  for (const h of sessionsHandlers) h(list);
+}
+
+// ---- connection --------------------------------------------------------------
 
 function setStatus(s: Status): void {
   if (status === s) return;
@@ -127,7 +177,7 @@ function open(): void {
   }
   ws.onopen = () => {
     backoff = 1000;
-    send({ type: 'hello', token: t, since: lastSeq, client: CLIENT });
+    send({ type: 'hello', token: t, since: { ...lastSeq }, client: CLIENT });
     setStatus('replaying');
   };
   ws.onmessage = (ev) => {
@@ -159,32 +209,75 @@ function scheduleReconnect(): void {
   backoff = Math.min(backoff * 2, 15000);
 }
 
+function upsertSessions(list: SessionState[]): void {
+  const seen = new Set<string>();
+  for (const s of list) {
+    seen.add(s.id);
+    const prev = sessions.get(s.id);
+    // Keep turn and pending as the frames left them: the list is about
+    // identity, and the frames are newer than any list the leader sends.
+    sessions.set(s.id, prev ? { ...s, turn: prev.turn, pending: prev.pending } : s);
+  }
+  for (const id of [...sessions.keys()]) if (!seen.has(id)) sessions.delete(id);
+  emitSessions();
+}
+
 function handle(f: Frame): void {
-  if (typeof f.seq === 'number' && f.seq > lastSeq) lastSeq = f.seq;
+  const sid = typeof f.session === 'string' ? f.session : '';
+  if (sid && typeof f.seq === 'number' && f.seq > (lastSeq[sid] ?? 0)) lastSeq[sid] = f.seq;
+  const sess = sid ? sessions.get(sid) : undefined;
+
   switch (f.type) {
     case 'snapshot': {
       snapshot = f as unknown as Snapshot;
-      for (const h of snapshotHandlers) h(snapshot);
-      for (const h of turnHandlers) h(snapshot.turn);
-      if (snapshot.pending && snapshot.pending.method) {
-        for (const h of requestHandlers) h(snapshot.pending.method, snapshot.pending.params, snapshot.pending.id ?? null);
+      // The snapshot is the truth for state; replay that follows is older.
+      sessions.clear();
+      for (const s of snapshot.sessions ?? []) sessions.set(s.id, s);
+      emitSessions();
+      for (const s of snapshot.sessions ?? []) {
+        if (s.pending && s.pending.method) {
+          for (const h of requestHandlers) h(s.id, s.pending.method, s.pending.params, s.pending.id ?? null);
+        }
       }
       break;
     }
     case 'live':
-      // The replay is older than the snapshot; the snapshot's turn state is
-      // the truth once replay has run.
-      if (snapshot) for (const h of turnHandlers) h(snapshot.turn);
+      // Replayed turn frames may have moved state backwards; the snapshot
+      // said where each session really is.
+      if (snapshot) {
+        for (const s of snapshot.sessions ?? []) {
+          const cur = sessions.get(s.id);
+          if (cur) sessions.set(s.id, { ...cur, turn: s.turn, pending: s.pending });
+        }
+        emitSessions();
+      }
       setStatus('live');
+      break;
+    case 'sessions':
+      upsertSessions((f.sessions as SessionState[]) ?? []);
+      break;
+    case 'session':
+      if (sess) {
+        sessions.set(sid, {
+          ...sess,
+          acpSessionId: String(f.acpSessionId ?? sess.acpSessionId),
+          model: String(f.model ?? sess.model),
+          cwd: String(f.cwd ?? sess.cwd),
+          name: String(f.name ?? sess.name),
+          branch: (f.branch as string | undefined) ?? sess.branch,
+        });
+        emitSessions();
+      }
       break;
     case 'acp': {
       const msg = f.msg as JsonRpcRequest | undefined;
       if (!msg) break;
       if (msg.method === 'session/update') {
         const params = msg.params as { update?: SessionUpdate } | undefined;
-        if (params?.update) for (const h of updateHandlers) h(params.update);
+        if (params?.update) for (const h of updateHandlers) h(sid, params.update);
       } else if (msg.id !== undefined && msg.id !== null && msg.method) {
-        for (const h of requestHandlers) h(msg.method, msg.params, msg.id);
+        if (sess) { sessions.set(sid, { ...sess, pending: msg }); emitSessions(); }
+        for (const h of requestHandlers) h(sid, msg.method, msg.params, msg.id);
       }
       break;
     }
@@ -195,21 +288,15 @@ function handle(f: Frame): void {
         elapsed: f.elapsed as number | undefined,
         startedAt: f.state === 'started' ? new Date().toISOString() : undefined,
       };
-      if (snapshot) snapshot.turn = t;
-      for (const h of turnHandlers) h(t);
+      if (sess) { sessions.set(sid, { ...sess, turn: t, pending: t.active ? sess.pending : null }); emitSessions(); }
       break;
     }
     case 'user':
-      for (const h of userHandlers) h(String(f.text ?? ''), String(f.origin ?? 'tui'));
+      for (const h of userHandlers) h(sid, String(f.text ?? ''), String(f.origin ?? 'tui'));
       break;
     case 'request.closed':
-      for (const h of closedHandlers) h(f.id, String(f.by ?? ''));
-      break;
-    case 'session':
-      if (snapshot) {
-        snapshot = { ...snapshot, sessionId: String(f.sessionId ?? ''), model: String(f.model ?? ''), cwd: String(f.cwd ?? ''), branch: f.branch as string | undefined };
-        for (const h of snapshotHandlers) h(snapshot);
-      }
+      if (sess) { sessions.set(sid, { ...sess, pending: null }); emitSessions(); }
+      for (const h of closedHandlers) h(sid, f.id, String(f.by ?? ''));
       break;
     case 'error':
       for (const h of errorHandlers) h(String(f.message ?? 'error'));
@@ -219,7 +306,7 @@ function handle(f: Frame): void {
       break;
     case 'resync':
       // We fell behind; the hub closes after this and we reconnect with
-      // lastSeq, which asks only for what we missed.
+      // the per-session sequence numbers, asking only for what we missed.
       break;
     default:
       break;
@@ -241,9 +328,12 @@ export const remote = {
     backoff = 1000;
     open();
   },
-  prompt(text: string): void { send({ type: 'prompt', text }); },
-  cancel(): void { send({ type: 'cancel' }); },
-  respond(id: number | string | null, result: unknown): void { send({ type: 'respond', id, result }); },
+  setActive(id: string): void { if (sessions.has(id)) setActive(id); },
+  get activeId(): string | null { return activeId; },
+  get sessions(): SessionState[] { return sessionList(); },
+  prompt(text: string, session = activeId): void { send({ type: 'prompt', session, text }); },
+  cancel(session = activeId): void { send({ type: 'cancel', session }); },
+  respond(id: number | string | null, result: unknown, session = activeId): void { send({ type: 'respond', session, id, result }); },
   pushSubscribe(subscription: unknown): void { send({ type: 'push.subscribe', subscription }); },
   pushUnsubscribe(endpoint: string): void { send({ type: 'push.unsubscribe', endpoint }); },
   pushTest(): void { send({ type: 'push.test' }); },
@@ -253,26 +343,28 @@ export const remote = {
   onRequest(h: RequestHandler) { requestHandlers.add(h); return () => requestHandlers.delete(h); },
   onRequestClosed(h: ClosedHandler) { closedHandlers.add(h); return () => closedHandlers.delete(h); },
   onUser(h: UserHandler) { userHandlers.add(h); return () => userHandlers.delete(h); },
-  onTurn(h: TurnHandler) { turnHandlers.add(h); return () => turnHandlers.delete(h); },
-  onSnapshot(h: SnapshotHandler) { snapshotHandlers.add(h); return () => snapshotHandlers.delete(h); },
+  onSessions(h: SessionsHandler) { sessionsHandlers.add(h); return () => sessionsHandlers.delete(h); },
+  onActive(h: ActiveHandler) { activeHandlers.add(h); return () => activeHandlers.delete(h); },
   onStatus(h: StatusHandler) { statusHandlers.add(h); return () => statusHandlers.delete(h); },
   onError(h: ErrorHandler) { errorHandlers.add(h); return () => errorHandlers.delete(h); },
   onPushOk(h: PushOkHandler) { pushOkHandlers.add(h); return () => pushOkHandlers.delete(h); },
 };
 
-/** React view of the connection: status, snapshot and turn. */
+/** React view of the connection: status, host, the session list and which
+ * one is active. */
 export function useRemote() {
   const [st, setSt] = useState<Status>(status);
+  const [list, setList] = useState<SessionState[]>(sessionList());
+  const [active, setActiveState] = useState<string | null>(activeId);
   const [snap, setSnap] = useState<Snapshot | null>(snapshot);
-  const [turn, setTurn] = useState<Turn>(snapshot?.turn ?? { active: false });
 
   useEffect(() => {
-    const offStatus = remote.onStatus(setSt);
-    const offSnap = remote.onSnapshot((s) => setSnap({ ...s }));
-    const offTurn = remote.onTurn((t) => setTurn({ ...t }));
+    const offStatus = remote.onStatus((s) => { setSt(s); setSnap(snapshot); });
+    const offSessions = remote.onSessions((l) => { setList(l); setSnap(snapshot); });
+    const offActive = remote.onActive(setActiveState);
     remote.connect();
-    return () => { offStatus(); offSnap(); offTurn(); };
+    return () => { offStatus(); offSessions(); offActive(); };
   }, []);
 
-  return { status: st, snapshot: snap, turn };
+  return { status: st, sessions: list, activeId: active, host: snap?.host ?? '', vapidPublicKey: snap?.vapidPublicKey ?? '' };
 }

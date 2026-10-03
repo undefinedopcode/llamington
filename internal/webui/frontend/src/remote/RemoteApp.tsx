@@ -1,26 +1,23 @@
-// RemoteApp: the phone's single screen for Llamington Remote.
+// RemoteApp: the phone's screen for Llamington Remote.
 //
-// Header with the session and turn state, the transcript, a composer, and a
-// bottom sheet whenever the agent is waiting on a decision. The transcript
-// reducer, markdown renderer and dialog components are the web UI's own; what
-// is new here is the envelope protocol (useRemote) and the mobile layout.
+// One machine, several terminals: the header carries a switcher with one
+// chip per session, and each session keeps its own transcript, composer and
+// sheet in a SessionView that stays mounted while hidden, so switching back
+// shows what was there without a replay. The transcript reducer, markdown
+// renderer and dialog components are the web UI's own; what is new here is
+// the envelope protocol (useRemote) and the mobile layout.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Message } from '../components/Message';
 import { PermissionDialog, QuestionDialog } from '../components/Dialogs';
 import { useMessages, nextId } from '../useMessages';
 import type { RequestPermissionRequest, AskUserQuestionRequest } from '../types';
-import { adoptPairingToken, remote, setToken, useRemote } from './useRemote';
+import { adoptPairingToken, adoptSessionFromHash, remote, setToken, useRemote, type SessionState } from './useRemote';
 import {
   currentPushState, currentSubscription, disablePush, enablePush,
   onInstallAvailable, promptInstall, type PushState,
 } from './push';
 import './remote.css';
-
-function basename(p: string): string {
-  const parts = p.replace(/\/+$/, '').split('/');
-  return parts[parts.length - 1] || p;
-}
 
 function fmtElapsed(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -47,54 +44,40 @@ const STATUS_LABEL: Record<string, string> = {
 export default function RemoteApp() {
   // Adopt a token from the pairing link before the connection hook runs.
   const [paired, setPaired] = useState<boolean>(() => !!adoptPairingToken());
-  const { status, snapshot, turn } = useRemote();
-  const { messages, setMessages, handleUpdate, toggleTool, plan } = useMessages();
-  const [input, setInput] = useState('');
+  const { status, sessions, activeId, host, vapidPublicKey } = useRemote();
   const [toast, setToast] = useState<string | null>(null);
-  const [permission, setPermission] = useState<{ id: number | string | null; req: RequestPermissionRequest } | null>(null);
-  const [question, setQuestion] = useState<{ id: number | string | null; req: AskUserQuestionRequest } | null>(null);
-  const [now, setNow] = useState(Date.now());
   const [push, setPush] = useState<PushState>('off');
   const [canInstall, setCanInstall] = useState(false);
-  const chatRef = useRef<HTMLDivElement>(null);
+  const [now, setNow] = useState(Date.now());
 
-  // Transcript, requests and envelope events.
+  const active = sessions.find(s => s.id === activeId) ?? null;
+  const live = status === 'live';
+
   useEffect(() => {
-    const offUpdate = remote.onUpdate(handleUpdate);
-    // Prompts from either keyboard appear here; the phone's own are not
-    // added locally, they come back as a user frame like everything else.
-    const offUser = remote.onUser((text) => {
-      setMessages(prev => [...prev, { id: nextId(), role: 'user', content: text, timestamp: Date.now() }]);
-    });
-    const offReq = remote.onRequest((method, params, id) => {
-      if (method === 'session/request_permission') {
-        setPermission({ id, req: params as RequestPermissionRequest });
-      } else if (method === 'session/ask_user_question') {
-        setQuestion({ id, req: params as AskUserQuestionRequest });
-      }
-    });
-    const offClosed = remote.onRequestClosed((_id, by) => {
-      setPermission(null);
-      setQuestion(null);
-      if (by === 'tui') setToast('Answered in the terminal');
-    });
     const offErr = remote.onError(setToast);
     const offPush = remote.onPushOk((subscribed, _count, sent) => {
       if (sent !== undefined) setToast(sent > 0 ? 'Test notification sent' : 'No phone is subscribed');
       else setToast(subscribed ? 'Notifications on' : 'Notifications off');
       setPush(subscribed ? 'on' : 'off');
     });
-    return () => { offUpdate(); offUser(); offReq(); offClosed(); offErr(); offPush(); };
-  }, [handleUpdate, setMessages]);
+    return () => { offErr(); offPush(); };
+  }, []);
 
-  // Notification state, the install prompt, and pushes that arrive while
-  // the app is on screen (the worker hands those to the page instead).
+  // Notification state, the install prompt, and messages from the worker:
+  // a push that arrived while the app was on screen, or a tapped
+  // notification naming the session to show.
   useEffect(() => {
     currentPushState().then(setPush);
     const offInstall = onInstallAvailable(setCanInstall);
     const onMessage = (e: MessageEvent) => {
-      const d = e.data as { type?: string; data?: { title?: string; body?: string } } | undefined;
-      if (d?.type === 'push' && d.data?.title) setToast(d.data.body ? `${d.data.title}: ${d.data.body}` : d.data.title);
+      const d = e.data as { type?: string; url?: string; data?: { title?: string; body?: string; session?: string } } | undefined;
+      if (d?.type === 'push' && d.data?.title) {
+        setToast(d.data.body ? `${d.data.title}: ${d.data.body}` : d.data.title);
+        if (d.data.session) remote.setActive(d.data.session);
+      } else if (d?.type === 'open' && d.url) {
+        const i = d.url.indexOf('#');
+        if (i >= 0) adoptSessionFromHash(d.url.slice(i));
+      }
     };
     navigator.serviceWorker?.addEventListener('message', onMessage);
     return () => { offInstall(); navigator.serviceWorker?.removeEventListener('message', onMessage); };
@@ -108,6 +91,20 @@ export default function RemoteApp() {
     currentSubscription().then(sub => { if (sub) remote.pushSubscribe(sub.toJSON()); });
   }, [status]);
 
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 3500);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  // Elapsed clock while the active session's turn runs.
+  const turnActive = active?.turn.active ?? false;
+  useEffect(() => {
+    if (!turnActive) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [turnActive]);
+
   const togglePush = useCallback(async () => {
     try {
       if (push === 'on') {
@@ -115,7 +112,7 @@ export default function RemoteApp() {
         if (endpoint) remote.pushUnsubscribe(endpoint);
         setPush('off');
       } else if (push === 'off') {
-        const sub = await enablePush(snapshot?.vapidPublicKey ?? '');
+        const sub = await enablePush(vapidPublicKey);
         remote.pushSubscribe(sub);
       } else if (push === 'needs-install') {
         setToast('Add this page to your Home Screen first (Share → Add to Home Screen), then open it from there.');
@@ -125,58 +122,25 @@ export default function RemoteApp() {
     } catch (e) {
       setToast((e as Error).message);
     }
-  }, [push, snapshot?.vapidPublicKey]);
-
-  // A reconnect replays from the last seen frame, so the transcript keeps
-  // growing; nothing to clear.
-
-  useEffect(() => {
-    if (!toast) return;
-    const t = setTimeout(() => setToast(null), 3500);
-    return () => clearTimeout(t);
-  }, [toast]);
-
-  // Elapsed clock while a turn runs.
-  useEffect(() => {
-    if (!turn.active) return;
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, [turn.active]);
-
-  // Follow the stream.
-  useEffect(() => {
-    const el = chatRef.current;
-    if (!el) return;
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 160;
-    if (nearBottom) el.scrollTop = el.scrollHeight;
-  }, [messages]);
-
-  const sendPrompt = useCallback(() => {
-    const text = input.trim();
-    if (!text || turn.active || status !== 'live') return;
-    remote.prompt(text);
-    setInput('');
-  }, [input, turn.active, status]);
+  }, [push, vapidPublicKey]);
 
   if (!paired || status === 'pairing') {
     return <PairScreen onPaired={() => { setPaired(true); remote.reconnect(); }} toast={toast} />;
   }
 
-  const startedAt = turn.startedAt ? new Date(turn.startedAt).getTime() : now;
-  const planDone = plan ? plan.steps.filter(s => s.status === 'completed').length : 0;
-  const live = status === 'live';
+  const startedAt = active?.turn.startedAt ? new Date(active.turn.startedAt).getTime() : now;
 
   return (
     <div className={`remote status-${status}`}>
       <header className="remote-head">
         <div className="remote-title">
-          <span className="remote-model">{snapshot?.model || 'Llamington'}</span>
+          <span className="remote-model">{active?.model || 'Llamington'}</span>
           <span className="remote-sep">·</span>
-          <span className="remote-cwd" title={snapshot?.cwd}>{snapshot ? basename(snapshot.cwd) : ''}</span>
-          {snapshot?.branch && <span className="remote-branch">{snapshot.branch}</span>}
+          <span className="remote-cwd" title={active?.cwd}>{active?.name ?? ''}</span>
+          {active?.branch && <span className="remote-branch">{active.branch}</span>}
         </div>
         <div className="remote-state">
-          {turn.active ? (
+          {turnActive ? (
             <>
               <span className="remote-dot running" aria-hidden />
               <span>Turn running · {fmtElapsed(now - startedAt)}</span>
@@ -185,11 +149,32 @@ export default function RemoteApp() {
           ) : (
             <>
               <span className={`remote-dot ${live ? 'live' : 'off'}`} aria-hidden />
-              <span>{STATUS_LABEL[status] ?? status}{!turn.active && turn.stopReason ? ` · last turn: ${turn.stopReason}` : ''}</span>
-              {snapshot?.host && <span className="remote-host">{snapshot.host}</span>}
+              <span>
+                {STATUS_LABEL[status] ?? status}
+                {active?.turn.stopReason ? ` · last turn: ${active.turn.stopReason}` : ''}
+              </span>
+              {host && <span className="remote-host">{host}</span>}
             </>
           )}
         </div>
+        {sessions.length > 1 && (
+          <div className="remote-switcher" role="tablist" aria-label="Sessions">
+            {sessions.map(s => (
+              <button
+                key={s.id}
+                role="tab"
+                aria-selected={s.id === activeId}
+                className={`remote-chip${s.id === activeId ? ' active' : ''}`}
+                onClick={() => remote.setActive(s.id)}
+                title={s.cwd}
+              >
+                {s.turn.active && <span className="remote-dot running" aria-hidden />}
+                {s.name || s.id}
+                {s.pending && <span className="remote-badge" aria-label="needs an answer">!</span>}
+              </button>
+            ))}
+          </div>
+        )}
         <div className="remote-tools">
           <button
             className={`remote-bell ${push}`}
@@ -207,18 +192,86 @@ export default function RemoteApp() {
             <button className="remote-link" onClick={() => promptInstall()}>Install app</button>
           )}
         </div>
-        {plan && (
+        {active?.plan && (
           <div className="remote-plan">
-            <span className="remote-plan-title">{plan.title}</span>
-            <span className="remote-plan-count">{planDone}/{plan.steps.length}</span>
+            <span className="remote-plan-title">{active.plan.title}</span>
+            <span className="remote-plan-count">
+              {active.plan.steps.filter(s => s.status === 'completed').length}/{active.plan.steps.length}
+            </span>
           </div>
         )}
       </header>
 
-      <div className="chat remote-chat" ref={chatRef} aria-live="polite">
+      {sessions.length === 0 && (
+        <div className="remote-empty">
+          {live ? 'No llamington session is running on this machine right now.' : 'Connecting to the machine…'}
+        </div>
+      )}
+      {sessions.map(s => (
+        <SessionView key={s.id} session={s} active={s.id === activeId} live={live} onToast={setToast} />
+      ))}
+
+      {toast && <div className="remote-toast" role="status">{toast}</div>}
+    </div>
+  );
+}
+
+// SessionView is one terminal's transcript, composer and sheet. It stays
+// mounted while hidden so its transcript survives switching.
+function SessionView({ session, active, live, onToast }: {
+  session: SessionState; active: boolean; live: boolean; onToast: (t: string) => void;
+}) {
+  const { messages, setMessages, handleUpdate, toggleTool } = useMessages();
+  const [input, setInput] = useState('');
+  const [permission, setPermission] = useState<{ id: number | string | null; req: RequestPermissionRequest } | null>(null);
+  const [question, setQuestion] = useState<{ id: number | string | null; req: AskUserQuestionRequest } | null>(null);
+  const chatRef = useRef<HTMLDivElement>(null);
+  const id = session.id;
+
+  useEffect(() => {
+    const offUpdate = remote.onUpdate((sid, u) => { if (sid === id) handleUpdate(u); });
+    // Prompts from either keyboard appear here; the phone's own are not
+    // added locally, they come back as a user frame like everything else.
+    const offUser = remote.onUser((sid, text) => {
+      if (sid !== id) return;
+      setMessages(prev => [...prev, { id: nextId(), role: 'user', content: text, timestamp: Date.now() }]);
+    });
+    const offReq = remote.onRequest((sid, method, params, rid) => {
+      if (sid !== id) return;
+      if (method === 'session/request_permission') setPermission({ id: rid, req: params as RequestPermissionRequest });
+      else if (method === 'session/ask_user_question') setQuestion({ id: rid, req: params as AskUserQuestionRequest });
+    });
+    const offClosed = remote.onRequestClosed((sid, _rid, by) => {
+      if (sid !== id) return;
+      setPermission(null);
+      setQuestion(null);
+      if (by === 'tui') onToast(`Answered in the terminal (${session.name})`);
+    });
+    return () => { offUpdate(); offUser(); offReq(); offClosed(); };
+  }, [id, handleUpdate, setMessages, onToast, session.name]);
+
+  // Follow the stream.
+  useEffect(() => {
+    const el = chatRef.current;
+    if (!el || !active) return;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 160;
+    if (nearBottom) el.scrollTop = el.scrollHeight;
+  }, [messages, active]);
+
+  const turnActive = session.turn.active;
+  const sendPrompt = useCallback(() => {
+    const text = input.trim();
+    if (!text || turnActive || !live) return;
+    remote.prompt(text, id);
+    setInput('');
+  }, [input, turnActive, live, id]);
+
+  return (
+    <div className="remote-view" hidden={!active}>
+      <div className="chat remote-chat" ref={chatRef} aria-live={active ? 'polite' : 'off'}>
         {messages.length === 0 && (
           <div className="remote-empty">
-            {status === 'live' ? 'Nothing yet this session. What happens in the terminal shows up here.' : 'Connecting to the session…'}
+            {live ? 'Nothing yet in this session. What happens in the terminal shows up here.' : 'Connecting to the session…'}
           </div>
         )}
         {messages.map((msg, i) => (
@@ -228,43 +281,41 @@ export default function RemoteApp() {
 
       <div className="remote-composer">
         <textarea
-          id="remote-input"
+          id={`remote-input-${id}`}
           value={input}
           onChange={e => setInput(e.target.value)}
-          placeholder={turn.active ? 'A turn is running' : live ? 'Message Llamington' : 'Reconnecting…'}
-          disabled={turn.active || !live}
+          placeholder={turnActive ? 'A turn is running' : live ? `Message ${session.name || 'Llamington'}` : 'Reconnecting…'}
+          disabled={turnActive || !live}
           rows={1}
           enterKeyHint="send"
         />
-        <button className="remote-send" onClick={sendPrompt} disabled={!input.trim() || turn.active || !live}>Send</button>
+        <button className="remote-send" onClick={sendPrompt} disabled={!input.trim() || turnActive || !live}>Send</button>
       </div>
 
-      {toast && <div className="remote-toast" role="status">{toast}</div>}
-
-      {permission && (
+      {active && permission && (
         <PermissionDialog
           toolName={permission.req.toolCall.title || permission.req.toolCall.name}
           rawInput={permission.req.toolCall.rawInput}
           options={permission.req.options}
           onRespond={(optionId) => {
-            remote.respond(permission.id, { outcome: { type: 'selected', optionId } });
+            remote.respond(permission.id, { outcome: { type: 'selected', optionId } }, id);
             setPermission(null);
           }}
           onCancel={() => {
-            remote.respond(permission.id, { outcome: { type: 'cancelled' } });
+            remote.respond(permission.id, { outcome: { type: 'cancelled' } }, id);
             setPermission(null);
           }}
         />
       )}
-      {question && (
+      {active && question && (
         <QuestionDialog
           questions={question.req.questions}
           onRespond={(answers) => {
-            remote.respond(question.id, { answers });
+            remote.respond(question.id, { answers }, id);
             setQuestion(null);
           }}
           onCancel={() => {
-            remote.respond(question.id, { cancelled: true });
+            remote.respond(question.id, { cancelled: true }, id);
             setQuestion(null);
           }}
         />

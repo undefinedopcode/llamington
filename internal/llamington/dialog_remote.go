@@ -88,16 +88,28 @@ func (d *RemoteDialog) Render(m Model) string {
 
 	hub := m.remote
 	cfg := hub.Config()
-	if hub.Running() {
-		b.WriteString("  " + m.styles.StatusLabel.Render("Listening") + "  " + hub.Addr() + "\n")
+	switch hub.Role() {
+	case remote.RoleFollower:
+		b.WriteString("  " + m.styles.StatusLabel.Render("Following") + "  another terminal leads on " + hub.Addr() + "\n")
+		b.WriteString("  " + m.styles.ToolSummary.Render("This session appears in the phone's list alongside the leader's.") + "\n")
+		b.WriteString("  " + m.styles.ToolSummary.Render("If the leader closes, this terminal takes over the port by itself.") + "\n")
+	case remote.RoleLeader:
+		b.WriteString("  " + m.styles.StatusLabel.Render("Leading") + "  " + hub.Addr() + "\n")
+		if n := len(hub.Sessions()); n > 1 {
+			b.WriteString(fmt.Sprintf("  Serving %d sessions on this machine:", n))
+			for _, s := range hub.Sessions() {
+				b.WriteString(" " + s.Name)
+			}
+			b.WriteString("\n")
+		}
 		if cfg.PublicURL != "" {
 			b.WriteString("  " + m.styles.ToolSummary.Render("Phones open ") + cfg.Origin() + "\n")
 		} else {
 			b.WriteString("  " + m.styles.ToolSummary.Render("Phones open ") + cfg.Origin() + "\n")
 			b.WriteString("  " + m.styles.ToolSummary.Render("Set remote.publicUrl when tailscale serve fronts this port.") + "\n")
 		}
-	} else {
-		b.WriteString("  " + m.styles.ErrorStyle.Render("Not listening") + "  press o to start on " + cfg.ListenAddr() + "\n")
+	default:
+		b.WriteString("  " + m.styles.ErrorStyle.Render("Off") + "  press o to join on " + cfg.ListenAddr() + "\n")
 	}
 	switch n := hub.Clients(); n {
 	case 0:
@@ -108,6 +120,8 @@ func (d *RemoteDialog) Render(m Model) string {
 		b.WriteString(fmt.Sprintf("  %d phones connected.\n", n))
 	}
 	switch n := hub.PushSubscriptions(); n {
+	case -1:
+		b.WriteString("  " + m.styles.ToolSummary.Render("Notifications are managed by the leader's terminal.") + "\n")
 	case 0:
 		b.WriteString("  " + m.styles.ToolSummary.Render("Notifications: no phone has turned them on yet (the bell in the app).") + "\n")
 	case 1:

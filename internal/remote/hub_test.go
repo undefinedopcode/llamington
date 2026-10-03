@@ -67,7 +67,21 @@ func (p *phone) read() map[string]any {
 }
 
 func (p *phone) hello(h *Hub, since uint64) {
-	p.send(map[string]any{"type": "hello", "token": h.Token(), "since": since, "client": "test"})
+	sinceMap := map[string]uint64{}
+	if since > 0 {
+		sinceMap[h.SessionID()] = since
+	}
+	p.send(map[string]any{"type": "hello", "token": h.Token(), "since": sinceMap, "client": "test"})
+}
+
+// firstSession returns the first session of a snapshot frame.
+func firstSession(t *testing.T, snap map[string]any) map[string]any {
+	t.Helper()
+	sessions, _ := snap["sessions"].([]any)
+	if len(sessions) == 0 {
+		t.Fatalf("snapshot has no sessions: %v", snap)
+	}
+	return sessions[0].(map[string]any)
 }
 
 // readUntil reads frames until one of the given type arrives.
@@ -106,11 +120,15 @@ func TestHelloGetsSnapshotReplayThenLive(t *testing.T) {
 	p.hello(h, 0)
 
 	snap := p.read()
-	if snap["type"] != "snapshot" || snap["model"] != "qwen" || snap["sessionId"] != "s1" {
+	if snap["type"] != "snapshot" {
 		t.Fatalf("first frame = %v, want the snapshot", snap)
 	}
-	if turn, _ := snap["turn"].(map[string]any); turn["active"] != true {
-		t.Errorf("snapshot turn = %v, want active", snap["turn"])
+	sess := firstSession(t, snap)
+	if sess["model"] != "qwen" || sess["acpSessionId"] != "s1" || sess["name"] != "proj" {
+		t.Errorf("snapshot session = %v", sess)
+	}
+	if turn, _ := sess["turn"].(map[string]any); turn["active"] != true {
+		t.Errorf("snapshot turn = %v, want active", sess["turn"])
 	}
 
 	var types []string
@@ -204,7 +222,7 @@ func TestRespondMatchesPendingRequest(t *testing.T) {
 	p := dial(t, h)
 	p.hello(h, 0)
 	snap := p.read()
-	if snap["pending"] == nil {
+	if firstSession(t, snap)["pending"] == nil {
 		t.Fatal("snapshot has no pending request")
 	}
 	p.readUntil("live")

@@ -74,7 +74,7 @@ func phoneSubscription(t *testing.T, endpoint string) PushSubscription {
 func pushHub(t *testing.T, svc *fakePushService) *Hub {
 	t.Helper()
 	h := testHub(t)
-	h.pushClient = svc.srv.Client()
+	h.leader.pushClient = svc.srv.Client()
 	h.SetPushPolicy(PushPolicy{TurnEnd: true, AskQuestion: true, PermissionRequest: true})
 	return h
 }
@@ -134,7 +134,7 @@ func TestSubscribeOverSocketStoresSubscription(t *testing.T) {
 func TestRequestAndTurnEndPush(t *testing.T) {
 	svc := newFakePushService(t)
 	h := pushHub(t, svc)
-	if err := h.addPushSubscription(phoneSubscription(t, svc.srv.URL+"/send/1")); err != nil {
+	if err := h.leader.addPushSubscription(phoneSubscription(t, svc.srv.URL+"/send/1")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -169,7 +169,7 @@ func TestPushPolicyOffIsSilent(t *testing.T) {
 	svc := newFakePushService(t)
 	h := pushHub(t, svc)
 	h.SetPushPolicy(PushPolicy{})
-	_ = h.addPushSubscription(phoneSubscription(t, svc.srv.URL+"/send/1"))
+	_ = h.leader.addPushSubscription(phoneSubscription(t, svc.srv.URL+"/send/1"))
 	h.Tee(json.RawMessage(`{"jsonrpc":"2.0","id":5,"method":"session/ask_user_question","params":{"sessionId":"s","questions":[{"question":"Which?","header":"Pick","options":[]}]}}`))
 	h.TurnStarted()
 	h.TurnEnded("end_turn")
@@ -183,7 +183,7 @@ func TestExpiredSubscriptionIsForgotten(t *testing.T) {
 	svc := newFakePushService(t)
 	svc.status.Store(http.StatusGone)
 	h := pushHub(t, svc)
-	_ = h.addPushSubscription(phoneSubscription(t, svc.srv.URL+"/send/dead"))
+	_ = h.leader.addPushSubscription(phoneSubscription(t, svc.srv.URL+"/send/dead"))
 
 	n, err := h.TestPush()
 	if n != 0 || err == nil {
@@ -197,7 +197,7 @@ func TestExpiredSubscriptionIsForgotten(t *testing.T) {
 func TestRotateForgetsSubscriptionsKeepsKeys(t *testing.T) {
 	svc := newFakePushService(t)
 	h := pushHub(t, svc)
-	_ = h.addPushSubscription(phoneSubscription(t, svc.srv.URL+"/send/1"))
+	_ = h.leader.addPushSubscription(phoneSubscription(t, svc.srv.URL+"/send/1"))
 	pub := h.VAPIDPublicKey()
 	if err := h.Rotate(); err != nil {
 		t.Fatal(err)

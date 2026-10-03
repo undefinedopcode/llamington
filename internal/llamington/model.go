@@ -908,6 +908,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case RemoteClientsMsg:
 		m.remoteClients = msg.N
 
+	case RemoteRoleMsg:
+		// Nothing to store: the hub reports its role when asked. The
+		// message exists so the frame repaints when the role changes.
+
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height

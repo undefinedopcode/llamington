@@ -204,3 +204,49 @@
   font-size: 16px;
 }
 .remote-pair-note { color: var(--warning, #d9a400); }
+
+/* Session switcher: one chip per terminal on the machine. */
+.remote-switcher {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+}
+.remote-switcher::-webkit-scrollbar { display: none; }
+.remote-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.35));
+  background: var(--bg);
+  color: var(--text-muted, #aaa);
+  font: inherit;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.remote-chip.active { border-color: var(--accent); color: var(--text); background: var(--bg-2); }
+.remote-chip .remote-dot { width: 7px; height: 7px; }
+.remote-badge {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--error);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+}
+.remote-view[hidden] { display: none; }
+.remote-view {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}

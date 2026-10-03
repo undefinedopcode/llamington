@@ -1,8 +1,11 @@
 package llamington
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -44,6 +47,18 @@ type RemoteClientsMsg struct{ N int }
 // the machine's remote; the view re-renders so /remote and the chip agree.
 type RemoteRoleMsg struct{ Role remote.Role }
 
+// RemoteWorkflowPollMsg is one tick of the workflow poll that feeds the
+// phone's workflow list. Gen matches the chain that scheduled it, so a stale
+// chain ends quietly when a newer one has taken over.
+type RemoteWorkflowPollMsg struct{ Gen int }
+
+// Poll cadence for the phone's workflow list: brisk while something runs,
+// relaxed otherwise. The poll only runs while a phone is attached.
+const (
+	remoteWorkflowPollBusy = 2 * time.Second
+	remoteWorkflowPollIdle = 10 * time.Second
+)
+
 // SetRemote attaches the hub: phone input is routed onto teaChan, and the
 // subscriber count feeds the status chip. The hub need not be running.
 func (m *Model) SetRemote(hub *remote.Hub) {
@@ -52,10 +67,30 @@ func (m *Model) SetRemote(hub *remote.Hub) {
 		return
 	}
 	ch := m.teaChan
+	// Workflow lookups answer from the store directly rather than through
+	// the model: the store is an in-memory map behind its own mutex, and the
+	// phone is waiting on the reply.
+	stores := m.stores
 	hub.SetCallbacks(remote.Callbacks{
 		Prompt:  func(text string) { ch <- RemotePromptMsg{Text: text} },
 		Cancel:  func() { ch <- RemoteCancelMsg{} },
 		Respond: func(id, result json.RawMessage) { ch <- RemoteAnswerMsg{ID: id, Result: result} },
+		WorkflowStatus: func(id string) (json.RawMessage, error) {
+			if stores.Workflows == nil {
+				return nil, errors.New("workflows are not available in this session")
+			}
+			inst, err := stores.Workflows.Status(context.Background(), id)
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(inst)
+		},
+		WorkflowCancel: func(id string) error {
+			if stores.Workflows == nil {
+				return errors.New("workflows are not available in this session")
+			}
+			return stores.Workflows.Cancel(context.Background(), id)
+		},
 	})
 	hub.OnClientsChanged = func(n int) { ch <- RemoteClientsMsg{N: n} }
 	hub.OnRoleChanged = func(r remote.Role) { ch <- RemoteRoleMsg{Role: r} }
@@ -153,6 +188,51 @@ func (m Model) handleRemotePrompt(msg RemotePromptMsg) (tea.Model, tea.Cmd) {
 	}
 	mm, cmd := m.submitPrompt(msg.Text, "remote")
 	return mm, tea.Batch(cmd, m.listenForMessages())
+}
+
+// syncRemoteWorkflows hands the current workflow list to the hub, which
+// tells the phones only if it changed. It reports whether any instance is
+// still running or paused, which sets the next poll's cadence.
+func (m *Model) syncRemoteWorkflows() (busy bool) {
+	if m.remote == nil || m.stores.Workflows == nil {
+		return false
+	}
+	summaries, err := m.stores.Workflows.List(context.Background())
+	if err != nil {
+		return false
+	}
+	list := make([]remote.WorkflowSummary, 0, len(summaries))
+	for _, s := range summaries {
+		status := string(s.Status)
+		if status == "running" || status == "paused" {
+			busy = true
+		}
+		list = append(list, remote.WorkflowSummary{
+			ID: s.ID, Definition: s.Definition, Status: status, CurrentState: s.CurrentState,
+			CreatedAt: s.CreatedAt, UpdatedAt: s.UpdatedAt,
+		})
+	}
+	m.remote.SetWorkflows(list)
+	return busy
+}
+
+// startRemoteWorkflowPoll begins (or restarts) the poll chain that keeps the
+// phone's workflow list current. It runs only while a phone is attached and
+// ends itself when the last one leaves.
+func (m *Model) startRemoteWorkflowPoll() tea.Cmd {
+	m.remoteWfPollGen++
+	m.remoteWfPolling = true
+	gen := m.remoteWfPollGen
+	return func() tea.Msg { return RemoteWorkflowPollMsg{Gen: gen} }
+}
+
+func (m *Model) scheduleRemoteWorkflowPoll(busy bool) tea.Cmd {
+	gen := m.remoteWfPollGen
+	d := remoteWorkflowPollIdle
+	if busy {
+		d = remoteWorkflowPollBusy
+	}
+	return tea.Tick(d, func(time.Time) tea.Msg { return RemoteWorkflowPollMsg{Gen: gen} })
 }
 
 // remoteStatusChip is the status row label while phones are attached.

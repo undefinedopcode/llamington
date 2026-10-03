@@ -250,3 +250,20 @@
   flex: 1;
   min-height: 0;
 }
+
+/* Workflow chip and the panel as a sheet. */
+.remote-wf {
+  margin-left: auto;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.35));
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+}
+.remote-wf.busy { border-color: var(--accent); color: var(--accent); }
+.remote .workflows-panel { max-height: 85dvh; }
+.workflow-cancel { margin-left: auto; }
+.workflow-cancel.armed { border-color: var(--error); color: var(--error); }

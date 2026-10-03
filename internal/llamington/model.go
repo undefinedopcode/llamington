@@ -161,6 +161,10 @@ type Model struct {
 	remote        *remote.Hub
 	remoteClients int
 	remoteDialog  *RemoteDialog
+	// Workflow poll for the phones: generation of the live chain, and whether
+	// one is running. See startRemoteWorkflowPoll.
+	remoteWfPollGen int
+	remoteWfPolling bool
 
 	// Model selection dialog (nil if not showing)
 	modelDialog *ModelDialog
@@ -907,6 +911,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case RemoteClientsMsg:
 		m.remoteClients = msg.N
+		// The first phone to attach starts the workflow poll; the chain
+		// stops itself once the last one leaves.
+		if msg.N > 0 && !m.remoteWfPolling {
+			cmds = append(cmds, m.startRemoteWorkflowPoll())
+		}
+
+	case RemoteWorkflowPollMsg:
+		if msg.Gen != m.remoteWfPollGen {
+			break
+		}
+		if m.remoteClients == 0 || m.remote == nil {
+			m.remoteWfPolling = false
+			break
+		}
+		busy := m.syncRemoteWorkflows()
+		cmds = append(cmds, m.scheduleRemoteWorkflowPoll(busy))
 
 	case RemoteRoleMsg:
 		// Nothing to store: the hub reports its role when asked. The

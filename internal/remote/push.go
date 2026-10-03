@@ -330,3 +330,35 @@ func fmtDuration(d time.Duration) string {
 func (l *leader) testPush() (int, error) {
 	return l.pushAll(pushPayload{Title: "Llamington Remote", Body: "Notifications are working.", URL: "/remote", Tag: "llamington-test"})
 }
+
+// pushWorkflowChanges buzzes when a workflow instance of a session reaches
+// a terminal status: it was running or paused in the previous state and is
+// succeeded, failed or cancelled now. It follows the turn-end switch, since
+// a finished workflow is the same kind of news as a finished turn.
+func (l *leader) pushWorkflowChanges(prev, next SessionState) {
+	l.mu.Lock()
+	policy := l.pushPolicy
+	l.mu.Unlock()
+	if !policy.TurnEnd || len(next.Workflows) == 0 {
+		return
+	}
+	was := map[string]string{}
+	for _, w := range prev.Workflows {
+		was[w.ID] = w.Status
+	}
+	for _, w := range next.Workflows {
+		old, known := was[w.ID]
+		live := old == "running" || old == "paused"
+		done := w.Status == "succeeded" || w.Status == "failed" || w.Status == "cancelled"
+		if !known || !live || !done {
+			continue
+		}
+		l.push(pushPayload{
+			Title:   "Workflow " + w.Status,
+			Body:    joinWhere(next.Name, w.Definition),
+			URL:     "/remote#s=" + next.ID,
+			Tag:     "llamington-wf-" + w.ID,
+			Session: next.ID,
+		})
+	}
+}

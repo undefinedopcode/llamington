@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Message } from '../components/Message';
 import { PermissionDialog, QuestionDialog } from '../components/Dialogs';
+import { WorkflowsPanel } from '../components/WorkflowsPanel';
 import { useMessages, nextId } from '../useMessages';
 import type { RequestPermissionRequest, AskUserQuestionRequest } from '../types';
 import { adoptPairingToken, adoptSessionFromHash, remote, setToken, useRemote, type SessionState } from './useRemote';
@@ -49,9 +50,39 @@ export default function RemoteApp() {
   const [push, setPush] = useState<PushState>('off');
   const [canInstall, setCanInstall] = useState(false);
   const [now, setNow] = useState(Date.now());
+  const [wfOpen, setWfOpen] = useState(false);
 
   const active = sessions.find(s => s.id === activeId) ?? null;
   const live = status === 'live';
+
+  // The workflow panel asks for its data through the web UI's call shape;
+  // here the list comes from the session state the hub keeps current and
+  // the detail from a round trip to that terminal. A ref keeps the panel's
+  // own refresh timer reading the newest list without re-creating it.
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const wfCall = useCallback(async (method: string, params?: unknown) => {
+    const s = activeRef.current;
+    if (!s) return { error: { message: 'no session' } };
+    if (method === 'workflow_list') return { result: { instances: s.workflows ?? [] } };
+    if (method === 'workflow_status') {
+      try {
+        const instance = await remote.workflowStatus(s.id, (params as { id: string }).id);
+        return { result: { instance } };
+      } catch (e) {
+        return { error: { message: (e as Error).message } };
+      }
+    }
+    return { error: { message: `unknown call ${method}` } };
+  }, []);
+  const wfCancel = useCallback(async (id: string) => {
+    const s = activeRef.current;
+    if (!s) return;
+    try { await remote.workflowCancel(s.id, id); setToast('Workflow cancelled'); }
+    catch (e) { setToast((e as Error).message); }
+  }, []);
+  const wfRunning = active?.workflows?.filter(w => w.status === 'running' || w.status === 'paused').length ?? 0;
+  const wfCount = active?.workflows?.length ?? 0;
 
   useEffect(() => {
     const offErr = remote.onError(setToast);
@@ -191,6 +222,11 @@ export default function RemoteApp() {
           {canInstall && (
             <button className="remote-link" onClick={() => promptInstall()}>Install app</button>
           )}
+          {wfCount > 0 && (
+            <button className={`remote-wf${wfRunning > 0 ? ' busy' : ''}`} onClick={() => setWfOpen(true)} title="Workflows in this session">
+              <span aria-hidden>⚙</span> {wfRunning > 0 ? `${wfRunning} running` : `${wfCount} workflow${wfCount === 1 ? '' : 's'}`}
+            </button>
+          )}
         </div>
         {active?.plan && (
           <div className="remote-plan">
@@ -212,6 +248,10 @@ export default function RemoteApp() {
       ))}
 
       {toast && <div className="remote-toast" role="status">{toast}</div>}
+
+      {wfOpen && active && (
+        <WorkflowsPanel wsCall={wfCall} onClose={() => setWfOpen(false)} onCancel={wfCancel} />
+      )}
     </div>
   );
 }

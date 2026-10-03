@@ -18,20 +18,33 @@ import (
 // stays here either way, so a leader handoff replays from each process's
 // own memory rather than from anything the old leader held.
 
+// WorkflowSummary is one workflow instance as the phone lists it. It mirrors
+// workflows.Summary field for field; the TUI converts so this package stays
+// free of the engine.
+type WorkflowSummary struct {
+	ID           string    `json:"id"`
+	Definition   string    `json:"definition"`
+	Status       string    `json:"status"`
+	CurrentState string    `json:"currentState"`
+	CreatedAt    time.Time `json:"createdAt"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+}
+
 // SessionState is what the phone is told about a session.
 type SessionState struct {
-	ID         string          `json:"id"`
-	Host       string          `json:"host"`
-	Cwd        string          `json:"cwd"`
-	Name       string          `json:"name"` // folder name, the label a phone shows
-	Model      string          `json:"model"`
-	Branch     string          `json:"branch,omitempty"`
-	ACPSession string          `json:"acpSessionId"`
-	Turn       Turn            `json:"turn"`
-	Pending    json.RawMessage `json:"pending,omitempty"` // the open request, as its JSON-RPC request frame
-	Plan       json.RawMessage `json:"plan,omitempty"`
-	Seq        uint64          `json:"seq"` // newest sequence number
-	StartedAt  time.Time       `json:"startedAt"`
+	ID         string            `json:"id"`
+	Host       string            `json:"host"`
+	Cwd        string            `json:"cwd"`
+	Name       string            `json:"name"` // folder name, the label a phone shows
+	Model      string            `json:"model"`
+	Branch     string            `json:"branch,omitempty"`
+	ACPSession string            `json:"acpSessionId"`
+	Turn       Turn              `json:"turn"`
+	Pending    json.RawMessage   `json:"pending,omitempty"` // the open request, as its JSON-RPC request frame
+	Plan       json.RawMessage   `json:"plan,omitempty"`
+	Workflows  []WorkflowSummary `json:"workflows,omitempty"` // this process's workflow instances, newest poll
+	Seq        uint64            `json:"seq"`                 // newest sequence number
+	StartedAt  time.Time         `json:"startedAt"`
 }
 
 // Turn mirrors the TUI's turn clock.
@@ -66,14 +79,21 @@ type Callbacks struct {
 	// JSON-RPC id as it appeared on the wire; result is the response body in
 	// ACP's shape (RequestPermissionResponse or AskUserQuestionResponse).
 	Respond func(id, result json.RawMessage)
+	// WorkflowStatus returns one workflow instance, as workflows.Instance
+	// marshals, for the phone's detail view. Called off the model's
+	// goroutine; the store's lookup is an in-memory read.
+	WorkflowStatus func(id string) (json.RawMessage, error)
+	// WorkflowCancel cancels a running or paused workflow instance.
+	WorkflowCancel func(id string) error
 }
 
 type Session struct {
-	mu    sync.Mutex
-	state SessionState
-	ring  []ringEntry
-	cb    Callbacks
-	sink  func(sessionFrame)
+	mu     sync.Mutex
+	state  SessionState
+	ring   []ringEntry
+	cb     Callbacks
+	sink   func(sessionFrame)
+	wfJSON string // last workflow list as sent, to emit only on change
 }
 
 func newSession(host string) *Session {
@@ -215,6 +235,28 @@ func (s *Session) turnEnded(stopReason string) {
 
 func (s *Session) userPrompt(text, origin string) {
 	s.event("user", map[string]any{"text": text, "origin": origin})
+}
+
+// setWorkflows records the latest poll of this process's workflow
+// instances and tells the phones only when something changed, so a quiet
+// poll adds nothing to the ring.
+func (s *Session) setWorkflows(list []WorkflowSummary) {
+	if list == nil {
+		list = []WorkflowSummary{}
+	}
+	enc, err := json.Marshal(list)
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	if string(enc) == s.wfJSON {
+		s.mu.Unlock()
+		return
+	}
+	s.wfJSON = string(enc)
+	s.state.Workflows = list
+	s.mu.Unlock()
+	s.event("workflows", map[string]any{"workflows": list})
 }
 
 func (s *Session) requestClosed(id json.RawMessage, by string) {

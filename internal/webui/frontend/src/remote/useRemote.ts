@@ -11,7 +11,7 @@
 // stable API object, and handler sets so several components can subscribe.
 
 import { useEffect, useState } from 'react';
-import type { SessionUpdate } from '../types';
+import type { SessionUpdate, WorkflowInstance, WorkflowSummary } from '../types';
 
 const TOKEN_KEY = 'llamington.remote.token';
 const ACTIVE_KEY = 'llamington.remote.active';
@@ -42,6 +42,7 @@ export interface SessionState {
   turn: Turn;
   pending?: JsonRpcRequest | null;
   plan?: { title: string; steps: { id: string; title: string; status: string }[] } | null;
+  workflows?: WorkflowSummary[];
   seq: number;
   startedAt: string;
 }
@@ -79,6 +80,10 @@ const activeHandlers = new Set<ActiveHandler>();
 
 let ws: WebSocket | null = null;
 let status: Status = 'pairing';
+// Requests waiting on a session's answer (workflow detail, cancel), by the
+// request id we sent.
+const waiting = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: number }>();
+let reqSeq = 0;
 let snapshot: Snapshot | null = null;
 const sessions = new Map<string, SessionState>();
 const lastSeq: Record<string, number> = {};
@@ -304,6 +309,18 @@ function handle(f: Frame): void {
     case 'push.ok':
       for (const h of pushOkHandlers) h(f.subscribed === true, Number(f.count ?? 0), f.sent as number | undefined);
       break;
+    case 'workflows':
+      if (sess) { sessions.set(sid, { ...sess, workflows: (f.workflows as WorkflowSummary[]) ?? [] }); emitSessions(); }
+      break;
+    case 'workflow.result': {
+      const w = waiting.get(String(f.req ?? ''));
+      if (!w) break;
+      waiting.delete(String(f.req));
+      clearTimeout(w.timer);
+      if (f.error) w.reject(new Error(String(f.error)));
+      else w.resolve(f.instance ?? null);
+      break;
+    }
     case 'resync':
       // We fell behind; the hub closes after this and we reconnect with
       // the per-session sequence numbers, asking only for what we missed.
@@ -311,6 +328,19 @@ function handle(f: Frame): void {
     default:
       break;
   }
+}
+
+function ask(frame: Record<string, unknown>): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) { reject(new Error('not connected')); return; }
+    const req = `q${++reqSeq}`;
+    const timer = window.setTimeout(() => {
+      waiting.delete(req);
+      reject(new Error('the session did not answer in time'));
+    }, 15000);
+    waiting.set(req, { resolve, reject, timer });
+    send({ ...frame, req });
+  });
 }
 
 export const remote = {
@@ -337,6 +367,14 @@ export const remote = {
   pushSubscribe(subscription: unknown): void { send({ type: 'push.subscribe', subscription }); },
   pushUnsubscribe(endpoint: string): void { send({ type: 'push.unsubscribe', endpoint }); },
   pushTest(): void { send({ type: 'push.test' }); },
+  /** Asks a session for one workflow instance. */
+  workflowStatus(session: string, id: string): Promise<WorkflowInstance> {
+    return ask({ type: 'workflow.status', session, workflow: id }) as Promise<WorkflowInstance>;
+  },
+  /** Cancels a running or paused workflow in a session. */
+  workflowCancel(session: string, id: string): Promise<void> {
+    return ask({ type: 'workflow.cancel', session, workflow: id }).then(() => undefined);
+  },
   get status(): Status { return status; },
   get snapshot(): Snapshot | null { return snapshot; },
   onUpdate(h: UpdateHandler) { updateHandlers.add(h); return () => updateHandlers.delete(h); },

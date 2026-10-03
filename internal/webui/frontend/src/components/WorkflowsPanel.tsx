@@ -15,6 +15,9 @@ import { useFocusTrap } from '../useFocusTrap';
 interface Props {
   wsCall: (method: string, params?: unknown) => Promise<{ result?: unknown; error?: { message: string } | null }>;
   onClose: () => void;
+  // onCancel, when given, offers a cancel control on a running or paused
+  // instance's detail view (the phone offers it; the web UI does not yet).
+  onCancel?: (id: string) => Promise<void> | void;
 }
 
 // statusIcon maps a workflow status to a single-glyph icon, matching the TUI's
@@ -61,8 +64,10 @@ function formatDuration(startedIso: string, endedIso: string): string {
   return `${min}m${rem}s`;
 }
 
-export const WorkflowsPanel = memo(function WorkflowsPanel({ wsCall, onClose }: Props) {
+export const WorkflowsPanel = memo(function WorkflowsPanel({ wsCall, onClose, onCancel }: Props) {
   const trapRef = useFocusTrap(true, onClose);
+  // Two taps to cancel: the first arms, the second confirms.
+  const [cancelArmed, setCancelArmed] = useState(false);
   const [summaries, setSummaries] = useState<WorkflowSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | undefined>(undefined);
@@ -239,6 +244,22 @@ export const WorkflowsPanel = memo(function WorkflowsPanel({ wsCall, onClose }: 
           <span className={`workflow-icon status-${detail.status}`} title={detail.status}>{statusIcon(detail.status)}</span>
           <span className={`workflow-status status-${detail.status}`}>{detail.status}</span>
           <span className="workflow-state">state: {detail.currentState}</span>
+          {onCancel && (detail.status === 'running' || detail.status === 'paused') && (
+            <button
+              className={`workflow-btn workflow-cancel${cancelArmed ? ' armed' : ''}`}
+              onClick={async () => {
+                if (!cancelArmed) { setCancelArmed(true); return; }
+                setCancelArmed(false);
+                await onCancel(detail.id);
+                const resp = await wsCall('workflow_status', { id: detail.id });
+                const inst = (resp.result as WorkflowStatusResult | null)?.instance ?? null;
+                if (inst) setDetail(inst);
+              }}
+              onBlur={() => setCancelArmed(false)}
+            >
+              {cancelArmed ? 'Tap again to cancel' : 'Cancel workflow'}
+            </button>
+          )}
         </div>
 
         {detail.error && (

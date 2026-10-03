@@ -31,6 +31,15 @@ type wireMsg struct {
 	Data    json.RawMessage `json:"data,omitempty"`
 	Input   *input          `json:"input,omitempty"`
 	N       int             `json:"n,omitempty"`
+	Reply   *replyMsg       `json:"reply,omitempty"`
+}
+
+// replyMsg answers an input that carried a Req: a workflow's instance, or
+// why there is none.
+type replyMsg struct {
+	Req   string          `json:"req"`
+	Data  json.RawMessage `json:"data,omitempty"`
+	Error string          `json:"error,omitempty"`
 }
 
 type wireRing struct {

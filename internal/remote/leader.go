@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -34,12 +35,25 @@ const (
 // push; every session on the machine, its own included, is a peer whose
 // frames pass through intake and whose phone input it routes back.
 
-// input is phone input bound for one session.
+// input is phone input bound for one session. Req, when set, is the key a
+// reply must carry back (see leader.reply); Workflow names an instance.
 type input struct {
-	Type   string          `json:"type"`
-	Text   string          `json:"text,omitempty"`
-	ID     json.RawMessage `json:"id,omitempty"`
-	Result json.RawMessage `json:"result,omitempty"`
+	Type     string          `json:"type"`
+	Text     string          `json:"text,omitempty"`
+	ID       json.RawMessage `json:"id,omitempty"`
+	Result   json.RawMessage `json:"result,omitempty"`
+	Req      string          `json:"req,omitempty"`
+	Workflow string          `json:"workflow,omitempty"`
+}
+
+// pendingReply is a phone's request waiting on a session's answer.
+type pendingReply struct {
+	sub      *subscriber
+	req      string // the phone's own request id, echoed back
+	session  string
+	workflow string
+	op       string
+	timer    *time.Timer
 }
 
 // peer is one session as the leader mirrors it: state and ring kept current
@@ -73,6 +87,8 @@ type leader struct {
 	subs      map[*subscriber]struct{}
 	fails     map[string]*failRecord
 	followers map[net.Conn]struct{} // live follower links, closed on stop so they re-elect
+	replies   map[string]*pendingReply
+	replySeq  uint64
 
 	ln     net.Listener
 	srv    *http.Server
@@ -92,7 +108,43 @@ func newLeader(cfg Config, secrets *Secrets, secretsPath string, static fs.FS, h
 		subs:      map[*subscriber]struct{}{},
 		fails:     map[string]*failRecord{},
 		followers: map[net.Conn]struct{}{},
+		replies:   map[string]*pendingReply{},
 	}
+}
+
+// ask sends an input that expects an answer and remembers who asked. The
+// answer arrives through reply, from the local session directly or from a
+// follower over its link, and goes back to the phone as a workflow.result
+// frame. An unanswered request times out so the phone is not left waiting.
+func (l *leader) ask(p *peer, s *subscriber, in input, phoneReq string) {
+	l.mu.Lock()
+	l.replySeq++
+	key := fmt.Sprintf("r%d", l.replySeq)
+	pr := &pendingReply{sub: s, req: phoneReq, session: p.id, workflow: in.Workflow, op: in.Type}
+	pr.timer = time.AfterFunc(15*time.Second, func() { l.reply(key, nil, "the session did not answer in time") })
+	l.replies[key] = pr
+	l.mu.Unlock()
+	in.Req = key
+	p.send(in)
+}
+
+// reply resolves a request by key and tells the phone that asked.
+func (l *leader) reply(key string, data json.RawMessage, errStr string) {
+	l.mu.Lock()
+	pr := l.replies[key]
+	delete(l.replies, key)
+	l.mu.Unlock()
+	if pr == nil {
+		return
+	}
+	pr.timer.Stop()
+	fields := map[string]any{"req": pr.req, "session": pr.session, "workflow": pr.workflow, "op": pr.op}
+	if errStr != "" {
+		fields["error"] = errStr
+	} else if len(data) > 0 {
+		fields["instance"] = data
+	}
+	pr.sub.send(frame("workflow.result", 0, fields))
 }
 
 // start serves on an already-bound TCP listener and opens the unix socket
@@ -203,6 +255,7 @@ func (l *leader) intake(id string, f sessionFrame) {
 		return
 	}
 	identityChanged := p.state.Name != f.State.Name || p.state.Model != f.State.Model || p.state.ACPSession != f.State.ACPSession
+	prev := p.state
 	p.state = f.State
 	p.ring = append(p.ring, ringEntry{seq: f.Seq, data: f.Data})
 	if len(p.ring) > ringDepth {
@@ -215,6 +268,7 @@ func (l *leader) intake(id string, f sessionFrame) {
 		l.broadcastSessions()
 	}
 	l.pushForFrame(f.State, f.Data)
+	l.pushWorkflowChanges(prev, f.State)
 }
 
 func (l *leader) broadcast(data []byte) {
@@ -322,6 +376,10 @@ func (l *leader) serveFollower(conn net.Conn) {
 		case "frame":
 			if m.Session != nil {
 				l.intake(p.id, sessionFrame{Seq: m.Seq, Data: m.Data, State: *m.Session})
+			}
+		case "reply":
+			if m.Reply != nil {
+				l.reply(m.Reply.Req, m.Reply.Data, m.Reply.Error)
 			}
 		}
 	}
@@ -602,6 +660,8 @@ type inbound struct {
 	Result       json.RawMessage   `json:"result"`
 	Subscription *PushSubscription `json:"subscription"`
 	Endpoint     string            `json:"endpoint"`
+	Workflow     string            `json:"workflow"`
+	Req          string            `json:"req"`
 }
 
 func errFrame(msg string) []byte {
@@ -703,6 +763,12 @@ func (l *leader) handleInbound(s *subscriber, raw []byte) {
 			return
 		}
 		p.send(input{Type: "respond", ID: in.ID, Result: in.Result})
+	case "workflow.status", "workflow.cancel":
+		if in.Workflow == "" {
+			s.send(errFrame(in.Type + " needs a workflow id"))
+			return
+		}
+		l.ask(p, s, input{Type: in.Type, Workflow: in.Workflow}, in.Req)
 	default:
 		s.send(errFrame("unknown frame type " + in.Type))
 	}

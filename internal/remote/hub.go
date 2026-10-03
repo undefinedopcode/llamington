@@ -80,6 +80,9 @@ func (h *Hub) SetCallbacks(cb Callbacks) { h.session.setCallbacks(cb) }
 // SessionID is this process's session id as the phone knows it.
 func (h *Hub) SessionID() string { return h.session.ID() }
 
+// Callbacks returns the handlers installed by SetCallbacks.
+func (h *Hub) Callbacks() Callbacks { return h.session.callbacks() }
+
 // SetSession records the session identity shown in the header.
 func (h *Hub) SetSession(acpSessionID, model, cwd, branch string) {
 	h.session.setIdentity(acpSessionID, model, cwd, branch)
@@ -102,6 +105,10 @@ func (h *Hub) UserPrompt(text, origin string) { h.session.userPrompt(text, origi
 
 // RequestClosed clears the pending request and says who answered it.
 func (h *Hub) RequestClosed(id json.RawMessage, by string) { h.session.requestClosed(id, by) }
+
+// SetWorkflows records the latest poll of this process's workflow instances;
+// phones hear about it only when the list changed.
+func (h *Hub) SetWorkflows(list []WorkflowSummary) { h.session.setWorkflows(list) }
 
 // SetPushPolicy sets which events push. It applies when this process leads.
 func (h *Hub) SetPushPolicy(p PushPolicy) {
@@ -303,7 +310,7 @@ func (h *Hub) becomeLeaderLocked(ln net.Listener) {
 	for _, e := range h.session.ringCopy() {
 		local.ring = append(local.ring, ringEntry{seq: e.seq, data: e.data})
 	}
-	local.send = func(in input) { h.deliver(in) }
+	local.send = func(in input) { h.deliver(in, l.reply) }
 	l.peers[id] = local
 	h.session.setSink(func(f sessionFrame) { l.intake(id, f) })
 	_ = l.start(ln, SocketPath(h.secretsPath))
@@ -311,8 +318,10 @@ func (h *Hub) becomeLeaderLocked(ln net.Listener) {
 	h.role = RoleLeader
 }
 
-// deliver hands phone input to the model through the callbacks.
-func (h *Hub) deliver(in input) {
+// deliver hands phone input to the model through the callbacks. Inputs that
+// expect an answer get it through reply, which reaches the leader directly
+// when this process leads and over the link when it follows.
+func (h *Hub) deliver(in input, reply func(key string, data json.RawMessage, errStr string)) {
 	cb := h.session.callbacks()
 	switch in.Type {
 	case "prompt":
@@ -327,6 +336,27 @@ func (h *Hub) deliver(in input) {
 		if cb.Respond != nil {
 			cb.Respond(in.ID, in.Result)
 		}
+	case "workflow.status":
+		if cb.WorkflowStatus == nil {
+			reply(in.Req, nil, "workflows are not available in this session")
+			return
+		}
+		data, err := cb.WorkflowStatus(in.Workflow)
+		if err != nil {
+			reply(in.Req, nil, err.Error())
+			return
+		}
+		reply(in.Req, data, "")
+	case "workflow.cancel":
+		if cb.WorkflowCancel == nil {
+			reply(in.Req, nil, "workflows are not available in this session")
+			return
+		}
+		if err := cb.WorkflowCancel(in.Workflow); err != nil {
+			reply(in.Req, nil, err.Error())
+			return
+		}
+		reply(in.Req, nil, "")
 	}
 }
 
@@ -357,7 +387,12 @@ func (h *Hub) follow(stop chan struct{}) {
 			h.mu.Unlock()
 			h.log.Info("remote: following the leader", "socket", sock)
 			backoff = 250 * time.Millisecond
-			link.readLoop(h.deliver, func(n int) {
+			onInput := func(in input) {
+				h.deliver(in, func(key string, data json.RawMessage, errStr string) {
+					_ = link.write(wireMsg{Kind: "reply", Reply: &replyMsg{Req: key, Data: data, Error: errStr}})
+				})
+			}
+			link.readLoop(onInput, func(n int) {
 				h.mu.Lock()
 				h.clients = n
 				h.mu.Unlock()

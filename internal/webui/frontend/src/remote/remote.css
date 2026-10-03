@@ -113,9 +113,19 @@
   -webkit-overflow-scrolling: touch;
 }
 .remote-chat .msg-actions { display: none; }
-.remote-chat .msg-bubble { max-width: 100%; font-size: 15px; }
-.remote-chat .msg-row.user .msg-bubble { max-width: 88%; }
-.remote-chat .tool-header { min-height: 40px; }
+/* Phone text: the desktop sizes gave five or six words a line on a Pixel.
+   Smaller type, tighter bubbles and narrower gutters roughly double that. */
+.remote-chat { padding: 8px 6px 24px; }
+.remote-chat .msg-row { padding: 6px 8px; gap: 8px; }
+.remote-chat .msg-meta { font-size: 11px; margin-bottom: 2px; }
+.remote-chat .msg-bubble { max-width: 100%; font-size: 14px; line-height: 1.45; padding: 8px 11px; }
+.remote-chat .msg-bubble p { margin-bottom: 8px; }
+.remote-chat .msg-bubble pre,
+.remote-chat .msg-bubble code { font-size: 12px; }
+.remote-chat .msg-row.user .msg-bubble { max-width: 92%; }
+.remote-chat .msg-row.system .msg-bubble,
+.remote-chat .msg-row.command .msg-bubble { font-size: 12px; }
+.remote-chat .tool-header { min-height: 36px; font-size: 13px; }
 .remote-empty {
   padding: 40px 16px;
   text-align: center;

@@ -11,6 +11,10 @@ import { PermissionDialog, QuestionDialog } from '../components/Dialogs';
 import { useMessages, nextId } from '../useMessages';
 import type { RequestPermissionRequest, AskUserQuestionRequest } from '../types';
 import { adoptPairingToken, remote, setToken, useRemote } from './useRemote';
+import {
+  currentPushState, currentSubscription, disablePush, enablePush,
+  onInstallAvailable, promptInstall, type PushState,
+} from './push';
 import './remote.css';
 
 function basename(p: string): string {
@@ -23,6 +27,14 @@ function fmtElapsed(ms: number): string {
   const m = Math.floor(s / 60);
   return `${m}:${String(s % 60).padStart(2, '0')}`;
 }
+
+const PUSH_LABEL: Record<PushState, string> = {
+  unsupported: 'No notifications here',
+  'needs-install': 'Install to get notified',
+  blocked: 'Notifications blocked',
+  off: 'Notify me',
+  on: 'Notifying',
+};
 
 const STATUS_LABEL: Record<string, string> = {
   pairing: 'Not paired',
@@ -42,6 +54,8 @@ export default function RemoteApp() {
   const [permission, setPermission] = useState<{ id: number | string | null; req: RequestPermissionRequest } | null>(null);
   const [question, setQuestion] = useState<{ id: number | string | null; req: AskUserQuestionRequest } | null>(null);
   const [now, setNow] = useState(Date.now());
+  const [push, setPush] = useState<PushState>('off');
+  const [canInstall, setCanInstall] = useState(false);
   const chatRef = useRef<HTMLDivElement>(null);
 
   // Transcript, requests and envelope events.
@@ -65,8 +79,53 @@ export default function RemoteApp() {
       if (by === 'tui') setToast('Answered in the terminal');
     });
     const offErr = remote.onError(setToast);
-    return () => { offUpdate(); offUser(); offReq(); offClosed(); offErr(); };
+    const offPush = remote.onPushOk((subscribed, _count, sent) => {
+      if (sent !== undefined) setToast(sent > 0 ? 'Test notification sent' : 'No phone is subscribed');
+      else setToast(subscribed ? 'Notifications on' : 'Notifications off');
+      setPush(subscribed ? 'on' : 'off');
+    });
+    return () => { offUpdate(); offUser(); offReq(); offClosed(); offErr(); offPush(); };
   }, [handleUpdate, setMessages]);
+
+  // Notification state, the install prompt, and pushes that arrive while
+  // the app is on screen (the worker hands those to the page instead).
+  useEffect(() => {
+    currentPushState().then(setPush);
+    const offInstall = onInstallAvailable(setCanInstall);
+    const onMessage = (e: MessageEvent) => {
+      const d = e.data as { type?: string; data?: { title?: string; body?: string } } | undefined;
+      if (d?.type === 'push' && d.data?.title) setToast(d.data.body ? `${d.data.title}: ${d.data.body}` : d.data.title);
+    };
+    navigator.serviceWorker?.addEventListener('message', onMessage);
+    return () => { offInstall(); navigator.serviceWorker?.removeEventListener('message', onMessage); };
+  }, []);
+
+  // Each time the connection goes live, remind the hub of this phone's
+  // subscription: a rotated token forgets them, and this makes the repair
+  // automatic.
+  useEffect(() => {
+    if (status !== 'live') return;
+    currentSubscription().then(sub => { if (sub) remote.pushSubscribe(sub.toJSON()); });
+  }, [status]);
+
+  const togglePush = useCallback(async () => {
+    try {
+      if (push === 'on') {
+        const endpoint = await disablePush();
+        if (endpoint) remote.pushUnsubscribe(endpoint);
+        setPush('off');
+      } else if (push === 'off') {
+        const sub = await enablePush(snapshot?.vapidPublicKey ?? '');
+        remote.pushSubscribe(sub);
+      } else if (push === 'needs-install') {
+        setToast('Add this page to your Home Screen first (Share → Add to Home Screen), then open it from there.');
+      } else if (push === 'blocked') {
+        setToast('Notifications are blocked for this site in the browser settings.');
+      }
+    } catch (e) {
+      setToast((e as Error).message);
+    }
+  }, [push, snapshot?.vapidPublicKey]);
 
   // A reconnect replays from the last seen frame, so the transcript keeps
   // growing; nothing to clear.
@@ -129,6 +188,23 @@ export default function RemoteApp() {
               <span>{STATUS_LABEL[status] ?? status}{!turn.active && turn.stopReason ? ` · last turn: ${turn.stopReason}` : ''}</span>
               {snapshot?.host && <span className="remote-host">{snapshot.host}</span>}
             </>
+          )}
+        </div>
+        <div className="remote-tools">
+          <button
+            className={`remote-bell ${push}`}
+            onClick={togglePush}
+            disabled={push === 'unsupported' || !live}
+            aria-pressed={push === 'on'}
+            title={push === 'on' ? 'Tap to turn notifications off' : 'Get a notification when the agent needs you'}
+          >
+            <span aria-hidden>{push === 'on' ? '🔔' : '🔕'}</span> {PUSH_LABEL[push]}
+          </button>
+          {push === 'on' && (
+            <button className="remote-link" onClick={() => remote.pushTest()} disabled={!live}>Test</button>
+          )}
+          {canInstall && (
+            <button className="remote-link" onClick={() => promptInstall()}>Install app</button>
           )}
         </div>
         {plan && (

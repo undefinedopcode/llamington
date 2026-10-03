@@ -20,8 +20,10 @@ func testHub(t *testing.T) *Hub {
 		t.Fatal(err)
 	}
 	static := fstest.MapFS{
-		"index.html":    {Data: []byte("<html>app</html>")},
-		"assets/app.js": {Data: []byte("console.log(1)")},
+		"index.html":           {Data: []byte("<html>app</html>")},
+		"assets/app.js":        {Data: []byte("console.log(1)")},
+		"manifest.webmanifest": {Data: []byte(`{"name":"x"}`)},
+		"sw.js":                {Data: []byte("// worker")},
 	}
 	h := New(Config{Listen: "127.0.0.1:0"}, secrets, filepath.Join(dir, "remote.json"), static)
 	if _, err := h.Start(); err != nil {
@@ -282,6 +284,25 @@ func TestStaticServesAppWithSPAFallback(t *testing.T) {
 	resp.Body.Close()
 	if cc := resp.Header.Get("Cache-Control"); !strings.Contains(cc, "immutable") {
 		t.Errorf("asset Cache-Control = %q", cc)
+	}
+	resp, err = http.Get("http://" + h.Addr() + "/manifest.webmanifest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/manifest+json") {
+		t.Errorf("manifest Content-Type = %q", ct)
+	}
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("manifest Cache-Control = %q, want no-store", cc)
+	}
+	resp, err = http.Get("http://" + h.Addr() + "/sw.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "javascript") {
+		t.Errorf("worker Content-Type = %q", ct)
 	}
 }
 

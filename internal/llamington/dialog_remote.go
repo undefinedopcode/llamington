@@ -57,6 +57,19 @@ func (d *RemoteDialog) Update(m Model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				break
 			}
 			return m, tea.Batch(copyToClipboard(m.remote.PairURL(), "pairing link"), m.listenForMessages())
+		case "p":
+			if m.remote == nil {
+				break
+			}
+			n, err := m.remote.TestPush()
+			switch {
+			case err != nil && n == 0:
+				d.Note = "Test push failed: " + err.Error()
+			case n == 1:
+				d.Note = "Test push sent to 1 phone."
+			default:
+				d.Note = fmt.Sprintf("Test push sent to %d phones.", n)
+			}
 		}
 	}
 	return m, m.listenForMessages()
@@ -94,6 +107,14 @@ func (d *RemoteDialog) Render(m Model) string {
 	default:
 		b.WriteString(fmt.Sprintf("  %d phones connected.\n", n))
 	}
+	switch n := hub.PushSubscriptions(); n {
+	case 0:
+		b.WriteString("  " + m.styles.ToolSummary.Render("Notifications: no phone has turned them on yet (the bell in the app).") + "\n")
+	case 1:
+		b.WriteString("  Notifications on for 1 phone.\n")
+	default:
+		b.WriteString(fmt.Sprintf("  Notifications on for %d phones.\n", n))
+	}
 	b.WriteString("\n")
 
 	// The QR code: always black on white so any scanner reads it, whatever
@@ -118,6 +139,6 @@ func (d *RemoteDialog) Render(m Model) string {
 	if hub.Running() {
 		onOff = "Stop"
 	}
-	b.WriteString("\n" + m.styles.ToolSummary.Render(fmt.Sprintf("[o] %s  [r] New token  [c] Copy link  [Esc] Close", onOff)))
+	b.WriteString("\n" + m.styles.ToolSummary.Render(fmt.Sprintf("[o] %s  [r] New token  [c] Copy link  [p] Test push  [Esc] Close", onOff)))
 	return m.styles.DialogBox.Render(b.String())
 }

@@ -99,6 +99,11 @@ type Hub struct {
 	ln   net.Listener
 	srv  *http.Server
 	addr string
+
+	// Web Push (push.go): which events buzz, and the HTTP client used to
+	// reach push services (nil for the default; tests inject one).
+	pushPolicy PushPolicy
+	pushClient *http.Client
 }
 
 // New builds a hub. static is the web app to serve (the embedded web UI
@@ -241,9 +246,16 @@ func (h *Hub) Tee(raw json.RawMessage) {
 	}
 	_ = json.Unmarshal(raw, &probe)
 
+	var paramsRaw json.RawMessage
 	h.mu.Lock()
-	if len(probe.ID) > 0 && (probe.Method == "session/request_permission" || probe.Method == "session/ask_user_question") {
+	isRequest := len(probe.ID) > 0 && (probe.Method == "session/request_permission" || probe.Method == "session/ask_user_question")
+	if isRequest {
 		h.state.Pending = append(json.RawMessage(nil), raw...)
+		var full struct {
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.Unmarshal(raw, &full)
+		paramsRaw = full.Params
 	}
 	if probe.Method == "session/update" {
 		var upd struct {
@@ -261,6 +273,9 @@ func (h *Hub) Tee(raw json.RawMessage) {
 	h.mu.Unlock()
 
 	h.Event("acp", map[string]any{"msg": raw})
+	if isRequest {
+		h.pushForRequest(probe.Method, paramsRaw)
+	}
 }
 
 // TurnStarted records a turn beginning and tells every phone.
@@ -278,11 +293,12 @@ func (h *Hub) TurnEnded(stopReason string) {
 	h.state.Turn = Turn{Active: false, StopReason: stopReason}
 	h.state.Pending = nil
 	h.mu.Unlock()
-	var elapsed float64
+	var elapsed time.Duration
 	if !started.IsZero() {
-		elapsed = time.Since(started).Seconds()
+		elapsed = time.Since(started)
 	}
-	h.Event("turn", map[string]any{"state": "ended", "stopReason": stopReason, "elapsed": elapsed})
+	h.Event("turn", map[string]any{"state": "ended", "stopReason": stopReason, "elapsed": elapsed.Seconds()})
+	h.pushForTurnEnd(stopReason, elapsed)
 }
 
 // UserPrompt tells every phone a prompt was sent and from where.
@@ -417,6 +433,15 @@ func (h *Hub) handleStatic(w http.ResponseWriter, r *http.Request) {
 			f.Close()
 			if strings.HasPrefix(p, "assets/") {
 				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			} else {
+				// The worker and the manifest must never be stale: a browser
+				// checks them on every launch of the installed app.
+				w.Header().Set("Cache-Control", "no-store")
+			}
+			if strings.HasSuffix(p, ".webmanifest") {
+				// Go's mime table does not know the extension; without the
+				// type Chrome ignores the manifest and never offers install.
+				w.Header().Set("Content-Type", "application/manifest+json")
 			}
 			http.ServeFileFS(w, r, h.static, p)
 			return
@@ -507,6 +532,7 @@ func (h *Hub) serve(conn *websocket.Conn, ip string) {
 	snapData := frame("snapshot", 0, map[string]any{
 		"sessionId": snap.SessionID, "model": snap.Model, "cwd": snap.Cwd, "branch": snap.Branch,
 		"host": snap.Host, "turn": snap.Turn, "pending": snap.Pending, "plan": snap.Plan, "seq": snap.Seq,
+		"vapidPublicKey": h.VAPIDPublicKey(), "pushSubscriptions": len(h.secrets.PushSubscriptions),
 	})
 	var replay [][]byte
 	for _, e := range h.ring {
@@ -601,10 +627,12 @@ func (h *Hub) tokenOK(token string) bool {
 
 // inbound is any frame after hello.
 type inbound struct {
-	Type   string          `json:"type"`
-	Text   string          `json:"text"`
-	ID     json.RawMessage `json:"id"`
-	Result json.RawMessage `json:"result"`
+	Type         string            `json:"type"`
+	Text         string            `json:"text"`
+	ID           json.RawMessage   `json:"id"`
+	Result       json.RawMessage   `json:"result"`
+	Subscription *PushSubscription `json:"subscription"`
+	Endpoint     string            `json:"endpoint"`
 }
 
 func (h *Hub) handleInbound(s *subscriber, raw []byte) {
@@ -656,6 +684,26 @@ func (h *Hub) handleInbound(s *subscriber, raw []byte) {
 		if cb.Respond != nil {
 			cb.Respond(in.ID, in.Result)
 		}
+	case "push.subscribe":
+		if in.Subscription == nil {
+			s.send(frame("error", 0, map[string]any{"message": "push.subscribe needs a subscription"}))
+			return
+		}
+		if err := h.addPushSubscription(*in.Subscription); err != nil {
+			s.send(frame("error", 0, map[string]any{"message": "could not save the subscription: " + err.Error()}))
+			return
+		}
+		s.send(frame("push.ok", 0, map[string]any{"subscribed": true, "count": h.PushSubscriptions()}))
+	case "push.unsubscribe":
+		h.removePushSubscription(in.Endpoint)
+		s.send(frame("push.ok", 0, map[string]any{"subscribed": false, "count": h.PushSubscriptions()}))
+	case "push.test":
+		n, err := h.TestPush()
+		if err != nil && n == 0 {
+			s.send(frame("error", 0, map[string]any{"message": "test push failed: " + err.Error()}))
+			return
+		}
+		s.send(frame("push.ok", 0, map[string]any{"subscribed": true, "count": h.PushSubscriptions(), "sent": n}))
 	default:
 		s.send(frame("error", 0, map[string]any{"message": "unknown frame type " + in.Type}))
 	}

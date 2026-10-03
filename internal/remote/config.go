@@ -22,6 +22,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	webpush "github.com/SherClockHolmes/webpush-go"
 )
 
 // Config is the user-facing switch and address, kept in the main config file.
@@ -74,6 +76,24 @@ func (c *Config) Origin() string {
 type Secrets struct {
 	Token    string    `json:"token"`
 	PairedAt time.Time `json:"pairedAt,omitempty"`
+
+	// VAPID signs Web Push requests; generated with the token.
+	VAPID *VAPIDKeys `json:"vapid,omitempty"`
+	// PushSubscriptions are the phones that turned notifications on.
+	PushSubscriptions []PushSubscription `json:"pushSubscriptions,omitempty"`
+}
+
+// ensureVAPID generates signing keys when the file predates push.
+func (s *Secrets) ensureVAPID() (changed bool, err error) {
+	if s.VAPID != nil && s.VAPID.Public != "" && s.VAPID.Private != "" {
+		return false, nil
+	}
+	priv, pub, err := webpush.GenerateVAPIDKeys()
+	if err != nil {
+		return false, fmt.Errorf("remote: generating VAPID keys: %w", err)
+	}
+	s.VAPID = &VAPIDKeys{Public: pub, Private: priv}
+	return true, nil
 }
 
 // DefaultSecretsPath is ~/.llamington/remote.json.
@@ -95,8 +115,17 @@ func LoadOrCreateSecrets(path string) (*Secrets, error) {
 		if err := json.Unmarshal(data, &s); err != nil {
 			return nil, fmt.Errorf("remote secrets %s: %w", path, err)
 		}
+		changed := false
 		if s.Token == "" {
 			s.Token = newToken()
+			changed = true
+		}
+		if c, err := s.ensureVAPID(); err != nil {
+			return nil, err
+		} else if c {
+			changed = true
+		}
+		if changed {
 			if err := s.Save(path); err != nil {
 				return nil, err
 			}
@@ -107,6 +136,9 @@ func LoadOrCreateSecrets(path string) (*Secrets, error) {
 		return &s, nil
 	case errors.Is(err, os.ErrNotExist):
 		s := &Secrets{Token: newToken(), PairedAt: time.Now()}
+		if _, err := s.ensureVAPID(); err != nil {
+			return nil, err
+		}
 		if err := s.Save(path); err != nil {
 			return nil, err
 		}
@@ -133,10 +165,13 @@ func (s *Secrets) Save(path string) error {
 	return os.Rename(tmp, path)
 }
 
-// Rotate replaces the token. Every paired phone must pair again.
+// Rotate replaces the token and forgets every push subscription: the phones
+// that held them must pair again. The VAPID keys stay, so a re-paired phone
+// can keep its browser-side subscription.
 func (s *Secrets) Rotate(path string) error {
 	s.Token = newToken()
 	s.PairedAt = time.Now()
+	s.PushSubscriptions = nil
 	return s.Save(path)
 }
 

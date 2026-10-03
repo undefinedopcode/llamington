@@ -148,6 +148,13 @@ func main() {
 	// can start it later; the client tees session traffic to it and phone
 	// input comes back through the model's message channel.
 	if hub := buildRemoteHub(cfg); hub != nil {
+		// Push notifications follow the desktop notifier's switches, so one
+		// setting says which events are worth a buzz on any screen.
+		hub.SetPushPolicy(remote.PushPolicy{
+			TurnEnd:           cfg.Notifications.TurnEndOn(),
+			AskQuestion:       cfg.Notifications.AskQuestionOn(),
+			PermissionRequest: cfg.Notifications.PermissionRequestOn(),
+		})
 		model.SetRemote(hub)
 		client.SetTee(hub.Tee)
 		if cfg.Remote != nil && cfg.Remote.Enabled {

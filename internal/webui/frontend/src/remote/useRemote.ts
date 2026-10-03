@@ -31,6 +31,8 @@ export interface Snapshot {
   pending?: JsonRpcRequest | null;
   plan?: { title: string; steps: { id: string; title: string; status: string }[] } | null;
   seq: number;
+  vapidPublicKey?: string;
+  pushSubscriptions?: number;
 }
 
 export interface JsonRpcRequest {
@@ -52,6 +54,7 @@ type TurnHandler = (t: Turn) => void;
 type SnapshotHandler = (s: Snapshot) => void;
 type StatusHandler = (s: Status) => void;
 type ErrorHandler = (message: string) => void;
+type PushOkHandler = (subscribed: boolean, count: number, sent?: number) => void;
 
 const updateHandlers = new Set<UpdateHandler>();
 const requestHandlers = new Set<RequestHandler>();
@@ -61,6 +64,7 @@ const turnHandlers = new Set<TurnHandler>();
 const snapshotHandlers = new Set<SnapshotHandler>();
 const statusHandlers = new Set<StatusHandler>();
 const errorHandlers = new Set<ErrorHandler>();
+const pushOkHandlers = new Set<PushOkHandler>();
 
 let ws: WebSocket | null = null;
 let status: Status = 'pairing';
@@ -210,6 +214,9 @@ function handle(f: Frame): void {
     case 'error':
       for (const h of errorHandlers) h(String(f.message ?? 'error'));
       break;
+    case 'push.ok':
+      for (const h of pushOkHandlers) h(f.subscribed === true, Number(f.count ?? 0), f.sent as number | undefined);
+      break;
     case 'resync':
       // We fell behind; the hub closes after this and we reconnect with
       // lastSeq, which asks only for what we missed.
@@ -237,6 +244,9 @@ export const remote = {
   prompt(text: string): void { send({ type: 'prompt', text }); },
   cancel(): void { send({ type: 'cancel' }); },
   respond(id: number | string | null, result: unknown): void { send({ type: 'respond', id, result }); },
+  pushSubscribe(subscription: unknown): void { send({ type: 'push.subscribe', subscription }); },
+  pushUnsubscribe(endpoint: string): void { send({ type: 'push.unsubscribe', endpoint }); },
+  pushTest(): void { send({ type: 'push.test' }); },
   get status(): Status { return status; },
   get snapshot(): Snapshot | null { return snapshot; },
   onUpdate(h: UpdateHandler) { updateHandlers.add(h); return () => updateHandlers.delete(h); },
@@ -247,6 +257,7 @@ export const remote = {
   onSnapshot(h: SnapshotHandler) { snapshotHandlers.add(h); return () => snapshotHandlers.delete(h); },
   onStatus(h: StatusHandler) { statusHandlers.add(h); return () => statusHandlers.delete(h); },
   onError(h: ErrorHandler) { errorHandlers.add(h); return () => errorHandlers.delete(h); },
+  onPushOk(h: PushOkHandler) { pushOkHandlers.add(h); return () => pushOkHandlers.delete(h); },
 };
 
 /** React view of the connection: status, snapshot and turn. */

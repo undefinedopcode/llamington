@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -957,6 +958,16 @@ func (e *Engine) runForeach(ctx context.Context, def *Workflow, inst *Instance, 
 		items = append(items, item)
 	}
 
+	// Cap iterations if a limit is present (applied after filtering, so it
+	// counts only items that would actually run).
+	limit, err := resolveLimit(fe.Limit, inst.Context, inst.Inputs)
+	if err != nil {
+		return "", "", fmt.Errorf("foreach limit: %w", err)
+	}
+	if limit > 0 && len(items) > limit {
+		items = items[:limit]
+	}
+
 	// Run iterations.
 	type iterResult struct {
 		text   string
@@ -1390,6 +1401,29 @@ func resolveList(path string, ctxBag, inputs map[string]any) ([]any, error) {
 	default:
 		return nil, fmt.Errorf("resolved to %T, not a list", val)
 	}
+}
+
+// resolveLimit resolves a foreach limit: an integer literal or an
+// inputs.*/context.* path to a number. Empty (or an unset path) = 0 = no cap.
+func resolveLimit(spec string, ctxBag, inputs map[string]any) (int, error) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return 0, nil
+	}
+	var val any = spec
+	if strings.HasPrefix(spec, "context.") {
+		val = lookup(strings.TrimPrefix(spec, "context."), ctxBag)
+	} else if strings.HasPrefix(spec, "inputs.") {
+		val = lookup(strings.TrimPrefix(spec, "inputs."), inputs)
+	}
+	if val == nil {
+		return 0, nil
+	}
+	f, ok := toFloat(val)
+	if !ok || f < 0 || f != math.Trunc(f) {
+		return 0, fmt.Errorf("%q resolved to %v, not a non-negative integer", spec, val)
+	}
+	return int(f), nil
 }
 
 // evalConditionWithItem evaluates a condition with an extra item binding. The

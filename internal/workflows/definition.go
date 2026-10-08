@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -91,6 +92,13 @@ type ForeachSpec struct {
 	// item (bound as the As name) plus the normal context/inputs. Only items
 	// where the filter evaluates true are processed. Empty = no filtering.
 	Filter string `yaml:"filter"`
+
+	// Limit, when non-empty, caps the number of iterations: only the first N
+	// items (in list order, after Filter) are processed; the rest are dropped
+	// for this run. It is an integer literal (e.g. "3") or an inputs.*/context.*
+	// path resolving to a number (e.g. "inputs.maxCardsPerRun"). Empty or a
+	// value of 0 = no cap.
+	Limit string `yaml:"limit"`
 
 	// Collect writes the list of per-iteration results into the context bag.
 	// Each iteration's capture (if any) is appended to a list stored at this
@@ -349,6 +357,12 @@ func (a *Action) resolve() error {
 		}
 		if a.Prompt == "" {
 			return fmt.Errorf("foreach: prompt is required (the per-iteration prompt)")
+		}
+		if l := strings.TrimSpace(a.Foreach.Limit); l != "" &&
+			!strings.HasPrefix(l, "inputs.") && !strings.HasPrefix(l, "context.") {
+			if n, err := strconv.Atoi(l); err != nil || n < 0 {
+				return fmt.Errorf("foreach: limit must be a non-negative integer or an inputs.*/context.* path (got %q)", a.Foreach.Limit)
+			}
 		}
 		if a.MaxTurns < 0 {
 			return fmt.Errorf("max_turns must be non-negative (got %d)", a.MaxTurns)

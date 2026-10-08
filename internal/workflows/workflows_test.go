@@ -1299,6 +1299,81 @@ states:
 	}
 }
 
+func TestForeachLimit(t *testing.T) {
+	def := `
+name: foreach-limit
+inputs:
+  - name: cap
+    type: int
+    default: 2
+context:
+  items:
+    - {name: "a", kind: "skip"}
+    - {name: "b", kind: "do"}
+    - {name: "c", kind: "do"}
+    - {name: "d", kind: "do"}
+states:
+  start:
+    on_enter: { tool: noop }
+    transitions:
+      - to: fan
+  fan:
+    on_enter:
+      prompt: "Do {{ .item.name }}"
+      foreach:
+        over: "context.items"
+        as: item
+        filter: "item.kind == \"do\""
+        limit: "inputs.cap"
+        collect: { as: context.done, parse: text }
+    transitions:
+      - to: end
+  end:
+    terminal: true
+`
+	w, err := Parse([]byte(def))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	r := &echoRunner{}
+	e := NewEngine(DefaultConfig(), r)
+	e.Register(w)
+
+	inst, err := e.Start(context.Background(), StartArgs{Name: "foreach-limit"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitForStatus(t, e, inst.ID, 5*time.Second)
+
+	// 3 items pass the filter; the limit keeps the first 2 (b, c).
+	if len(r.calls) != 2 {
+		t.Fatalf("expected 2 runner calls (limited), got %d", len(r.calls))
+	}
+	for i, want := range []string{"Do b", "Do c"} {
+		if !strings.Contains(r.calls[i], want) {
+			t.Errorf("call %d = %q, want it to contain %q", i, r.calls[i], want)
+		}
+	}
+}
+
+func TestForeachLimitInvalid(t *testing.T) {
+	def := `
+name: foreach-limit-bad
+states:
+  start:
+    on_enter:
+      prompt: "x"
+      foreach: { over: "context.items", as: item, limit: "three" }
+    transitions:
+      - to: end
+  end:
+    terminal: true
+`
+	if _, err := Parse([]byte(def)); err == nil || !strings.Contains(err.Error(), "limit") {
+		t.Fatalf("Parse: want a limit validation error, got %v", err)
+	}
+}
+
 func TestForeachEmptyList(t *testing.T) {
 	def := `
 name: foreach-empty

@@ -102,6 +102,10 @@ type CopyFlashClearMsg struct{}
 // old one must not start a second.
 type WorkflowPollMsg struct{ Gen int }
 
+// StragglerWindowCloseMsg closes the late-straggler window opened when a turn
+// ended, if it is still the window identified by Gen (see openStragglerWindow).
+type StragglerWindowCloseMsg struct{ Gen int }
+
 // ErrorToastClearMsg clears the transient error toast (lastError) after it has
 // been on screen long enough to be read, so it doesn't linger over the
 // transcript forever. Mirrors CopyFlashClearMsg.

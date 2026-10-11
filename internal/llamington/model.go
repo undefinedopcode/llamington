@@ -344,6 +344,18 @@ type Model struct {
 	// be dropped (text lost) or append to the prior turn's message (the
 	// "notification merged into the previous reply" bug).
 	stragglerWindowOpen bool
+	// stragglerGen numbers each opening of the straggler window so a stale
+	// StragglerWindowCloseMsg tick (from an earlier turn) can't close a newer
+	// window early.
+	stragglerGen int
+	// turnFinalized records that the in-flight user turn's agent_message
+	// marker was already processed. The server sends the marker BEFORE the
+	// prompt RPC response, and notifyWG guarantees it is queued in teaChan
+	// ahead of PromptDoneMsg, so it usually arrives first — PromptDoneMsg must
+	// then not open the straggler window, because nothing would ever close it
+	// and the next async turn's chunks (e.g. a Claude Code background-task
+	// completion) would be dropped as stragglers.
+	turnFinalized bool
 
 	// resumePath, when non-empty, holds the transcript path of the most recent
 	// main session to resume on startup (set by the -continue CLI flag). It is
@@ -1070,8 +1082,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// PromptDoneMsg. The agent_message finalize marker (sent by the
 		// server after the turn) closes it. While open, a chunk with no
 		// flush target is dropped (genuine straggler); once closed, a chunk
-		// with no target starts a new async turn's buffer.
-		m.stragglerWindowOpen = true
+		// with no target starts a new async turn's buffer. If the marker
+		// already arrived (the usual order), the turn is finalized and there
+		// is nothing left to wait for — leave the window closed.
+		if !m.turnFinalized {
+			cmds = append(cmds, m.openStragglerWindow())
+		}
+		m.turnFinalized = false
 		// Surface an abnormal stop reason so the turn doesn't end silently
 		// (e.g. hitting the turn cap, which previously just stopped).
 		if note := stopReasonNote(msg.StopReason); note != "" {
@@ -1142,8 +1159,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.streamFlushedIdx = len(m.messages) - 1
 			m.streamBuffer.Reset()
 		}
-		// Open the straggler window (closed by agent_message).
-		m.stragglerWindowOpen = true
+		// Open the straggler window (closed by agent_message, or by the
+		// timeout — a failed prompt sends no marker).
+		cmds = append(cmds, m.openStragglerWindow())
+		m.turnFinalized = false
 		// Format a helpful error message
 		errContent := m.formatConnectionError(msg.Err)
 		m.messages = append(m.messages, ChatMessage{
@@ -1186,6 +1205,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.streamStaticValid = false
 		m.streamFlushedIdx = -1
 		m.stragglerWindowOpen = false
+		m.turnFinalized = false
 		m.messages = append(m.messages, ChatMessage{
 			Role:      "user",
 			Content:   "! " + msg.Command,
@@ -1403,6 +1423,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Clear the transient confirmation. Don't overwrite a newer flash
 		// that may have arrived since this tick was scheduled.
 		m.copyFlash = ""
+
+	case StragglerWindowCloseMsg:
+		// Backstop for turns that end without an agent_message marker
+		// (errors, cancellation): stop treating chunks as stragglers so a
+		// later async turn's text isn't dropped. Ignore ticks from an older
+		// window.
+		if msg.Gen == m.stragglerGen {
+			m.stragglerWindowOpen = false
+		}
 
 	case ErrorToastClearMsg:
 		// Clear the transient error toast. Don't overwrite a newer error
@@ -1809,6 +1838,23 @@ const copyFlashDuration = 1500 * time.Millisecond
 // an error message, so clearing the transient toast loses nothing.
 const errorToastDuration = 10 * time.Second
 
+// stragglerWindowTTL bounds how long the late-straggler window stays open
+// when no agent_message marker arrives to close it. Stragglers are chunks
+// already queued in teaChan when the turn ended (notifyWG guarantees that), so
+// they drain almost immediately; this only needs to outlast that backlog.
+const stragglerWindowTTL = 2 * time.Second
+
+// openStragglerWindow opens the late-straggler window and returns a command
+// that closes it after stragglerWindowTTL unless a newer window superseded it.
+func (m *Model) openStragglerWindow() tea.Cmd {
+	m.stragglerWindowOpen = true
+	m.stragglerGen++
+	gen := m.stragglerGen
+	return tea.Tick(stragglerWindowTTL, func(time.Time) tea.Msg {
+		return StragglerWindowCloseMsg{Gen: gen}
+	})
+}
+
 // scheduleErrorToastClear returns a command that fires an ErrorToastClearMsg
 // after errorToastDuration, clearing the error toast (lastError) from the
 // status area. Scheduled whenever lastError is set, mirroring the copy-flash
@@ -2021,6 +2067,10 @@ func (m *Model) handleSessionUpdate(update acp.SessionUpdate) bool {
 		// flushed message (the "notification merged into the previous reply"
 		// bug).
 		m.stragglerWindowOpen = false
+		if m.pendingPrompt {
+			// The marker for the in-flight user turn beat PromptDoneMsg.
+			m.turnFinalized = true
+		}
 		// The finalize marker also means the turn's tools are done — sweep any
 		// entry stuck in a non-terminal status (async turns have no
 		// PromptDoneMsg, so this is their only turn-end sweep point).

@@ -244,3 +244,81 @@ func TestAsyncTurnAccumulatesAfterWindowClosed(t *testing.T) {
 		t.Fatalf("flushed content = %q, want %q", last.Content, "async start more")
 	}
 }
+
+// TestMarkerBeforePromptDoneLeavesWindowClosed is the regression guard for the
+// Claude Code background-task bug: after a turn that launched a background
+// Bash, claude runs an unsolicited turn when the task completes, and the TUI
+// showed only its tool calls — the text was dropped. The server sends the
+// agent_message marker BEFORE the prompt RPC response (notifyWG queues it in
+// teaChan ahead of PromptDoneMsg), so the marker is usually processed first,
+// while pendingPrompt is still true. PromptDoneMsg used to open the straggler
+// window regardless, and with the marker already consumed nothing ever closed
+// it: every chunk of the next async turn hit "window open, no flush target"
+// and was dropped.
+func TestMarkerBeforePromptDoneLeavesWindowClosed(t *testing.T) {
+	m := newStreamingTestModel()
+	m.pendingPrompt = true
+	m.handleSessionUpdate(chunkUpdate("starting ship_test in the background"))
+	// Real order: the marker first (flushes the reply), then PromptDoneMsg.
+	m.handleSessionUpdate(agentMessageUpdate())
+	mm, _ := m.Update(PromptDoneMsg{})
+	m = mm.(Model)
+	if m.stragglerWindowOpen {
+		t.Fatal("straggler window opened after the turn was already finalized")
+	}
+
+	// The unsolicited turn: text, a tool call, more text, then its marker.
+	m.handleSessionUpdate(chunkUpdate("The task finished. "))
+	m.handleSessionUpdate(acp.SessionUpdate{
+		SessionUpdate: acp.UpdateTypeToolCall,
+		ToolCallID:    "t1",
+		Title:         "Read",
+		Status:        acp.ToolStatusCompleted,
+	})
+	m.handleSessionUpdate(chunkUpdate("Stage deploy succeeded."))
+	m.handleSessionUpdate(agentMessageUpdate())
+
+	var got []string
+	for _, msg := range m.messages {
+		if msg.Role == "assistant" {
+			got = append(got, msg.Content)
+		}
+	}
+	want := []string{"starting ship_test in the background", "The task finished. ", "Stage deploy succeeded."}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("assistant messages = %q, want %q", got, want)
+	}
+}
+
+// TestStragglerWindowClosesOnTimeout covers turns that end with no marker
+// (prompt error, cancellation): the window must still close, or a later async
+// turn's text is dropped. A tick from an older window must not close a newer
+// one.
+func TestStragglerWindowClosesOnTimeout(t *testing.T) {
+	m := newStreamingTestModel()
+	m.pendingPrompt = true
+	mm, _ := m.Update(PromptDoneMsg{})
+	m = mm.(Model)
+	if !m.stragglerWindowOpen {
+		t.Fatal("window should be open when PromptDoneMsg beats the marker")
+	}
+	stale := m.stragglerGen
+	// A second turn ends before the first window's tick fires.
+	m.pendingPrompt = true
+	mm, _ = m.Update(PromptDoneMsg{})
+	m = mm.(Model)
+	mm, _ = m.Update(StragglerWindowCloseMsg{Gen: stale})
+	m = mm.(Model)
+	if !m.stragglerWindowOpen {
+		t.Fatal("stale tick closed a newer window")
+	}
+	mm, _ = m.Update(StragglerWindowCloseMsg{Gen: m.stragglerGen})
+	m = mm.(Model)
+	if m.stragglerWindowOpen {
+		t.Fatal("current tick should close the window")
+	}
+	m.handleSessionUpdate(chunkUpdate("async"))
+	if got := m.streamBuffer.String(); got != "async" {
+		t.Fatalf("async chunk after timeout = %q, want accumulated", got)
+	}
+}

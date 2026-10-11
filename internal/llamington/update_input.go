@@ -45,6 +45,7 @@ func (m Model) submitPrompt(text, origin string) (tea.Model, tea.Cmd) {
 	m.streamStaticValid = false
 	m.streamFlushedIdx = -1
 	m.stragglerWindowOpen = false
+	m.turnFinalized = false
 
 	// Build user message content with image badges if present.
 	userContent := text

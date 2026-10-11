@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/undefinedopcode/ollama-acp/internal/ccperm"
@@ -30,6 +31,31 @@ import (
 // instead. The provider holds a single long-running `claude -p` process
 // (with --session-id) so multi-turn conversations stay continuous.
 //
+// # Turn accounting and the always-on reader
+//
+// Claude can end a turn with work still pending: Bash's run_in_background
+// parks a command in its own task list, and when that task completes claude
+// ENQUEUES A TASK-NOTIFICATION TO ITSELF and runs a fresh, unsolicited agent
+// turn (tools, text, and its own terminal result) with no host input at all.
+// Claude can also absorb a prompt that arrives mid-turn into the running turn.
+//
+// The provider therefore does not read stdout per-turn. A single reader
+// goroutine (ccReader, claudecode_reader.go) owns the stream for the whole
+// session, bucketing events by terminal result boundaries:
+//
+//   - A requested turn (Chat/ChatStream) gets the FIRST result after its user
+//     message is written. If claude absorbed the message into a running
+//     self-scheduled turn, that turn's result is the answer — correct, because
+//     its text already streamed live into this request's callbacks.
+//   - A result that completes while NO request is waiting is an unsolicited
+//     turn: it is surfaced via the IdleTurnHandler (SetIdleTurnHandler) so
+//     the host can display it — same shape as a cron-fired turn. Without a
+//     handler it is logged and dropped.
+//
+// This is the fix for the background-task desync where unsolicited turns
+// buffered unread and were replayed, one prompt late, against the user's next
+// question.
+//
 // Permission handling: this provider implements ToolEventProvider. When the
 // agent sets an OnApproval callback, the provider switches to
 // --permission-mode default and routes claude's can_use_tool control_request
@@ -45,6 +71,19 @@ type ClaudeCodeProvider struct {
 	// Chat/ChatStream. It carries OnToolCall/OnToolResult/OnApproval for the
 	// internal tool loop. Accessed under mu.
 	handler ToolEventHandler
+	// idle is the between-turn handler (SetIdleTurnHandler): unsolicited
+	// turns — claude re-invoking itself, e.g. after a background task
+	// completes — stream through it. Accessed under mu.
+	idle IdleTurnHandler
+	// reader is the always-on stdout consumer for the current session, nil
+	// when not started. Guarded by mu for readers outside the loop; the reader
+	// goroutine itself reaches back into the provider only via the snapshot
+	// accessors below (which take mu).
+	reader *ccReader
+	// serving is set (atomically) while the reader is executing a requested
+	// turn, so routePermission knows which approval callback to target: the
+	// turn's handler while serving, the idle handler otherwise.
+	serving atomic.Bool
 	// permissionModeResolved records the mode the running session was started
 	// with, so a handler change between turns (nil → set) can restart the
 	// process with the right mode.
@@ -60,8 +99,8 @@ type ClaudeCodeProvider struct {
 	// restart (the flag is fixed at spawn time).
 	systemPrompt string
 	// toolSocketResolved is the SessionToolSocket the running session was
-	// started with, so a change between turns (new bridge listener) triggers
-	// a restart — the MCP entry bakes the socket path into claude's spawn env.
+	// started with, so a change between turns (new bridge listener) triggers a
+	// restart — the MCP entry bakes the socket path into claude's spawn env.
 	toolSocketResolved string
 }
 
@@ -73,6 +112,16 @@ func (p *ClaudeCodeProvider) SetToolEventHandler(h ToolEventHandler) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.handler = h
+}
+
+// SetIdleTurnHandler installs the between-turn callback set. Unsolicited
+// claude turns (a completed background task's notification turn) stream
+// through it as they happen. Pass a zero value to disable. The provider keeps
+// its own copy; the caller may reuse its struct.
+func (p *ClaudeCodeProvider) SetIdleTurnHandler(h IdleTurnHandler) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.idle = h
 }
 
 // ClaudeCodeOptions configures the claude code CLI subprocess.
@@ -167,11 +216,15 @@ func (p *ClaudeCodeProvider) SetSessionToolBridge(socketPath, sessionID string) 
 
 // resolvePermissionMode picks the --permission-mode value for this turn based
 // on the configured override and whether an OnApproval handler is present.
+// Both the per-turn handler and the idle handler count: the idle handler gates
+// unsolicited turns (background-task completions), whose permission requests
+// can arrive before any Chat call — claude must be spawned with permission
+// routing from the start for those to fire.
 func (p *ClaudeCodeProvider) resolvePermissionMode() string {
 	if p.opts.PermissionMode != "" {
 		return p.opts.PermissionMode
 	}
-	if p.handler.OnApproval != nil {
+	if p.handler.OnApproval != nil || p.idle.OnApproval != nil {
 		return "default"
 	}
 	return "bypassPermissions"
@@ -195,7 +248,9 @@ func (p *ClaudeCodeProvider) resolvePermissionMode() string {
 // API-key auth is handled by the anthropic provider instead.
 func (p *ClaudeCodeProvider) ensureStarted(ctx context.Context, systemPrompt string) error {
 	wantMode := p.resolvePermissionMode()
-	wantPerm := p.handler.OnApproval != nil
+	// Permission routing is wanted when EITHER the turn handler or the idle
+	// handler carries OnApproval (the idle handler gates unsolicited turns).
+	wantPerm := p.handler.OnApproval != nil || p.idle.OnApproval != nil
 	// Restart if the mode, the permission-routing setup, or the system prompt changed.
 	if p.started && (p.permissionModeResolved != wantMode || p.wantsPerm() != wantPerm || p.systemPrompt != systemPrompt || p.toolSocketResolved != p.opts.SessionToolSocket) {
 		slog.Info("claude code: session config changed, restarting session",
@@ -287,11 +342,11 @@ func (p *ClaudeCodeProvider) ensureStarted(ctx context.Context, systemPrompt str
 		}
 	}
 	sopts := claudetest.Options{
-		Binary:                p.opts.Binary,
-		WorkingDir:            p.opts.WorkingDir,
-		Verbose:               true,
+		Binary:                 p.opts.Binary,
+		WorkingDir:             p.opts.WorkingDir,
+		Verbose:                true,
 		IncludePartialMessages: p.opts.PartialMessages,
-		ExtraArgs:             extra,
+		ExtraArgs:              extra,
 	}
 	sess, err := claudetest.Start(ctx, sopts)
 	if err != nil {
@@ -303,6 +358,13 @@ func (p *ClaudeCodeProvider) ensureStarted(ctx context.Context, systemPrompt str
 		p.teardown()
 		return fmt.Errorf("claude code: initialize: %w", err)
 	}
+	// The always-on reader takes ownership of stdout from here on: it buckets
+	// events by result boundaries, serves Chat/ChatStream turns, and surfaces
+	// unsolicited turns (background-task completions) through the idle
+	// handler. Started before p.started flips so a Chat can never race a nil
+	// reader.
+	p.reader = newCCReader(p, sess)
+	p.reader.start()
 	// When the permission bridge is active, claude spawns the ccperm MCP
 	// subprocess during init. Give it a brief moment to connect before we send
 	// the first user message, or claude may exit early (EOF) if the server
@@ -333,9 +395,17 @@ func (p *ClaudeCodeProvider) wantsPerm() bool { return p.permListener != nil }
 // teardown closes the session and the permission listener, resetting to the
 // pre-start state so ensureStarted can start fresh. Caller must hold the mutex.
 func (p *ClaudeCodeProvider) teardown() {
+	// Close the session FIRST: SIGTERM/kill makes claude's stdout hit EOF,
+	// which is what unblocks the reader goroutine (it may be parked on the
+	// events channel or mid-turn). The reader would otherwise only notice
+	// via its stop channel and a 3s-timeout wait here.
 	if p.sess != nil {
 		p.sess.Close()
 		p.sess = nil
+	}
+	if p.reader != nil {
+		p.reader.stop()
+		p.reader = nil
 	}
 	if p.permListener != nil {
 		p.permListener.Close()
@@ -398,30 +468,78 @@ func (p *ClaudeCodeProvider) resolveACPToolsBinary() string {
 }
 
 // routePermission is the ccperm.Listener handler: it converts the socket
-// Request into a ToolCall and calls OnApproval, returning the decision. It
-// reads p.handler under the mutex (OnApproval may be set per-turn).
+// Request into a ToolCall and calls OnApproval, returning the decision. The
+// approval callback is selected by what the reader is currently serving: the
+// per-turn handler while a requested turn is in flight, the idle handler
+// otherwise (claude asked for permission during an unsolicited turn). With
+// neither set it allows — defensive, matching the bypassPermissions setup.
 func (p *ClaudeCodeProvider) routePermission(req ccperm.Request) ccperm.Response {
-	p.mu.Lock()
-	h := p.handler
-	p.mu.Unlock()
-	if h.OnApproval == nil {
-		// Defensive: no handler → allow (shouldn't happen; we only start the
-		// listener when OnApproval is set).
-		return ccperm.Response{Behavior: "allow"}
-	}
 	var input json.RawMessage
 	if req.Input != nil {
 		input, _ = json.Marshal(req.Input)
 	}
-	call := ToolCall{ID: req.ToolUseID, Name: req.ToolName, Args: input}
-	approved, reason, err := h.OnApproval(call)
-	if err != nil {
-		return ccperm.Response{Behavior: "deny", Message: err.Error()}
-	}
+	approved, reason := p.approveIdleOrActive(ToolCall{ID: req.ToolUseID, Name: req.ToolName, Args: input})
 	if !approved {
 		return ccperm.Response{Behavior: "deny", Message: reason}
 	}
 	return ccperm.Response{Behavior: "allow", UpdatedInput: req.Input}
+}
+
+// approveIdleOrActive picks the OnApproval callback for a tool claude wants to
+// run: the idle handler's during unsolicited turns (reader not serving), the
+// per-turn handler's during a requested turn. The ToolCall's args are provided
+// as a map (the ccperm wire shape) — convert before calling.
+func (p *ClaudeCodeProvider) approveIdleOrActive(call ToolCall) (approved bool, reason string) {
+	var approve func(call ToolCall) (bool, string, error)
+	p.mu.Lock()
+	serving := p.serving.Load()
+	turnH := p.handler
+	idleH := p.idle
+	p.mu.Unlock()
+	switch {
+	case serving && turnH.OnApproval != nil:
+		approve = turnH.OnApproval
+	case !serving && idleH.OnApproval != nil:
+		approve = idleH.OnApproval
+	case turnH.OnApproval != nil:
+		approve = turnH.OnApproval
+	case idleH.OnApproval != nil:
+		approve = idleH.OnApproval
+	}
+	if approve == nil {
+		return true, ""
+	}
+	// The ccperm path hands us a decoded input map; marshal back to RawMessage
+	// so the callback sees the ToolCall shape it expects.
+	if call.Args == nil {
+		call.Args = json.RawMessage("{}")
+	}
+	approved, reason, err := approve(call)
+	if err != nil {
+		return false, err.Error()
+	}
+	return approved, reason
+}
+
+// handlerSnapshot copies the current per-turn handler for the reader goroutine
+// (which must not hold the provider mutex while invoking callbacks).
+func (p *ClaudeCodeProvider) handlerSnapshot() ToolEventHandler {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.handler
+}
+
+// idleHandlerSnapshot copies the current idle handler for the reader goroutine.
+func (p *ClaudeCodeProvider) idleHandlerSnapshot() IdleTurnHandler {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.idle
+}
+
+// setServing flips the serving flag the reader maintains so routePermission
+// targets the right approval callback.
+func (p *ClaudeCodeProvider) setServing(v bool) {
+	p.serving.Store(v)
 }
 
 // lastUserMessageReq extracts the most recent user message text and its images
@@ -505,10 +623,16 @@ func snapshotDelta(prev, text string, emitted int, partialMessages bool) (delta 
 	return "", isNewMsg
 }
 
-// run is the shared core: lazy-start, send the user turn, drain events until
-// the result, streaming text deltas to cb when non-nil. It also forwards
-// claude's internal tool calls/results to the handler (if set) and routes
-// permission prompts (can_use_tool control_requests) through OnApproval.
+// run is the shared core: ensure the session + reader are running, then hand
+// the turn to the reader goroutine, which writes the user message, streams
+// events to cb until the terminal result, and returns the final text. Tool
+// calls are not surfaced (claude runs its own); permission prompts route
+// through OnApproval via the provider's approval plumbing.
+//
+// The reader owns stdout for the session's lifetime (see claudecode_reader.go);
+// run only waits for its turn's bucket to complete. Between turns the reader
+// keeps consuming, surfacing unsolicited turns (completed background-task
+// notifications) through the IdleTurnHandler.
 func (p *ClaudeCodeProvider) run(ctx context.Context, req *ChatRequest, cb StreamCallback) (*ChatResponse, error) {
 	sysPrompt := systemPromptFromReq(req)
 	p.mu.Lock()
@@ -516,8 +640,7 @@ func (p *ClaudeCodeProvider) run(ctx context.Context, req *ChatRequest, cb Strea
 		p.mu.Unlock()
 		return nil, err
 	}
-	sess := p.sess
-	handler := p.handler
+	reader := p.reader
 	p.mu.Unlock()
 
 	prompt, images, err := lastUserMessageReq(req)
@@ -531,168 +654,21 @@ func (p *ClaudeCodeProvider) run(ctx context.Context, req *ChatRequest, cb Strea
 		turnCtx, cancel = context.WithTimeout(ctx, p.opts.TurnTimeout)
 		defer cancel()
 	}
-	// turnCtx bounds the read loop below (NextCtx aborts on turnCtx.Done()). It
-	// does NOT own the subprocess: claude is started with context.Background()
-	// (see claudetest.Start) so a turn timeout or the per-turn prompt context
-	// being cancelled at the end of session.Prompt does not kill the process —
-	// it only bails out of the current read, leaving claude alive for the next
-	// turn.
+	// turnCtx bounds this turn only (the reader aborts streaming and drops the
+	// response when it fires). It does NOT own the subprocess: claude is
+	// started with context.Background() (see claudetest.Start) so a turn
+	// timeout or the per-turn prompt context being cancelled at the end of
+	// session.Prompt does not kill the process — and the always-on reader
+	// keeps consuming, so a cancelled turn's result is surfaced as an
+	// unsolicited turn instead of poisoning the next one.
 
-	// Send the user turn. When images are attached, claude's stream-json input
-	// requires content to be an array of content blocks (text + image), per
-	// the Anthropic Messages API ContentBlockParam shape — geany's old
-	// cli_session.c built exactly this. A plain string is fine otherwise.
-	if len(images) > 0 {
-		blocks := []claudetest.ContentBlockInput{
-			{Type: "text", Text: prompt},
-		}
-		for _, img := range images {
-			media := img.MediaType
-			if media == "" {
-				media = "image/png"
-			}
-			blocks = append(blocks, claudetest.ContentBlockInput{
-				Type:   "image",
-				Source: &claudetest.ImageSource{Type: "base64", MediaType: media, Data: img.Data},
-			})
-		}
-		if err := sess.SendUserBlocks(blocks); err != nil {
-			return nil, fmt.Errorf("claude code: send user: %w", err)
-		}
-	} else {
-		if err := sess.SendUser(prompt); err != nil {
-			return nil, fmt.Errorf("claude code: send user: %w", err)
-		}
+	rreq := &readerRequest{
+		text:   prompt,
+		images: images,
+		stream: cb,
+		resp:   make(chan readerResponse, 1),
 	}
-
-	// With --verbose each assistant event is the FULL cumulative snapshot. We
-	// stream only the newly-seen trailing text by remembering how much we've
-	// already emitted.
-	var (
-		emitted       int
-		finalText     string
-		// toolUseByID maps tool_use IDs to their ToolCall so we can pair the
-		// tool_result user events with the originating call for OnToolResult.
-		toolUseByID = make(map[string]ToolCall)
-		// seenToolUse tracks tool_use IDs we've already fired OnToolCall for,
-		// since --verbose snapshots repeat them across assistant events.
-		seenToolUse = make(map[string]bool)
-	)
-	for {
-		if turnCtx.Err() != nil {
-			return nil, turnCtx.Err()
-		}
-		// NextCtx aborts the read on turnCtx cancellation WITHOUT killing the
-		// subprocess: the claude process is long-lived and reused across
-		// turns, but the per-turn prompt context is cancelled at the end of
-		// session.Prompt. Using Next (a plain blocking read) would either
-		// block forever past the turn or, with the old exec.CommandContext
-		// wiring, get the process killed on cancel. NextCtx lets us bail
-		// out of a cancelled turn while leaving claude running for the next.
-		ev, err := sess.NextCtx(turnCtx)
-		if err != nil {
-			return nil, fmt.Errorf("claude code: read event: %w", err)
-		}
-		switch ev.Type {
-		case "system":
-			// system/init etc. — informational.
-		case "stream_event":
-			// Only emitted with --include-partial-messages. Forward text deltas
-			// to the streaming callback for token-by-token output. The
-			// cumulative assistant snapshot still arrives separately and is
-			// used to track tool_use blocks + finalText; we DON'T stream from
-			// the snapshot when partial messages are active (it would double-
-			// stream the same text).
-			if cb == nil {
-				continue
-			}
-			var se claudetest.StreamEvent
-			if err := json.Unmarshal(ev.Raw, &se); err != nil {
-				continue
-			}
-			if se.Event.Type != "content_block_delta" {
-				continue
-			}
-			var d claudetest.StreamDelta
-			if err := json.Unmarshal(se.Event.Delta, &d); err != nil {
-				continue
-			}
-			if d.Type == "text_delta" && d.Text != "" {
-				cb(StreamChunk{Content: d.Text})
-				// Track emitted text so the assistant-snapshot path doesn't
-				// re-stream it (partial mode streams the canonical text).
-				emitted += len(d.Text)
-			}
-		case "control_request":
-			// CC is asking for permission to use a tool (can_use_tool) or, less
-			// commonly, another host-callback subtype. Route can_use_tool to
-			// OnApproval; ignore unknown subtypes (they'll time out on CC's side).
-			p.handleControlRequest(ctx, ev, sess, handler)
-		case "assistant":
-			var a claudetest.AssistantEvent
-			if err := json.Unmarshal(ev.Raw, &a); err != nil {
-				continue
-			}
-			text := a.TextBlocks()
-			delta, isNewMsg := snapshotDelta(finalText, text, emitted, p.opts.PartialMessages)
-			if isNewMsg {
-				emitted = 0
-			}
-			finalText = text
-			// Stream the delta beyond what we've already emitted. With
-			// cumulative snapshots (no partial messages), text only grows
-			// within a message and the new suffix is text[emitted:]. With
-			// partial messages active, text deltas were already streamed via
-			// stream_event, so emitted tracks them and the delta is empty
-			// (avoid double-stream).
-			if cb != nil && delta != "" {
-				cb(StreamChunk{Content: delta})
-			}
-			if len(text) > emitted {
-				emitted = len(text)
-			}
-			// Forward any tool_use blocks to OnToolCall (once each).
-			if handler.OnToolCall != nil {
-				for _, b := range a.Blocks() {
-					if b.Type != "tool_use" || seenToolUse[b.ID] {
-						continue
-					}
-					seenToolUse[b.ID] = true
-					tc := ToolCall{ID: b.ID, Name: b.Name, Args: json.RawMessage(b.Input)}
-					toolUseByID[b.ID] = tc
-					handler.OnToolCall(tc)
-				}
-			}
-		case "user":
-			// tool_result echo — claude ran a tool; pair with the originating
-			// call and forward to OnToolResult if set.
-			if handler.OnToolResult != nil {
-				p.forwardToolResult(ev, toolUseByID, handler)
-			}
-		case "result":
-			var r claudetest.ResultEvent
-			if err := json.Unmarshal(ev.Raw, &r); err != nil {
-				return nil, fmt.Errorf("claude code: parse result: %w", err)
-			}
-			r.Raw = ev.Raw
-			if r.IsError {
-				return nil, fmt.Errorf("claude code: turn failed: %s", r.UnwrapResult())
-			}
-			// Prefer the unwrapped result text; fall back to streamed text.
-			out := r.UnwrapResult()
-			if out == "" {
-				out = finalText
-			}
-			if cb != nil {
-				cb(StreamChunk{Done: true})
-			}
-			return &ChatResponse{
-				Content:      out,
-				FinishReason: "stop",
-				Usage:        claudeUsageFromResult(r),
-			}, nil
-		}
-	}
+	return reader.send(turnCtx, rreq)
 }
 
 // handleControlRequest routes a can_use_tool control_request to the OnApproval

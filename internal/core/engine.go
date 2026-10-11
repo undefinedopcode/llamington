@@ -189,7 +189,7 @@ func (e *Engine) SetExtraToolProvider(p bridge.ExtraToolProvider) { e.extraToolP
 // for in-process mode. Bind does not start the dispatch loop; call
 // handler.Run(ctx) (directly or via Serve) for that.
 func (e *Engine) Bind(handler *transport.Handler) {
-	brg := bridge.NewBridge(handler, bridge.BridgeConfig{
+	cfg := bridge.BridgeConfig{
 		Model:             e.cfg.Model,
 		ProviderURL:       e.cfg.ProviderURL,
 		APIKey:            e.cfg.APIKey,
@@ -202,17 +202,29 @@ func (e *Engine) Bind(handler *transport.Handler) {
 		MaxSubagentDepth:  e.cfg.MaxSubagentDepth,
 		SubagentRunner:    e.subagentRunner,
 		ArtifactStore:     e.artifactStore,
-		CronScheduler:    e.cronScheduler,
-		WorkflowStore:      e.workflowStore,
-		BrowserStore:       e.browserStore,
-		ExtraToolProvider:  e.extraToolProvider,
+		CronScheduler:     e.cronScheduler,
+		WorkflowStore:     e.workflowStore,
+		BrowserStore:      e.browserStore,
+		ExtraToolProvider: e.extraToolProvider,
 		// EnqueueFunc lets the bridge build a per-session workflows.Notifier
 		// that delivers workflow completion/failure/cancel messages back to
 		// the parent session as a full agent turn, reusing the cron-enqueue
 		// path (which closes over the session manager). Nil when the engine
 		// has no session manager (never); the bridge treats nil as
 		// "notifications disabled".
-		EnqueueFunc:        e.EnqueueCronPrompt,
+		EnqueueFunc: e.EnqueueCronPrompt,
+	}
+	brg := bridge.NewBridge(handler, cfg)
+
+	// IdleTurnHandlerBuilder lets the bridge ask core to install the
+	// agent.IdleTurnHandler that surfaces unsolicited claude turns (completed
+	// background tasks re-invoking the CLI) to the client — same streaming/
+	// permission plumbing as user turns. Called from SetupSession/SwitchModel
+	// when the provider is a Claude Code provider. Set post-construction since
+	// the closure needs brg itself.
+	brg.SetIdleTurnHandlerBuilder(func(sess *session.Session) {
+		srv := &server{engine: e, bridge: brg}
+		srv.wireIdleTurnHandler(sess)
 	})
 
 	// Configure RAG if enabled.

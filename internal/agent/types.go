@@ -176,3 +176,47 @@ type ToolEventHandler struct {
 type ToolEventProvider interface {
 	SetToolEventHandler(h ToolEventHandler)
 }
+
+// IdleTurnHandler is the callback set a ClaudeCodeProvider-style provider uses
+// to surface UNSOLICITED turns: turns claude runs on its own initiative
+// between host prompts, classically a completed background Bash task whose
+// task-notification re-invokes the model. Without a handler these turns are
+// logged and dropped — which is how the background-task desync manifested: the
+// turn's text buffered unread and replayed against the user's next prompt.
+//
+// The host installs one provider-wide (SetIdleTurnHandler); it persists across
+// turns, unlike the per-turn ToolEventHandler. All fields are optional.
+type IdleTurnHandler struct {
+	// OnChunk streams unsolicited-turn assistant text as it arrives. The
+	// host should accumulate it like any streaming turn.
+	OnChunk func(chunk string)
+	// OnToolCall / OnToolResult mirror ToolEventHandler: the unsolicited
+	// turn's internal tool lifecycle (claude running its own tools).
+	OnToolCall   func(call ToolCall)
+	OnToolResult func(call ToolCall, result, display string, isError bool)
+	// OnApproval gates the unsolicited turn's internal tool calls. When nil,
+	// permission requests during an idle turn fall back to the per-turn
+	// handler's OnApproval (and to allow when neither is set).
+	OnApproval func(call ToolCall) (approved bool, reason string, err error)
+	// OnUnsolicitedTurn fires once when an unsolicited turn completes,
+	// carrying its final text. The host uses it to finalize the streamed
+	// message (the async-turn equivalent of the agent_message marker).
+	OnUnsolicitedTurn func(text string)
+}
+
+// isZero reports whether no callback is set — used by the provider to decide
+// between the idle handler and the per-turn fallback.
+func (h IdleTurnHandler) isZero() bool {
+	return h.OnChunk == nil && h.OnToolCall == nil && h.OnToolResult == nil &&
+		h.OnApproval == nil && h.OnUnsolicitedTurn == nil
+}
+
+// toolEventHandler projects the idle handler onto the per-turn handler shape
+// for code paths that speak ToolEventHandler.
+func (h IdleTurnHandler) toolEventHandler() ToolEventHandler {
+	return ToolEventHandler{
+		OnToolCall:   h.OnToolCall,
+		OnToolResult: h.OnToolResult,
+		OnApproval:   h.OnApproval,
+	}
+}

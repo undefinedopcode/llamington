@@ -232,6 +232,12 @@ type Bridge struct {
 	// by createWorkflowStartTool to deliver workflow completion messages to the
 	// parent session. Set from BridgeConfig.EnqueueFunc.
 	enqueueFunc EnqueueFunc
+
+	// idleHandlerBuilder, when non-nil, is called after a Claude Code provider
+	// is attached to a session (SetupSession/SwitchModel) so core can install
+	// the IdleTurnHandler that surfaces unsolicited claude turns. Set from
+	// BridgeConfig.IdleTurnHandlerBuilder.
+	idleHandlerBuilder func(sess *session.Session)
 }
 
 // SubagentRunner drives in-process child agent sessions on behalf of the
@@ -589,6 +595,16 @@ func (b *Bridge) SetMemoryConfig(cfg *memory.Config) {
 // the active model is a "claude:" / "claude-code:" spec. nil = defaults.
 func (b *Bridge) SetClaudeCodeConfig(cfg *agent.ClaudeCodeOptions) {
 	b.claudeCodeConfig = cfg
+}
+
+// SetIdleTurnHandlerBuilder installs the core hook that builds the per-
+// session IdleTurnHandler for Claude Code providers. Called after Bind
+// constructs the bridge (core needs the bridge instance to close over, which
+// is why this is a setter rather than a BridgeConfig field). Nil disables
+// surfacing unsolicited turns: they are still consumed in order (the stream
+// never desyncs) but are logged and dropped.
+func (b *Bridge) SetIdleTurnHandlerBuilder(builder func(sess *session.Session)) {
+	b.idleHandlerBuilder = builder
 }
 
 // isClaudeCodeModel reports whether the model spec routes to the Claude Code
@@ -1219,6 +1235,12 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 		if err := exposeSessionTools(sess, ccp, tools); err != nil {
 			return fmt.Errorf("expose session tools: %w", err)
 		}
+	}
+	// Claude Code provider (full-surface mode or not): install the idle-turn
+	// handler so unsolicited turns (completed background tasks re-invoking
+	// claude) stream to the client instead of buffering unread.
+	if _, ok := provider.(*agent.ClaudeCodeProvider); ok && b.idleHandlerBuilder != nil {
+		b.idleHandlerBuilder(sess)
 	}
 	return nil
 }
@@ -3424,6 +3446,11 @@ func (b *Bridge) SwitchModel(sess *session.Session, modelSpec string) (string, e
 				if err := exposeSessionTools(sess, ccp, a.Tools()); err != nil {
 					return "", fmt.Errorf("expose session tools: %w", err)
 				}
+			}
+			// Claude Code provider: (re)install the idle-turn handler on the
+			// fresh provider — the handler closes over the session.
+			if _, ok := provider.(*agent.ClaudeCodeProvider); ok && b.idleHandlerBuilder != nil {
+				b.idleHandlerBuilder(sess)
 			}
 		}
 	}

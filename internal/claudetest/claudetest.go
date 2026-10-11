@@ -28,6 +28,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -62,17 +63,37 @@ type Options struct {
 
 // Session wraps a running `claude -p --input-format stream-json ...` subprocess
 // and reads its NDJSON stdout one line at a time.
+//
+// Reading is pump-based: Start launches a single goroutine that continuously
+// reads stdout, parses each NDJSON line into an Event, and pushes it into an
+// unbuffered channel. Consumers call Next / NextWithTimeout / NextCtx, all of
+// which just select on the channel. This has three properties the old direct
+// reads couldn't offer:
+//
+//   - stdout is drained even when no turn is actively reading, so a background
+//     task notification emitted between turns never fills the OS pipe. It is
+//     buffered here, in order, ready to be consumed.
+//   - a cancelled read leaves no orphaned goroutine or half-consumed line
+//     behind: cancelling just abandons the select, and the event stays in the
+//     channel for the next reader.
+//   - reads can be bounded by time (NextWithTimeout) for quiescence probes
+//     without any per-read goroutine races on a shared bufio.Reader.
 type Session struct {
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
 	stdout *bufio.Reader
 	closed bool
 	mu     sync.Mutex
-	// readMu serializes stdout reads so a cancelled NextCtx goroutine (still
-	// blocked on ReadBytes) drains before the next read starts, preventing two
-	// goroutines from racing on the same bufio.Reader. Held for the duration of
-	// a single line read.
-	readMu sync.Mutex
+
+	// events carries parsed stdout events, in order. Unbuffered: the pump blocks
+	// until a consumer takes the event, bounding memory to one line. The pump
+	// closes it at EOF or on a fatal read error.
+	events chan *Event
+	// readErr carries the pump's terminal error (usually io.EOF) after events
+	// closes; read with Next's io.EOF return instead when non-nil.
+	pumpDone chan struct{}
+	// pumpErr holds the terminal read error, set before pumpDone closes.
+	pumpErr error
 }
 
 // Start spawns the claude subprocess in stream-json mode and returns a Session
@@ -127,18 +148,61 @@ func Start(ctx context.Context, opts Options) (*Session, error) {
 	}
 
 	s := &Session{
-		cmd:    cmd,
-		stdin:  stdin,
-		stdout: bufio.NewReaderSize(stdout, 1024*1024),
+		cmd:      cmd,
+		stdin:    stdin,
+		stdout:   bufio.NewReaderSize(stdout, 1024*1024),
+		events:   make(chan *Event),
+		pumpDone: make(chan struct{}),
 	}
+	// The pump reads stdout for the lifetime of the process, independent of any
+	// turn's context. See the Session doc comment: this is what makes
+	// between-turn output (e.g. a completed background task's notification
+	// turn) get buffered instead of filling the pipe unread.
+	go s.pump()
 	return s, nil
 }
 
+// pump reads NDJSON lines from stdout forever, pushing each parsed Event into
+// the events channel. On EOF or a fatal read error it records the error and
+// closes events. It exits only when stdout ends (claude exited) or the reader
+// is blocked forever on a consumer that never comes — Close unblocks it via
+// process teardown, after which Read returns EOF.
+func (s *Session) pump() {
+	defer close(s.events)
+	defer close(s.pumpDone)
+	for {
+		line, err := s.stdout.ReadBytes('\n')
+		if err != nil {
+			// EOF (claude exited) or a broken pipe. parseLine trims; a partial
+			// final line (no trailing newline) is still worth parsing when it
+			// holds JSON.
+			if len(line) > 0 {
+				if ev, perr := s.parseLine(line); perr == nil {
+					s.events <- ev
+				}
+			}
+			s.pumpErr = err
+			return
+		}
+		ev, err := s.parseLine(line)
+		if err != nil {
+			// Unparseable line: skip it rather than kill the session. Claude
+			// emits NDJSON; a bad line is a protocol surprise worth logging.
+			slog.Debug("claude stdout: unparseable line skipped", "error", err)
+			continue
+		}
+		s.events <- ev
+	}
+}
+
 // Close stops the subprocess and closes stdin. Safe to call multiple times.
+// After the process exits, the stdout pump drains and exits; this method waits
+// briefly for it (consuming any remaining events it is blocked delivering) so
+// the pump goroutine never outlives the session.
 func (s *Session) Close() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed {
+		s.mu.Unlock()
 		return nil
 	}
 	s.closed = true
@@ -159,7 +223,23 @@ func (s *Session) Close() error {
 			<-done
 		}
 	}
-	return nil
+	s.mu.Unlock()
+
+	// The pump may be blocked delivering an event to a consumer that is gone.
+	// Drain until it terminates (EOF after process death closes the channel).
+	// Bounded: after process death the pump has at most the pipe's remaining
+	// bytes left to read.
+	drainDeadline := time.After(5 * time.Second)
+	for {
+		select {
+		case <-s.pumpDone:
+			return nil
+		case <-s.events:
+			// Discard a trailing event.
+		case <-drainDeadline:
+			return nil
+		}
+	}
 }
 
 // send writes one NDJSON object to stdin.
@@ -183,67 +263,68 @@ type Event struct {
 	Raw     json.RawMessage `json:"-"`
 }
 
-// Next reads and parses the next NDJSON event. Returns io.EOF at stream end.
+// Next reads and parses the next NDJSON event, blocking until one arrives.
+// Returns io.EOF at stream end. Events arrive in order; the pump may have read
+// them long before (see the Session doc comment).
 func (s *Session) Next() (*Event, error) {
-	line, err := s.stdout.ReadBytes('\n')
-	if err != nil {
-		return nil, err
+	ev, ok := <-s.events
+	if !ok {
+		return nil, s.pumpErr
 	}
-	return s.parseLine(line)
+	return ev, nil
+}
+
+// Events exposes the raw event stream for callers that need to select over it
+// alongside other channels (e.g. the always-on reader in the agent provider).
+// The channel closes at stream end (claude exited). Receiving from it consumes
+// the event; mixing raw receives with Next/NextCtx/NextWithTimeout on the same
+// session is fine (they all read the same channel) but obviously changes which
+// caller gets which event.
+func (s *Session) Events() <-chan *Event { return s.events }
+
+// NextWithTimeout is like Next but gives up after timeout. It returns
+// (nil, ErrQuiet) when nothing arrived in the window — not an error condition,
+// just "the stream is quiet". A real stream error (EOF) is returned as-is.
+func (s *Session) NextWithTimeout(timeout time.Duration) (*Event, error) {
+	select {
+	case ev, ok := <-s.events:
+		if !ok {
+			return nil, s.pumpErr
+		}
+		return ev, nil
+	case <-time.After(timeout):
+		return nil, ErrQuiet
+	}
 }
 
 // NextCtx is like Next but aborts the read when ctx is cancelled. It returns
-// ctx.Err() when the context is cancelled mid-read; crucially, it does NOT
-// close the subprocess or its stdout — the read goroutine is abandoned but the
-// process keeps running, so the next turn can resume reading. (The partial line
-// read into the bufio.Reader's buffer is lost on cancellation, but claude emits
-// complete NDJSON lines and a cancelled turn means we no longer care about the
-// in-flight response anyway.)
+// ctx.Err() when the context is cancelled while waiting; crucially, it does
+// NOT close the subprocess or its stdout — the event (if one arrives later)
+// stays in the channel for the next reader. Cancelling a turn mid-response
+// therefore loses nothing: the pump keeps buffering, and the next turn's
+// reader picks up exactly where this one stopped.
 //
 // This is the read primitive the ClaudeCodeProvider uses per turn: the per-turn
 // prompt context is cancelled at the end of session.Prompt, and we must not let
 // that kill the long-lived claude process (see Start's doc comment).
-//
-// Reads are serialized by readMu so a previously-cancelled NextCtx (whose
-// goroutine is still blocked on ReadBytes) finishes its read before the next
-// call starts one. This prevents two goroutines from racing on the shared
-// bufio.Reader: the next call blocks on readMu until the stale read completes,
-// then issues its own read. The stale line is discarded by the caller (it
-// belongs to the cancelled turn's response, which we no longer want).
 func (s *Session) NextCtx(ctx context.Context) (*Event, error) {
-	type result struct {
-		ev  *Event
-		err error
-	}
-	// Acquire the read lock BEFORE checking ctx so a stale read goroutine from a
-	// previously-cancelled call gets to drain: the next caller waits here until
-	// that read finishes, then proceeds. Without this, two reads could race on
-	// s.stdout.
-	ch := make(chan result, 1)
-	go func() {
-		s.readMu.Lock()
-		defer s.readMu.Unlock()
-		line, err := s.stdout.ReadBytes('\n')
-		if err != nil {
-			ch <- result{nil, err}
-			return
-		}
-		ev, err := s.parseLine(line)
-		ch <- result{ev, err}
-	}()
 	select {
-	case r := <-ch:
-		return r.ev, r.err
+	case ev, ok := <-s.events:
+		if !ok {
+			return nil, s.pumpErr
+		}
+		return ev, nil
 	case <-ctx.Done():
-		// Leave the goroutine running; it will release readMu when its ReadBytes
-		// returns (claude emits a line or closes stdout eventually). The next
-		// NextCtx call waits on readMu for that to happen.
 		return nil, ctx.Err()
 	}
 }
 
-// parseLine trims and unmarshals one NDJSON line into an Event. Shared by Next
-// and NextCtx.
+// ErrQuiet is returned by NextWithTimeout when no event arrived within the
+// window. Callers use it to probe for stream quiescence.
+var ErrQuiet = errors.New("claudetest: stream quiet")
+
+// parseLine trims and unmarshals one NDJSON line into an Event. Shared by all
+// read paths.
 func (s *Session) parseLine(line []byte) (*Event, error) {
 	// Trim trailing whitespace (the \n and any \r).
 	for len(line) > 0 && (line[len(line)-1] == '\n' || line[len(line)-1] == '\r') {
@@ -264,7 +345,7 @@ func (s *Session) parseLine(line []byte) (*Event, error) {
 
 type userMessage struct {
 	Type    string      `json:"type"`
-	Message messageBody  `json:"message"`
+	Message messageBody `json:"message"`
 }
 
 // messageBody carries a user turn. Content is `any` so it can be a plain
@@ -291,14 +372,14 @@ func (s *Session) SendUserBlocks(blocks []ContentBlockInput) error {
 // base64/URL image block, matching the Anthropic Messages API shape claude
 // passes straight through to the model.
 type ContentBlockInput struct {
-	Type   string         `json:"type"`   // "text" or "image"
-	Text   string         `json:"text,omitempty"`
-	Source *ImageSource    `json:"source,omitempty"` // image only
+	Type   string       `json:"type"` // "text" or "image"
+	Text   string       `json:"text,omitempty"`
+	Source *ImageSource `json:"source,omitempty"` // image only
 }
 
 // ImageSource is the source field of an image content block.
 type ImageSource struct {
-	Type      string `json:"type"`       // "base64" or "url"
+	Type      string `json:"type"`                 // "base64" or "url"
 	MediaType string `json:"media_type,omitempty"` // base64 only
 	Data      string `json:"data,omitempty"`       // base64 only
 	URL       string `json:"url,omitempty"`        // url only
@@ -314,7 +395,7 @@ type ImageSource struct {
 func (s *Session) SendControlResponse(requestID, subtype string, allow bool, reason string, updatedInput map[string]any) error {
 	resp := map[string]any{
 		"request_id": requestID,
-		"subtype":   subtype,
+		"subtype":    subtype,
 	}
 	if allow {
 		inner := map[string]any{"behavior": "allow", "updatedInput": updatedInput}
@@ -378,20 +459,11 @@ func (s *Session) Initialize(ctx context.Context, timeout time.Duration) (json.R
 		if time.Now().After(deadline) {
 			return nil, fmt.Errorf("initialize: timed out after %s waiting for control_response %s", timeout, rid)
 		}
-		// Set a read deadline via a goroutine; bufio.Reader has no deadline, so
-		// we rely on the context killing the process if we over-run.
-		evCh := make(chan *Event, 1)
-		errCh := make(chan error, 1)
-		go func() {
-			ev, err := s.Next()
-			if err != nil {
-				errCh <- err
-				return
-			}
-			evCh <- ev
-		}()
 		select {
-		case ev := <-evCh:
+		case ev, ok := <-s.events:
+			if !ok {
+				return nil, fmt.Errorf("initialize: read: %w", s.pumpErr)
+			}
 			if ev.Type == "control_response" {
 				// The request_id is nested inside `response`, not at the top
 				// level (verified against claude 2.1.224). Shape:
@@ -413,8 +485,6 @@ func (s *Session) Initialize(ctx context.Context, timeout time.Duration) (json.R
 			}
 			// system/init may arrive first; log and keep waiting.
 			slog.Debug("initialize: non-control_response event", "type", ev.Type, "subtype", ev.Subtype)
-		case err := <-errCh:
-			return nil, fmt.Errorf("initialize: read: %w", err)
 		case <-time.After(time.Until(deadline)):
 			return nil, fmt.Errorf("initialize: timed out after %s", timeout)
 		}

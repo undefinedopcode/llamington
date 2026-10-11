@@ -46,15 +46,15 @@ const SocketEnvVar = "CLAUDE_PERM_SOCKET"
 
 // Request is a permission prompt forwarded from claude code via the MCP tool.
 type Request struct {
-	ToolUseID string          `json:"tool_use_id"`
-	ToolName  string          `json:"tool_name"`
-	Input     map[string]any  `json:"input"`
+	ToolUseID string         `json:"tool_use_id"`
+	ToolName  string         `json:"tool_name"`
+	Input     map[string]any `json:"input"`
 }
 
 // Response is the decision the provider returns. Behavior is "allow" or "deny".
 type Response struct {
 	Behavior     string         `json:"behavior"`
-	UpdatedInput map[string]any  `json:"updatedInput,omitempty"`
+	UpdatedInput map[string]any `json:"updatedInput,omitempty"`
 	Message      string         `json:"message,omitempty"`
 }
 
@@ -158,7 +158,11 @@ type Listener struct {
 	listener net.Listener
 	handler  func(Request) Response
 	wg       sync.WaitGroup
-	cancel   context.CancelFunc
+	// mu guards cancel: Serve assigns it on its goroutine while Close reads
+	// it from the caller's — a data race the race detector caught once
+	// teardown overlapped Serve startup.
+	mu     sync.Mutex
+	cancel context.CancelFunc
 }
 
 // Listen creates a Listener on a fresh Unix domain socket in a temp dir. The
@@ -181,7 +185,10 @@ func Listen(handler func(Request) Response) (*Listener, string, error) {
 // Serve accepts connections until Close is called. Each connection handles one
 // request (read Request, call handler, write Response, close).
 func (l *Listener) Serve(ctx context.Context) {
-	ctx, l.cancel = context.WithCancel(ctx)
+	ctx, cancel := context.WithCancel(ctx)
+	l.mu.Lock()
+	l.cancel = cancel
+	l.mu.Unlock()
 	for {
 		conn, err := l.listener.Accept()
 		if err != nil {
@@ -214,8 +221,12 @@ func (l *Listener) handle(ctx context.Context, conn net.Conn) {
 
 // Close stops the listener and waits for in-flight requests to finish.
 func (l *Listener) Close() error {
-	if l.cancel != nil {
-		l.cancel()
+	l.mu.Lock()
+	cancel := l.cancel
+	l.cancel = nil
+	l.mu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 	err := l.listener.Close()
 	l.wg.Wait()

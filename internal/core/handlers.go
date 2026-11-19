@@ -88,7 +88,7 @@ func (s *server) handleInitialize(ctx context.Context, params json.RawMessage) (
 				{Name: "clear", Description: "Clear conversation history"},
 				{Name: "compact", Description: "Compress context by summarizing old messages"},
 				{Name: "context", Description: "Show token usage and context info"},
-				{Name: "cache", Description: "Show prompt caching statistics (Anthropic only)"},
+				{Name: "cache", Description: "Show prompt caching statistics (Anthropic and Ollama)"},
 				{Name: "model", Description: "Show or switch model (preserves context)", Args: "[name]"},
 				{Name: "models", Description: "List available Ollama models"},
 				{Name: "time", Description: "Display current time"},

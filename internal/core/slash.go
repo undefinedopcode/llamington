@@ -74,7 +74,7 @@ func (s *server) slashResult(ctx context.Context, sess *session.Session, text st
 		result += "  /clear          - Clear conversation history\n"
 		result += "  /compact        - Compress context by summarizing old messages\n"
 		result += "  /context        - Show token usage and context info\n"
-		result += "  /cache          - Show prompt caching statistics (Anthropic only)\n"
+		result += "  /cache          - Show prompt caching statistics (Anthropic and Ollama)\n"
 		result += "  /model [name]   - Show or switch model across all configured providers\n"
 		result += "  /models         - List all models from config (across providers)\n"
 		result += "  /detect [save]  - Probe for available providers/models; 'save' adds them to config\n"
@@ -138,11 +138,11 @@ func (s *server) slashResult(ctx context.Context, sess *session.Session, text st
 		}
 
 	case "cache":
-		// Show cache performance statistics (Anthropic only)
+		// Show cache performance statistics (Anthropic and Ollama)
 		if a := sess.Agent(); a != nil {
 			stats := a.CacheStats()
 			if !stats.ProviderSupported {
-				result = fmt.Sprintf("Unavailable for '%s' (Anthropic only)", a.Model())
+				result = fmt.Sprintf("Unavailable for '%s' (Anthropic and Ollama only)", a.Model())
 			} else if stats.TotalRequests == 0 {
 				result = "No cache statistics yet (no requests made)"
 			} else {

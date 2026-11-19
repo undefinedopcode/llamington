@@ -12,10 +12,10 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/transport"
 )
 
-// TestSlashCache_NonAnthropic verifies /cache reports caching as unavailable for
-// a non-Anthropic (Ollama) model without any network call.
-func TestSlashCache_NonAnthropic(t *testing.T) {
-	a := agent.New(fakeProvider{}, agent.WithModel("ollama:test"))
+// TestSlashCache_Unsupported verifies /cache reports caching as unavailable for
+// a provider that doesn't report cache token counts, without any network call.
+func TestSlashCache_Unsupported(t *testing.T) {
+	a := agent.New(fakeProvider{}, agent.WithModel("openai:test"))
 	sess := newTestSession()
 	sess.SetAgent(a, nil)
 
@@ -24,8 +24,8 @@ func TestSlashCache_NonAnthropic(t *testing.T) {
 	if !send {
 		t.Fatal("/cache should produce output")
 	}
-	if !strings.Contains(out, "Anthropic only") {
-		t.Errorf("/cache for ollama model = %q, want Anthropic-only notice", out)
+	if !strings.Contains(out, "Unavailable") {
+		t.Errorf("/cache for unsupported provider = %q, want unavailable notice", out)
 	}
 }
 

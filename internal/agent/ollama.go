@@ -109,13 +109,13 @@ type ollamaResponse struct {
 	Done       bool          `json:"done"`
 	DoneReason string        `json:"done_reason,omitempty"`
 
-	// Token counts (only in final response). PromptEvalCount only counts
-	// tokens actually evaluated this request: tokens served from the server's
-	// prompt prefix cache are excluded, so on a warm cache this is far smaller
-	// than the full prompt. A low value on a long conversation therefore means
-	// the prefix cache is working, not that the context shrank.
-	PromptEvalCount int `json:"prompt_eval_count,omitempty"`
-	EvalCount       int `json:"eval_count,omitempty"`
+	// Token counts (only in final response). PromptEvalCount is the full
+	// prompt size, including tokens served from the server's prompt prefix
+	// cache; PromptEvalCachedCount is the cached portion of it. Cache hits are
+	// only visible through the latter.
+	PromptEvalCount       int `json:"prompt_eval_count,omitempty"`
+	PromptEvalCachedCount int `json:"prompt_eval_cached_count,omitempty"`
+	EvalCount             int `json:"eval_count,omitempty"`
 }
 
 // Chat implements Provider.Chat for Ollama.
@@ -230,12 +230,11 @@ func (p *OllamaProvider) ChatStream(ctx context.Context, req *ChatRequest, cb St
 	}
 
 	if finalResp != nil {
-		// prompt_eval counts only uncached tokens; a small value relative to
-		// the conversation size indicates a prompt-cache hit.
 		slog.Debug("ollama stream finished",
 			"content_len", fullContent.Len(),
 			"tool_calls", len(allToolCalls),
 			"prompt_eval", finalResp.PromptEvalCount,
+			"prompt_eval_cached", finalResp.PromptEvalCachedCount,
 			"eval", finalResp.EvalCount)
 	} else {
 		slog.Debug("ollama stream finished", "content_len", fullContent.Len(), "tool_calls", len(allToolCalls))
@@ -252,11 +251,7 @@ func (p *OllamaProvider) ChatStream(ctx context.Context, req *ChatRequest, cb St
 		if finalResp.DoneReason != "" {
 			result.FinishReason = finalResp.DoneReason
 		}
-		result.Usage = &Usage{
-			PromptTokens:     finalResp.PromptEvalCount,
-			CompletionTokens: finalResp.EvalCount,
-			TotalTokens:      finalResp.PromptEvalCount + finalResp.EvalCount,
-		}
+		result.Usage = finalResp.usage()
 	}
 
 	return result, nil
@@ -359,14 +354,24 @@ func (p *OllamaProvider) parseResponse(resp *ollamaResponse) *ChatResponse {
 
 	// Set usage
 	if resp.PromptEvalCount > 0 || resp.EvalCount > 0 {
-		result.Usage = &Usage{
-			PromptTokens:     resp.PromptEvalCount,
-			CompletionTokens: resp.EvalCount,
-			TotalTokens:      resp.PromptEvalCount + resp.EvalCount,
-		}
+		result.Usage = resp.usage()
 	}
 
 	return result
+}
+
+// usage converts Ollama's token counts to Usage. Ollama has no explicit cache
+// write count: the uncached part of the prompt is evaluated and lands in the
+// prefix cache, so it is reported as CacheWriteTokens (a cache miss).
+func (r *ollamaResponse) usage() *Usage {
+	cached := min(r.PromptEvalCachedCount, r.PromptEvalCount)
+	return &Usage{
+		PromptTokens:     r.PromptEvalCount,
+		CompletionTokens: r.EvalCount,
+		TotalTokens:      r.PromptEvalCount + r.EvalCount,
+		CacheWriteTokens: r.PromptEvalCount - cached,
+		CacheReadTokens:  cached,
+	}
 }
 
 // cloudDefaultContext is the default context size for cloud-hosted models

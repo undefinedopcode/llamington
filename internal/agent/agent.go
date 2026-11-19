@@ -79,12 +79,12 @@ type Agent struct {
 	memoryMaxK          int               // Max memories for auto recall
 	memoryRecallEnabled bool              // Whether auto recall is active (toggleable at runtime)
 	visionCaptioner     VisionCaptioner   // Optional image→text captioner for non-vision models
-	cacheStats          CacheStats        // Cache performance metrics (Anthropic only)
+	cacheStats          CacheStats        // Cache performance metrics
 	toolCallTimeout     time.Duration     // Per-tool-call timeout (0 = disabled)
 	timeoutExempt       func(string) bool // Tools exempt from the per-call timeout
 }
 
-// CacheStats tracks prompt caching performance for Anthropic API.
+// CacheStats tracks prompt caching performance (Anthropic and Ollama).
 type CacheStats struct {
 	TotalRequests        int  // Total API requests made
 	CacheWriteTokens     int  // Tokens written to cache (cache misses)
@@ -201,9 +201,7 @@ func New(provider Provider, opts ...Option) *Agent {
 		toolCallTimeout: DefaultToolCallTimeout, // Per-tool-call timeout
 		timeoutExempt:   defaultTimeoutExempt,   // bash/terminal manage their own
 	}
-	// Check if provider supports caching (currently only Anthropic)
-	_, isAnthropicProvider := provider.(*AnthropicProvider)
-	a.cacheStats.ProviderSupported = isAnthropicProvider
+	a.cacheStats.ProviderSupported = reportsCacheStats(provider)
 
 	for _, opt := range opts {
 		opt(a)
@@ -363,7 +361,7 @@ func (a *Agent) RunStreaming(ctx context.Context, prompt string, images []ImageC
 
 		slog.Debug("agent got response", "content_len", len(resp.Content), "tool_calls", len(resp.ToolCalls))
 
-		// Track cache usage stats if available (Anthropic only)
+		// Track cache usage stats if available
 		if resp.Usage != nil {
 			a.cacheStats.TotalRequests++
 			a.cacheStats.CacheWriteTokens += resp.Usage.CacheWriteTokens
@@ -517,8 +515,18 @@ func (a *Agent) SetModel(model string) {
 // (e.g. Ollama → OpenAI) without rebuilding the agent from scratch.
 func (a *Agent) SetProvider(provider Provider) {
 	a.provider = provider
-	_, isAnthropicProvider := provider.(*AnthropicProvider)
-	a.cacheStats = CacheStats{ProviderSupported: isAnthropicProvider}
+	a.cacheStats = CacheStats{ProviderSupported: reportsCacheStats(provider)}
+}
+
+// reportsCacheStats reports whether provider returns prompt-cache token counts
+// in its usage (Anthropic's cache_*_input_tokens, Ollama's
+// prompt_eval_cached_count).
+func reportsCacheStats(provider Provider) bool {
+	switch provider.(type) {
+	case *AnthropicProvider, *OllamaProvider:
+		return true
+	}
+	return false
 }
 
 // Tools returns the agent's tool set — the slice handed to WithTools, with any

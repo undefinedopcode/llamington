@@ -1,11 +1,16 @@
 package llamington
 
 import (
+	"context"
+	"regexp"
+	"sort"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/undefinedopcode/ollama-acp/internal/rexterm"
+	"github.com/undefinedopcode/ollama-acp/internal/workflows"
 )
 
 // programStatusApp is the OSC 7501 app id llamington reports under.
@@ -132,19 +137,132 @@ type rexModel struct {
 
 	last       rexterm.Status
 	lastResume *string // nil until the first report
+
+	// Workflow instances get records of their own under wf/<id>, so a
+	// workflow running in the background after the turn that started it
+	// shows in Rex too. wfRecords holds what was last reported per id.
+	wfRecords map[string]rexterm.Status
+	// started is when the wrapper was made. An instance created after it
+	// gets a record even if it ran to completion between two polls.
+	started time.Time
+}
+
+// Workflow polling cadence: quick while an instance runs, slow otherwise
+// (only to notice a new one starting).
+const (
+	rexWorkflowPollBusy = 2 * time.Second
+	rexWorkflowPollIdle = 10 * time.Second
+	// maxWorkflowRecords caps the wf/ records kept on the terminal (which
+	// holds 256 at most, and must hold 64), newest first.
+	maxWorkflowRecords = 16
+)
+
+// rexWorkflowPollMsg asks the wrapper to poll the workflow store.
+type rexWorkflowPollMsg struct{}
+
+var recordSegment = regexp.MustCompile(`^[A-Za-z0-9_.+-]{1,32}$`)
+
+// workflowRecord is the record for one workflow instance, or ok=false for
+// one that shouldn't have a record (cancelled by the user).
+func workflowRecord(s workflows.Summary) (rexterm.Status, bool) {
+	st := rexterm.Status{ID: "wf/" + s.ID, App: programStatusApp, Title: "Workflow " + s.Definition, Progress: -1}
+	where := s.Definition
+	if s.CurrentState != "" {
+		where += ": " + s.CurrentState
+	}
+	switch s.Status {
+	case workflows.StatusRunning:
+		st.State, st.Msg = rexterm.StateWorking, where
+	case workflows.StatusPaused:
+		st.State, st.Kind, st.Msg = rexterm.StateBlocked, rexterm.KindQuestion, "Waiting at "+where
+	case workflows.StatusSucceeded:
+		st.State, st.Msg = rexterm.StateDone, s.Definition+" finished"
+	case workflows.StatusFailed:
+		st.State, st.Msg = rexterm.StateError, s.Definition+" failed at "+s.CurrentState
+	default:
+		return st, false
+	}
+	return st, true
+}
+
+// pollWorkflows reports workflow instances to the terminal and returns the
+// next poll. An instance gets a record once it is seen running or paused
+// while the TUI is open, or when it was created after the TUI opened; ones
+// that had already ended before then are left alone, so opening the TUI
+// doesn't fill the terminal with old results.
+func (s *rexModel) pollWorkflows() tea.Cmd {
+	store := s.inner.stores.Workflows
+	if store == nil {
+		return nil
+	}
+	if s.wfRecords == nil {
+		s.wfRecords = map[string]rexterm.Status{}
+	}
+	list, err := store.List(context.Background())
+	if err != nil {
+		return tea.Tick(rexWorkflowPollIdle, func(time.Time) tea.Msg { return rexWorkflowPollMsg{} })
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].UpdatedAt.After(list[j].UpdatedAt) })
+
+	busy := false
+	seen := map[string]bool{}
+	for _, wf := range list {
+		if !recordSegment.MatchString(wf.ID) {
+			continue
+		}
+		active := wf.Status == workflows.StatusRunning || wf.Status == workflows.StatusPaused
+		busy = busy || active
+		id := "wf/" + wf.ID
+		_, known := s.wfRecords[id]
+		fresh := wf.CreatedAt.After(s.started)
+		if !known && ((!active && !fresh) || len(seen) >= maxWorkflowRecords) {
+			continue
+		}
+		seen[id] = true
+		rec, ok := workflowRecord(wf)
+		if !ok {
+			s.out.WriteSequence(rexterm.Status{ID: id, State: rexterm.StateClear}.Sequence())
+			delete(s.wfRecords, id)
+			continue
+		}
+		if prev, had := s.wfRecords[id]; !had || prev != rec {
+			s.wfRecords[id] = rec
+			s.out.WriteSequence(rec.Sequence())
+		}
+	}
+	// An instance that left the list (deleted) loses its record.
+	for id := range s.wfRecords {
+		if !seen[id] {
+			s.out.WriteSequence(rexterm.Status{ID: id, State: rexterm.StateClear}.Sequence())
+			delete(s.wfRecords, id)
+		}
+	}
+	d := rexWorkflowPollIdle
+	if busy {
+		d = rexWorkflowPollBusy
+	}
+	return tea.Tick(d, func(time.Time) tea.Msg { return rexWorkflowPollMsg{} })
 }
 
 // WithRex wraps m so it reports to the terminal on out. The wrapper forwards
 // everything else unchanged.
 func WithRex(m Model, out *rexterm.Output, opts RexOptions) tea.Model {
-	return &rexModel{inner: m, out: out, opts: opts}
+	return &rexModel{inner: m, out: out, opts: opts, started: time.Now()}
 }
 
-func (s *rexModel) Init() tea.Cmd { return s.inner.Init() }
+func (s *rexModel) Init() tea.Cmd {
+	if s.opts.Status && s.inner.stores.Workflows != nil {
+		return tea.Batch(s.inner.Init(), func() tea.Msg { return rexWorkflowPollMsg{} })
+	}
+	return s.inner.Init()
+}
 
 func (s *rexModel) View() string { return s.inner.View() }
 
 func (s *rexModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if _, ok := msg.(rexWorkflowPollMsg); ok {
+		return s, s.pollWorkflows()
+	}
 	next, cmd := s.inner.Update(msg)
 	m, ok := next.(Model)
 	if !ok {
@@ -158,6 +276,11 @@ func (s *rexModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if st := m.programStatus(); resumed || st != s.last {
 			s.last = st
 			s.out.WriteSequence(st.Sequence())
+		}
+	}
+	if resumed {
+		for _, rec := range s.wfRecords {
+			s.out.WriteSequence(rec.Sequence())
 		}
 	}
 	if r := s.opts.Resume; r != nil {

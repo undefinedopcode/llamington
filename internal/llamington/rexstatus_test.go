@@ -6,9 +6,11 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
 	"github.com/undefinedopcode/ollama-acp/internal/rexterm"
+	"github.com/undefinedopcode/ollama-acp/internal/workflows"
 )
 
 func TestProgramStatusStates(t *testing.T) {
@@ -170,5 +172,47 @@ func TestProgramStatusAsyncTurn(t *testing.T) {
 	st := m.programStatus()
 	if st.State != rexterm.StateDone || st.Msg != "Background task finished: all green" {
 		t.Fatalf("after the marker: %+v", st)
+	}
+}
+
+// TestRexModelWorkflowRecords checks workflow instances get wf/<id>
+// records: one already finished when the TUI opened is left alone, a
+// running one is reported working, then done when it succeeds, and nothing
+// is re-sent while it stays the same.
+func TestRexModelWorkflowRecords(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "out")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	store := &remoteWfStore{summaries: []workflows.Summary{
+		{ID: "wf_old", Definition: "lint", Status: workflows.StatusSucceeded},
+		{ID: "wf_new", Definition: "deploy", Status: workflows.StatusRunning, CurrentState: "build"},
+	}}
+	m := newStreamingTestModel()
+	m.stores.Workflows = store
+	s := &rexModel{inner: m, out: rexterm.NewOutput(f), opts: RexOptions{Status: true}, started: time.Now()}
+
+	s.pollWorkflows()
+	s.pollWorkflows()
+	store.summaries[1].Status = workflows.StatusSucceeded
+	// Started and finished between two polls, after the TUI opened.
+	store.summaries = append(store.summaries, workflows.Summary{
+		ID: "wf_quick", Definition: "noop", Status: workflows.StatusSucceeded, CreatedAt: s.started.Add(time.Second)})
+	s.pollWorkflows()
+
+	data, _ := os.ReadFile(f.Name())
+	got := string(data)
+	if strings.Contains(got, "wf_old") {
+		t.Fatalf("an instance finished before the TUI opened got a record: %q", got)
+	}
+	if n := strings.Count(got, "id=wf/wf_new"); n != 2 {
+		t.Fatalf("want 2 reports for wf_new (working, done), got %d: %q", n, got)
+	}
+	if !strings.Contains(got, "state=done:id=wf/wf_quick") {
+		t.Fatalf("an instance that ran between polls got no record: %q", got)
+	}
+	if !strings.Contains(got, "state=working:id=wf/wf_new") || !strings.Contains(got, "state=done:id=wf/wf_new") {
+		t.Fatalf("reports = %q", got)
 	}
 }

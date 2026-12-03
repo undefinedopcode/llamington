@@ -287,6 +287,15 @@ type Model struct {
 	// new path can't forget to wind or stop the clock.
 	turnStart time.Time
 
+	// lastTurnEnd is how the last turn ended (its stop reason, "error" or
+	// "cancelled"), or "" while a turn runs or before the first one. The
+	// terminal's program status (rexstatus.go) reads it to tell a finished
+	// turn from a failed or cancelled one.
+	lastTurnEnd string
+	// lastTurnErr is the error that ended the last turn, kept apart from
+	// lastError because the error toast clears that one.
+	lastTurnErr string
+
 	// Status line info
 	gitBranch        string
 	turnCount        int
@@ -1057,7 +1066,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case PromptDoneMsg:
 		m.pendingPrompt = false
 		m.turnCount++
-		m.remoteTurnEnded(msg.StopReason)
+		m.turnEnded(msg.StopReason)
 		// The turn is over: nothing is still running, so drop any tool entry
 		// that never received a terminal status — otherwise it would haunt
 		// the status line's "running ..." label on every later turn.
@@ -1135,7 +1144,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case ErrorMsg:
 		if m.pendingPrompt {
-			m.remoteTurnEnded("error")
+			m.turnEnded("error")
+			m.lastTurnErr = msg.Err.Error()
 		}
 		m.pendingPrompt = false
 		m.lastError = msg.Err.Error()
@@ -1623,7 +1633,7 @@ func (m *Model) cancelTurn() bool {
 	})
 	m.setChatContent(m.renderChat())
 	m.viewport.GotoBottom()
-	m.remoteTurnEnded("cancelled")
+	m.turnEnded("cancelled")
 	return true
 }
 

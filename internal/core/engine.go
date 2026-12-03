@@ -23,6 +23,7 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/bridge"
 	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/internal/notify"
+	"github.com/undefinedopcode/ollama-acp/internal/rexterm"
 	"github.com/undefinedopcode/ollama-acp/internal/session"
 	"github.com/undefinedopcode/ollama-acp/internal/transcript"
 	"github.com/undefinedopcode/ollama-acp/internal/transport"
@@ -109,7 +110,11 @@ func New(cfg *config.Config) (*Engine, error) {
 		return nil, err
 	}
 	var n *notify.Notifier
-	if cfg.Notifications != nil {
+	// Under a front end that reports OSC 7501 status (llamington in Rex), the
+	// terminal does the notifying; a desktop notification would be a second
+	// one for the same event, and on a headless Rex server it has nowhere to
+	// go anyway.
+	if cfg.Notifications != nil && !rexterm.StatusReported() {
 		n = notify.New(cfg.Notifications.ToNotify())
 	}
 	return &Engine{

@@ -104,13 +104,17 @@ func (m *Model) remoteSession() {
 	m.remote.SetSession(m.sessionID, m.displayModelName(), m.cwd, m.gitBranch)
 }
 
-func (m *Model) remoteTurnStarted() {
+// turnStarted and turnEnded mark a turn's start and end for every screen
+// that follows it: the phone remote and the terminal's program status.
+func (m *Model) turnStarted() {
+	m.lastTurnEnd = ""
 	if m.remote != nil {
 		m.remote.TurnStarted()
 	}
 }
 
-func (m *Model) remoteTurnEnded(reason string) {
+func (m *Model) turnEnded(reason string) {
+	m.lastTurnEnd = reason
 	if m.remote != nil {
 		m.remote.TurnEnded(reason)
 	}

@@ -26,6 +26,7 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/mcpserver"
 	"github.com/undefinedopcode/ollama-acp/internal/memory"
 	"github.com/undefinedopcode/ollama-acp/internal/remote"
+	"github.com/undefinedopcode/ollama-acp/internal/rexterm"
 	"github.com/undefinedopcode/ollama-acp/internal/transcript"
 	"github.com/undefinedopcode/ollama-acp/internal/webui"
 	"github.com/undefinedopcode/ollama-acp/internal/workflows"
@@ -52,6 +53,11 @@ func setupLogging() *os.File {
 }
 
 func main() {
+	// Keep the Rex resume token (OSC7577_TOKEN) away from every command the
+	// agent runs, before anything can start a child: whoever holds it can
+	// register a command the terminal later runs with the user's rights.
+	rexterm.TakeResumeToken()
+
 	configPath := flag.String("config", llamington.DefaultConfigPath(), "config file path")
 	cwd := flag.String("cwd", "", "working directory")
 	acpPath := flag.String("acp", "", "path to an external ollama-acp binary (implies -external)")
@@ -123,7 +129,18 @@ func main() {
 	maybeFirstRunSetup(cfg, *configPath)
 	activeModel = cfg.ActiveModel()
 
-	// Interactive TUI path
+	// Interactive TUI path.
+	//
+	// In Rex, report the TUI's state to the terminal (OSC 7501) so its tab and
+	// session picker show a working, blocked or finished agent. Marking it
+	// before buildClient lets the engine, in-process or a child ollama-acp,
+	// leave the notifying to the terminal.
+	var statusOut *rexterm.Output
+	if rexterm.InRex() {
+		statusOut = rexterm.NewOutput(os.Stdout)
+		rexterm.MarkStatusReported()
+	}
+
 	teaChan := make(chan tea.Msg, 100)
 	client, acpBinary, cleanup, stores, inProcOpts, err := buildClient(cfg, activeModel, externalMode, *acpPath, teaChan)
 	if err != nil {
@@ -189,8 +206,20 @@ func main() {
 	}()
 
 	// Run bubbletea with mouse support
-	p := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion())
-	if _, err := p.Run(); err != nil {
+	opts := []tea.ProgramOption{tea.WithAltScreen(), tea.WithMouseCellMotion()}
+	var program tea.Model = model
+	if statusOut != nil {
+		// The status reports share stdout with the renderer, so both write
+		// through one locked writer and never split each other's output.
+		opts = append(opts, tea.WithOutput(statusOut))
+		program = llamington.WithProgramStatus(model, statusOut)
+	}
+	p := tea.NewProgram(program, opts...)
+	_, err = p.Run()
+	if statusOut != nil {
+		llamington.ClearProgramStatus(statusOut)
+	}
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}

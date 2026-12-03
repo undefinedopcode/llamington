@@ -62,7 +62,7 @@ func (m Model) submitPrompt(text, origin string) (tea.Model, tea.Cmd) {
 	m.setChatContent(m.renderChat())
 	m.viewport.GotoBottom()
 	m.remoteUserPrompt(text, origin)
-	m.remoteTurnStarted()
+	m.turnStarted()
 
 	// Convert pending images to ACP image sources.
 	acpImages := make([]acp.ImageSource, len(m.pendingImages))

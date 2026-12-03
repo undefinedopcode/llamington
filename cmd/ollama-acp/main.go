@@ -16,11 +16,17 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/core"
 	"github.com/undefinedopcode/ollama-acp/internal/cron"
 	"github.com/undefinedopcode/ollama-acp/internal/mcpserver"
+	"github.com/undefinedopcode/ollama-acp/internal/rexterm"
 	"github.com/undefinedopcode/ollama-acp/internal/transport"
 	"github.com/undefinedopcode/ollama-acp/internal/workflows"
 )
 
 func main() {
+	// Keep the Rex resume token (OSC7577_TOKEN) away from every command the
+	// agent runs: whoever holds it can register a command the terminal later
+	// runs with the user's rights. See rexterm.TakeResumeToken.
+	rexterm.TakeResumeToken()
+
 	// Set up debug logging to file
 	logFile, err := os.OpenFile("/tmp/ollama-acp-debug.log", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
 	if err == nil {

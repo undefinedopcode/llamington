@@ -388,6 +388,21 @@ func LoadConversation(path string) ([]ConversationMessage, error) {
 
 		method, _ := msgMap["method"].(string)
 
+		// A resumed session starts with the history it was loaded with, sent
+		// as session/load_context. Replay it, so resuming a resumed session
+		// brings back the whole conversation and not only its newest turns.
+		if method == "session/load_context" && entry.Direction == "incoming" {
+			if currentAssistantMsg.Len() > 0 {
+				messages = append(messages, ConversationMessage{
+					Role:    "assistant",
+					Content: currentAssistantMsg.String(),
+				})
+				currentAssistantMsg.Reset()
+			}
+			messages = append(messages, loadedContext(msgMap)...)
+			continue
+		}
+
 		// Handle user prompts
 		if method == "session/prompt" && entry.Direction == "incoming" {
 			// Flush any pending assistant message
@@ -480,6 +495,44 @@ func LoadConversation(path string) ([]ConversationMessage, error) {
 	}
 
 	return messages, nil
+}
+
+// loadedContext extracts the messages of a session/load_context request.
+// Tool messages come back as completed tool calls, the only kind
+// LoadConversation keeps.
+func loadedContext(msgMap map[string]any) []ConversationMessage {
+	params, ok := msgMap["params"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	list, ok := params["messages"].([]any)
+	if !ok {
+		return nil
+	}
+	var out []ConversationMessage
+	for _, item := range list {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		str := func(k string) string { s, _ := m[k].(string); return s }
+		cm := ConversationMessage{
+			Role:       str("role"),
+			Content:    str("content"),
+			ToolName:   str("toolName"),
+			ToolInput:  str("toolInput"),
+			ToolOutput: str("toolOutput"),
+		}
+		switch cm.Role {
+		case "tool":
+			cm.ToolStatus = "completed"
+		case "user", "assistant":
+		default:
+			continue
+		}
+		out = append(out, cm)
+	}
+	return out
 }
 
 // extractFullPrompt extracts the full prompt text from a session/prompt message.

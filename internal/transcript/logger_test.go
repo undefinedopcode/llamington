@@ -388,3 +388,37 @@ func TestFindSessionDoesNotResolveSubagent(t *testing.T) {
 		t.Error("FindSession should not resolve subagent transcripts, but it did")
 	}
 }
+
+// TestLoadConversationReplaysLoadedContext checks that a resumed session's
+// transcript, which starts with the session/load_context it was resumed
+// with, loads back as the whole conversation and not only its newest turns.
+func TestLoadConversationReplaysLoadedContext(t *testing.T) {
+	lines := []string{
+		`{"direction":"incoming","message":{"jsonrpc":"2.0","id":1,"method":"session/load_context","params":{"sessionId":"s2","messages":[` +
+			`{"role":"user","content":"first question"},` +
+			`{"role":"assistant","content":"first answer"},` +
+			`{"role":"tool","toolName":"read","toolInput":"{}","toolOutput":"data"},` +
+			`{"role":"system","content":"ignored"}]}}}`,
+		`{"direction":"incoming","message":{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"s2","prompt":[{"type":"text","text":"second question"}]}}}`,
+		`{"direction":"outgoing","message":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s2","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"second answer"}}}}}`,
+	}
+	path := filepath.Join(t.TempDir(), "s2.jsonl")
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := LoadConversation(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, m := range msgs {
+		got = append(got, m.Role+":"+m.Content+m.ToolOutput)
+	}
+	want := []string{"user:first question", "assistant:first answer", "tool:data", "user:second question", "assistant:second answer"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("got  %v\nwant %v", got, want)
+	}
+	if msgs[2].ToolStatus != "completed" || msgs[2].ToolName != "read" {
+		t.Fatalf("tool message = %+v", msgs[2])
+	}
+}

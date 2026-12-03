@@ -68,41 +68,121 @@ func (m Model) lastReplyLine() string {
 	return "Finished"
 }
 
-// statusModel wraps the TUI model and reports its program status to the
-// terminal whenever it changes.
-type statusModel struct {
+// resumableSessionID is the session a restart should bring back: the
+// current one once it holds a conversation, or "" for a fresh one, which a
+// restart starts fresh again.
+func (m Model) resumableSessionID() string {
+	if m.sessionID == "" {
+		return ""
+	}
+	for _, msg := range m.messages {
+		if msg.Role == "user" || msg.Role == "assistant" {
+			return m.sessionID
+		}
+	}
+	return ""
+}
+
+// ResumeSpec says how a restarted terminal can start llamington again
+// (OSC 7577). The resumed command is Argv, with "--resume <session id>"
+// inserted right after the program once the session holds a conversation.
+// It goes first because Rex trust rules match the start of the command
+// ("llamington --resume <uuid>") and read the flags after it.
+type ResumeSpec struct {
+	Token string   // the terminal's OSC7577_TOKEN
+	Argv  []string // program and the flags that recreate this run, without -resume
+	Cwd   string   // absolute working directory
+	PID   int
+	Now   func() int64 // Unix seconds; reports carry a fresh time
+}
+
+// report builds the resume report for sessionID, or a clear report when the
+// command can't be expressed, so an older command isn't resumed instead.
+func (r *ResumeSpec) report(sessionID string) string {
+	argv := append([]string(nil), r.Argv[:1]...)
+	if sessionID != "" {
+		argv = append(argv, "--resume", sessionID)
+	}
+	argv = append(argv, r.Argv[1:]...)
+	rep := rexterm.ResumeReport{PID: r.PID, Time: r.Now(), Argv: argv, Cwd: r.Cwd}
+	seq, err := rep.Sequence(r.Token)
+	if err != nil {
+		seq, _ = r.clear()
+	}
+	return seq
+}
+
+func (r *ResumeSpec) clear() (string, error) {
+	return rexterm.ResumeReport{PID: r.PID, Time: r.Now(), Clear: true}.Sequence(r.Token)
+}
+
+// RexOptions selects the Rex integrations WithRex turns on.
+type RexOptions struct {
+	Status bool        // report program status (OSC 7501)
+	Resume *ResumeSpec // report how to resume (OSC 7577); nil for off
+}
+
+// rexModel wraps the TUI model and tells the terminal, whenever they
+// change, what the program is doing (OSC 7501) and how to start it again
+// (OSC 7577).
+type rexModel struct {
 	inner Model
 	out   *rexterm.Output
-	last  rexterm.Status
+	opts  RexOptions
+
+	last       rexterm.Status
+	lastResume *string // nil until the first report
 }
 
-// WithProgramStatus wraps m so it reports OSC 7501 program status on out.
-// The wrapper forwards everything else unchanged.
-func WithProgramStatus(m Model, out *rexterm.Output) tea.Model {
-	return &statusModel{inner: m, out: out}
+// WithRex wraps m so it reports to the terminal on out. The wrapper forwards
+// everything else unchanged.
+func WithRex(m Model, out *rexterm.Output, opts RexOptions) tea.Model {
+	return &rexModel{inner: m, out: out, opts: opts}
 }
 
-func (s *statusModel) Init() tea.Cmd { return s.inner.Init() }
+func (s *rexModel) Init() tea.Cmd { return s.inner.Init() }
 
-func (s *statusModel) View() string { return s.inner.View() }
+func (s *rexModel) View() string { return s.inner.View() }
 
-func (s *statusModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (s *rexModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	next, cmd := s.inner.Update(msg)
 	m, ok := next.(Model)
 	if !ok {
 		return next, cmd
 	}
 	s.inner = m
-	if st := m.programStatus(); st != s.last {
-		s.last = st
-		s.out.WriteSequence(st.Sequence())
+	// Back from a suspend (Ctrl+Z): a program run meanwhile may have replaced
+	// or removed our records, so send both again.
+	_, resumed := msg.(tea.ResumeMsg)
+	if s.opts.Status {
+		if st := m.programStatus(); resumed || st != s.last {
+			s.last = st
+			s.out.WriteSequence(st.Sequence())
+		}
+	}
+	if r := s.opts.Resume; r != nil {
+		id := m.resumableSessionID()
+		if resumed || s.lastResume == nil || *s.lastResume != id {
+			s.lastResume = &id
+			s.out.WriteSequence(r.report(id))
+		}
 	}
 	return s, cmd
 }
 
-// ClearProgramStatus removes llamington's record from the terminal. Call it
-// once the program has quit on purpose, so the tab doesn't keep showing a
-// finished turn for a program that is gone.
-func ClearProgramStatus(out *rexterm.Output) {
-	out.WriteSequence(rexterm.Status{State: rexterm.StateClear}.Sequence())
+// ClearRex removes llamington's records from the terminal. Call it only when
+// the user quit on purpose: the program status, so the tab doesn't keep
+// showing a finished turn for a program that is gone, and the resume record,
+// so a restart doesn't bring back a program the user ended. Never call it
+// when the terminal is going away (SIGHUP, SIGTERM), which is exactly when
+// the resume record is needed.
+func ClearRex(out *rexterm.Output, opts RexOptions) {
+	if opts.Status {
+		out.WriteSequence(rexterm.Status{State: rexterm.StateClear}.Sequence())
+	}
+	if opts.Resume != nil {
+		if seq, err := opts.Resume.clear(); err == nil {
+			out.WriteSequence(seq)
+		}
+	}
 }

@@ -12,7 +12,9 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -70,6 +72,7 @@ func main() {
 	webuiAddr := flag.String("webui-addr", "127.0.0.1:0", "address for the web UI server (default: random port on localhost)")
 	webuiDev := flag.String("webui-dev", "", "serve web UI frontend from this directory instead of embedded (for development)")
 	continueFlag := flag.Bool("continue", false, "resume the most recent main-session transcript for this project on startup")
+	resumeFlag := flag.String("resume", "", "resume a session on startup, by session id or transcript path (overrides -continue)")
 	detect := flag.Bool("detect", false, "probe for available providers and models, then offer to add them to the config")
 	detectYes := flag.Bool("y", false, "answer yes to prompts (with -detect: save without confirming)")
 	flag.Parse()
@@ -131,14 +134,23 @@ func main() {
 
 	// Interactive TUI path.
 	//
-	// In Rex, report the TUI's state to the terminal (OSC 7501) so its tab and
-	// session picker show a working, blocked or finished agent. Marking it
-	// before buildClient lets the engine, in-process or a child ollama-acp,
-	// leave the notifying to the terminal.
-	var statusOut *rexterm.Output
+	// Rex integrations. In Rex, report the TUI's state to the terminal (OSC
+	// 7501) so its tab and session picker show a working, blocked or finished
+	// agent; marking it before buildClient lets the engine, in-process or a
+	// child ollama-acp, leave the notifying to the terminal. Where the terminal
+	// gave us a resume token, also tell it how to start this session again
+	// after a restart (OSC 7577).
+	var rexOpts llamington.RexOptions
 	if rexterm.InRex() {
-		statusOut = rexterm.NewOutput(os.Stdout)
+		rexOpts.Status = true
 		rexterm.MarkStatusReported()
+	}
+	if token := rexterm.ResumeToken(); token != "" {
+		rexOpts.Resume = resumeSpec(token, workDir)
+	}
+	var rexOut *rexterm.Output
+	if rexOpts.Status || rexOpts.Resume != nil {
+		rexOut = rexterm.NewOutput(os.Stdout)
 	}
 
 	teaChan := make(chan tea.Msg, 100)
@@ -182,12 +194,20 @@ func main() {
 		defer hub.Stop()
 	}
 
+	// -resume: resume the named session (an id, or a transcript path).
 	// -continue: resume the most recent main-session transcript for this
-	// project on startup. Subagent transcripts live in a subagents/ subfolder
-	// and are excluded by transcript.ListSessions, so only top-level sessions
-	// are considered. If there is no prior main session, warn on stderr and
-	// start fresh.
-	if *continueFlag {
+	// project. Subagent transcripts live in a subagents/ subfolder and are
+	// excluded by transcript.ListSessions, so only top-level sessions are
+	// considered. If there is nothing to resume, warn on stderr and start
+	// fresh: a resume from a terminal restart must still open the TUI.
+	switch {
+	case *resumeFlag != "":
+		if resumePath, err := resolveSessionPath(cfg, *resumeFlag); err == nil {
+			model.SetResumePath(resumePath)
+		} else {
+			fmt.Fprintf(os.Stderr, "llamington: -resume: %v; starting fresh.\n", err)
+		}
+	case *continueFlag:
 		if resumePath, ok := latestMainSessionPath(cfg, workDir); ok {
 			model.SetResumePath(resumePath)
 		} else {
@@ -205,24 +225,114 @@ func main() {
 		}
 	}()
 
+	// SIGTERM means the terminal or system is going away, not that the user
+	// quit: the resume record must survive it, so note it and don't clear.
+	var terminated atomic.Bool
+	termCh := make(chan os.Signal, 1)
+	signal.Notify(termCh, syscall.SIGTERM)
+	go func() {
+		for range termCh {
+			terminated.Store(true)
+		}
+	}()
+
 	// Run bubbletea with mouse support
 	opts := []tea.ProgramOption{tea.WithAltScreen(), tea.WithMouseCellMotion()}
 	var program tea.Model = model
-	if statusOut != nil {
-		// The status reports share stdout with the renderer, so both write
-		// through one locked writer and never split each other's output.
-		opts = append(opts, tea.WithOutput(statusOut))
-		program = llamington.WithProgramStatus(model, statusOut)
+	if rexOut != nil {
+		// The reports share stdout with the renderer, so both write through
+		// one locked writer and never split each other's output.
+		opts = append(opts, tea.WithOutput(rexOut))
+		program = llamington.WithRex(model, rexOut, rexOpts)
 	}
 	p := tea.NewProgram(program, opts...)
 	_, err = p.Run()
-	if statusOut != nil {
-		llamington.ClearProgramStatus(statusOut)
+	if rexOut != nil && err == nil && !terminated.Load() {
+		llamington.ClearRex(rexOut, rexOpts)
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// resumeSpec describes how a restarted terminal starts this run again: this
+// program, the flags that shape the run (config, external server), and the
+// project directory. The TUI adds "--resume <id>" once a session has a
+// conversation.
+func resumeSpec(token, workDir string) *llamington.ResumeSpec {
+	argv := []string{resumeProgram()}
+	flag.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "config", "acp":
+			if v := f.Value.String(); v != "" {
+				if abs, err := filepath.Abs(v); err == nil && f.Name == "config" {
+					v = abs
+				}
+				argv = append(argv, "--"+f.Name, v)
+			}
+		case "external":
+			if f.Value.String() == "true" {
+				argv = append(argv, "--external")
+			}
+		}
+	})
+	cwd, err := filepath.Abs(workDir)
+	if err != nil {
+		cwd = ""
+	}
+	if cwd != "" {
+		argv = append(argv, "--cwd", cwd)
+	}
+	return &llamington.ResumeSpec{
+		Token: token,
+		Argv:  argv,
+		Cwd:   cwd,
+		PID:   os.Getpid(),
+		Now:   func() int64 { return time.Now().Unix() },
+	}
+}
+
+// resumeProgram is argv[0] for the resume command: the bare name when it
+// finds this same binary on PATH, otherwise our absolute path. A bare name
+// survives an upgrade that moves the binary, and it is what a Rex trust rule
+// names: a rule for "llamington" never matches a path.
+func resumeProgram() string {
+	exe, err := os.Executable()
+	if err != nil {
+		exe, _ = filepath.Abs(os.Args[0])
+	}
+	name := filepath.Base(os.Args[0])
+	if found, err := exec.LookPath(name); err == nil && sameFile(found, exe) {
+		return name
+	}
+	return exe
+}
+
+// sameFile reports whether two paths name the same file.
+func sameFile(a, b string) bool {
+	sa, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	sb, err := os.Stat(b)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(sa, sb)
+}
+
+// resolveSessionPath turns a -resume value into a transcript path: an
+// existing file is used as is, anything else is looked up as a session id.
+func resolveSessionPath(cfg *llamington.Config, v string) (string, error) {
+	if st, err := os.Stat(v); err == nil && !st.IsDir() {
+		return v, nil
+	}
+	transcriptDir := cfg.TranscriptDir
+	if transcriptDir == "" {
+		transcriptDir = config.DefaultConfig().TranscriptDir
+	}
+	return transcript.FindSession(transcriptDir, v)
 }
 
 // buildRemoteHub creates the remote hub from config, loading (or creating)

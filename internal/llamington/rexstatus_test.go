@@ -1,6 +1,7 @@
 package llamington
 
 import (
+	"encoding/base64"
 	"errors"
 	"os"
 	"strings"
@@ -74,7 +75,7 @@ func TestStatusModelReportsChangesOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	s := &statusModel{inner: newStreamingTestModel(), out: rexterm.NewOutput(f)}
+	s := &rexModel{inner: newStreamingTestModel(), out: rexterm.NewOutput(f), opts: RexOptions{Status: true}}
 
 	type noop struct{}
 	s.Update(noop{})
@@ -90,4 +91,65 @@ func TestStatusModelReportsChangesOnly(t *testing.T) {
 	if !strings.Contains(got, "state=idle") || !strings.Contains(got, "state=working") {
 		t.Fatalf("reports = %q", got)
 	}
+}
+
+// TestRexModelResumeReports checks the resume command follows the session:
+// a fresh session reports the bare command, a session with a conversation
+// adds -resume <id>, and nothing is re-sent while it stays the same.
+func TestRexModelResumeReports(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "out")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	spec := &ResumeSpec{
+		Token: "abcdefghijklmnopqrstuvwxyz",
+		Argv:  []string{"llamington", "-cwd", "/work"},
+		Cwd:   "/work",
+		PID:   42,
+		Now:   func() int64 { return 1795543200 },
+	}
+	s := &rexModel{inner: newStreamingTestModel(), out: rexterm.NewOutput(f), opts: RexOptions{Resume: spec}}
+	s.inner.sessionID = "sess-1"
+
+	type noop struct{}
+	s.Update(noop{})
+	s.Update(noop{})
+	s.inner.messages = append(s.inner.messages, ChatMessage{Role: "user", Content: "hi"})
+	s.Update(noop{})
+	s.Update(noop{})
+
+	data, _ := os.ReadFile(f.Name())
+	reports := strings.Split(strings.TrimSuffix(string(data), "\x1b\\"), "\x1b\\")
+	if len(reports) != 2 {
+		t.Fatalf("want 2 reports, got %d: %q", len(reports), data)
+	}
+	argvOf := func(rep string) []string {
+		for _, p := range strings.Split(strings.TrimPrefix(rep, "\x1b]7577;"), ":") {
+			if v, ok := strings.CutPrefix(p, "argv="); ok {
+				var out []string
+				for _, e := range strings.Split(v, ",") {
+					out = append(out, decodeB64(t, e))
+				}
+				return out
+			}
+		}
+		t.Fatalf("no argv in %q", rep)
+		return nil
+	}
+	if got := strings.Join(argvOf(reports[0]), " "); got != "llamington -cwd /work" {
+		t.Fatalf("fresh session argv = %q", got)
+	}
+	if got := strings.Join(argvOf(reports[1]), " "); got != "llamington --resume sess-1 -cwd /work" {
+		t.Fatalf("conversation argv = %q", got)
+	}
+}
+
+func decodeB64(t *testing.T, s string) string {
+	t.Helper()
+	d, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		t.Fatalf("bad base64 %q: %v", s, err)
+	}
+	return string(d)
 }

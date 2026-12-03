@@ -3,7 +3,9 @@ package llamington
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -11,6 +13,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/undefinedopcode/ollama-acp/internal/artifacts"
+	"github.com/undefinedopcode/ollama-acp/internal/rexterm"
 )
 
 // ArtifactDialog is the /artifacts browser: a list of stored artifacts with a
@@ -553,12 +556,27 @@ func (d *ArtifactDialog) renderReader(m Model) string {
 	return m.styles.DialogBox.Width(m.dialogBoxWidthCapped(dialogReferenceCap)).Render(b.String())
 }
 
-// openInBrowser opens a path with the platform's default handler. The artifact
-// is a standalone HTML file, so this shows it with its own styling — the
-// fidelity the terminal necessarily drops.
+// openInBrowser opens a path with the default handler of the machine the
+// user is looking at. The artifact is a standalone HTML file, so this shows
+// it with its own styling — the fidelity the terminal necessarily drops.
+//
+// In Rex that machine is the one running the Rex app (a Mac, a phone), not
+// the server llamington runs on, so "rex open" downloads the file there and
+// opens it. Elsewhere the platform's opener runs here.
 func openInBrowser(path string) tea.Cmd {
 	if path == "" {
 		return nil
+	}
+	if rexBin := rexOpener(); rexBin != "" {
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			out, err := exec.CommandContext(ctx, rexBin, "open", path).CombinedOutput()
+			if err != nil {
+				return CopyFlashMsg{Text: "Open failed: " + firstLine(string(out), err)}
+			}
+			return CopyFlashMsg{Text: "✓ Opened in the Rex app"}
+		}
 	}
 	return func() tea.Msg {
 		var cmd *exec.Cmd
@@ -578,6 +596,35 @@ func openInBrowser(path string) tea.Cmd {
 		go func() { _ = cmd.Wait() }()
 		return CopyFlashMsg{Text: "✓ Opened in browser"}
 	}
+}
+
+// rexOpener returns the rex CLI to open files with, or "" outside Rex or
+// when it can't be found. Rex puts its binary directory in REX_BIN_DIR.
+func rexOpener() string {
+	if !rexterm.InRex() {
+		return ""
+	}
+	if dir := os.Getenv("REX_BIN_DIR"); dir != "" {
+		p := filepath.Join(dir, "rex")
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+	}
+	if p, err := exec.LookPath("rex"); err == nil {
+		return p
+	}
+	return ""
+}
+
+// firstLine is the first non-blank line of a command's output, or err's
+// text when it printed nothing.
+func firstLine(out string, err error) string {
+	for _, line := range strings.Split(out, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			return line
+		}
+	}
+	return err.Error()
 }
 
 // copyToClipboard copies text and reports the result in the status line,

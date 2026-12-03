@@ -216,6 +216,7 @@ states:
       model: "llama3:70b"
       max_turns: 20
       system_prompt: "Be concise."
+      skills: [release, go-testing]
     transitions:
       - to: done
   done:
@@ -247,6 +248,9 @@ states:
 	}
 	if req.SystemPrompt != "Be concise." {
 		t.Errorf("SystemPrompt = %q, want 'Be concise.'", req.SystemPrompt)
+	}
+	if strings.Join(req.Skills, ",") != "release,go-testing" {
+		t.Errorf("Skills = %q", req.Skills)
 	}
 }
 func TestLinearWorkflow(t *testing.T) {

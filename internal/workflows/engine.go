@@ -204,6 +204,9 @@ type StepRequest struct {
 	AllowedTools  []string
 	SubagentDepth int
 
+	// Skills are loaded into the child session before the prompt runs.
+	Skills []string
+
 	// Model overrides the child session model (name from config.Models).
 	// Empty = server default.
 	Model string
@@ -740,6 +743,7 @@ func (e *Engine) runAction(ctx context.Context, def *Workflow, inst *Instance, s
 			Prompt:        rendered,
 			CWD:           cwd,
 			AllowedTools:  state.OnEnter.ToolsAllowed,
+			Skills:        state.OnEnter.Skills,
 			SubagentDepth: 1, // workflow steps run as depth-1 subagents
 			Model:         effModel,
 			MCPServers:    effectiveMCPServers(def, state.OnEnter.MCPServers),
@@ -831,6 +835,7 @@ func (e *Engine) nudgeSubmitResult(ctx context.Context, def *Workflow, inst *Ins
 		Prompt:        nudge,
 		CWD:           cwd,
 		AllowedTools:  state.OnEnter.ToolsAllowed,
+		Skills:        state.OnEnter.Skills,
 		SubagentDepth: 1,
 		Model:         effModel,
 		MCPServers:    effectiveMCPServers(def, state.OnEnter.MCPServers),
@@ -1007,6 +1012,7 @@ func (e *Engine) runForeach(ctx context.Context, def *Workflow, inst *Instance, 
 			Prompt:        rendered,
 			CWD:           cwd,
 			AllowedTools:  state.OnEnter.ToolsAllowed,
+			Skills:        state.OnEnter.Skills,
 			SubagentDepth: 1,
 			Model:         effModel,
 			MCPServers:    effectiveMCPServers(def, state.OnEnter.MCPServers),

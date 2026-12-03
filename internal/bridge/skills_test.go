@@ -53,7 +53,9 @@ func TestSessionSkills(t *testing.T) {
 		t.Fatalf("tools = %d", len(tools))
 	}
 	a := agent.New(nil, agent.WithSystemPrompt("BASE"))
-	b.attachSkillAgent(sess.ID, a, tools)
+	if err := b.attachSkillAgent(sess.ID, a, tools, nil); err != nil {
+		t.Fatal(err)
+	}
 	a.RestoreHistory([]agent.Message{{Role: agent.RoleUser, Content: "hi"}})
 	sys := func() string { return a.Messages()[0].Content }
 
@@ -147,7 +149,9 @@ func TestUserSkillOperations(t *testing.T) {
 	sess := &session.Session{ID: "s1", CWD: cwd}
 	tools := b.setupSessionSkills(sess)
 	a := agent.New(nil, agent.WithSystemPrompt("BASE"))
-	b.attachSkillAgent(sess.ID, a, tools)
+	if err := b.attachSkillAgent(sess.ID, a, tools, nil); err != nil {
+		t.Fatal(err)
+	}
 	a.RestoreHistory([]agent.Message{{Role: agent.RoleUser, Content: "hi"}})
 
 	// Only user-invocable skills that apply here become commands.
@@ -193,5 +197,59 @@ func TestUserSkillOperations(t *testing.T) {
 
 	if _, _, err := b.LoadSkill("no-such-session", "x"); err != ErrNoSkills {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestPreloadedSkills(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(cwd, ".llamington", "skills")
+	writeTestSkill(t, dir, "release", "name: release\ndescription: Cut a release.", "Tag it.")
+	writeTestSkill(t, dir, "review", "name: review\ndescription: Review a diff.", "Look for bugs.")
+
+	// A child whose allowlist keeps skill_load: catalogue plus the preload.
+	b := newTestBridge()
+	tools := b.setupSessionSkills(&session.Session{ID: "c1", CWD: cwd})
+	a := agent.New(nil, agent.WithSystemPrompt("BASE"))
+	if err := b.attachSkillAgent("c1", a, tools, []string{"release"}); err != nil {
+		t.Fatal(err)
+	}
+	a.RestoreHistory([]agent.Message{{Role: agent.RoleUser, Content: "go"}})
+	if sys := a.Messages()[0].Content; !strings.Contains(sys, "## Skills") || !strings.Contains(sys, "### Skill: release") {
+		t.Fatalf("c1 prompt:\n%s", sys)
+	}
+
+	// An allowlist without skill_load: just the preloaded skill, no
+	// catalogue (nothing to load more with) and no hints.
+	b.setupSessionSkills(&session.Session{ID: "c2", CWD: cwd})
+	a2 := agent.New(nil, agent.WithSystemPrompt("BASE"))
+	if err := b.attachSkillAgent("c2", a2, []agent.Tool{{Name: "read"}}, []string{"review"}); err != nil {
+		t.Fatal(err)
+	}
+	a2.RestoreHistory([]agent.Message{{Role: agent.RoleUser, Content: "go"}})
+	if sys := a2.Messages()[0].Content; strings.Contains(sys, "## Skills") || !strings.Contains(sys, "### Skill: review") {
+		t.Fatalf("c2 prompt:\n%s", sys)
+	}
+	if h := b.skillHintFunc("c2")(context.Background(), "cut a release with a tag please"); h != "" {
+		t.Fatalf("c2 hint = %q", h)
+	}
+
+	// Same allowlist, nothing preloaded: skills dropped for the session.
+	b.setupSessionSkills(&session.Session{ID: "c3", CWD: cwd})
+	if err := b.attachSkillAgent("c3", agent.New(nil), []agent.Tool{{Name: "read"}}, nil); err != nil || b.sessionSkills("c3") != nil {
+		t.Fatalf("c3: err=%v kept=%v", err, b.sessionSkills("c3") != nil)
+	}
+
+	// An unknown skill fails the setup, naming what exists.
+	tools = b.setupSessionSkills(&session.Session{ID: "c4", CWD: cwd})
+	if err := b.attachSkillAgent("c4", agent.New(nil), tools, []string{"nope"}); err == nil || !strings.Contains(err.Error(), "skills: release, review") {
+		t.Fatalf("c4 err = %v", err)
+	}
+	// And so does asking for one where there are no skills at all.
+	empty := t.TempDir()
+	b.setupSessionSkills(&session.Session{ID: "c5", CWD: empty})
+	t.Setenv("HOME", t.TempDir())
+	if err := b.attachSkillAgent("c5", agent.New(nil), nil, []string{"release"}); err == nil {
+		t.Fatal("c5: want an error")
 	}
 }

@@ -56,6 +56,9 @@ type CreateSessionRequest struct {
 	// bridge.SetupSession looks them up and appends them after the allowlist
 	// filter. Empty = no extra tools.
 	ExtraToolsTag string
+
+	// Skills are loaded into the session before its first prompt.
+	Skills []string
 }
 
 // PromptResult is the structured outcome of a prompt turn.
@@ -290,7 +293,20 @@ func (r *SessionRegistry) Create(ctx context.Context, id string, req CreateSessi
 		mcpServers = r.defaultCfg.MCPServers
 	}
 
-	acpID, err := client.NewSession(ctx, cwd, mcpServers, r.defaultCfg.HiddenTools, req.AllowedTools, maxTurns, ragCfg, bashPrefixes, autoMode, visionProxy, req.SubagentDepth, req.ExtraToolsTag)
+	acpID, err := client.CreateSession(ctx, &acp.NewSessionRequest{
+		CWD:                 cwd,
+		MCPServers:          mcpServers,
+		HiddenTools:         r.defaultCfg.HiddenTools,
+		AllowedTools:        req.AllowedTools,
+		MaxTurns:            maxTurns,
+		RAG:                 ragCfg,
+		AllowedBashPrefixes: bashPrefixes,
+		AutoMode:            autoMode,
+		VisionProxy:         visionProxy,
+		SubagentDepth:       req.SubagentDepth,
+		ExtraToolsTag:       req.ExtraToolsTag,
+		Skills:              req.Skills,
+	})
 	if err != nil {
 		if ownsClient {
 			client.Close()

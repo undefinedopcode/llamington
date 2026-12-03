@@ -51,6 +51,7 @@ func (a *stepRunnerAdapter) Run(ctx context.Context, req workflows.StepRequest) 
 		Prompt:        req.Prompt,
 		CWD:           req.CWD,
 		AllowedTools:  req.AllowedTools,
+		Skills:        req.Skills,
 		SubagentDepth: a.depth,
 		Model:         req.Model,
 		MCPServers:    req.MCPServers,

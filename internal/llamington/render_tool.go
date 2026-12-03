@@ -1060,6 +1060,7 @@ func (m Model) renderSubagentDetails(tc *ToolCallState, indent string, wrapWidth
 		Model        string   `json:"model"`
 		CWD          string   `json:"cwd"`
 		AllowedTools []string `json:"allowed_tools"`
+		Skills       []string `json:"skills"`
 		MaxTurns     int      `json:"max_turns"`
 	}
 	if tc.RawInput != "" {
@@ -1084,6 +1085,9 @@ func (m Model) renderSubagentDetails(tc *ToolCallState, indent string, wrapWidth
 		meta = append(meta, "tools: "+strings.Join(req.AllowedTools, ","))
 	} else {
 		meta = append(meta, "tools: all")
+	}
+	if len(req.Skills) > 0 {
+		meta = append(meta, "skills: "+strings.Join(req.Skills, ","))
 	}
 	if req.MaxTurns > 0 {
 		meta = append(meta, fmt.Sprintf("max turns: %d", req.MaxTurns))

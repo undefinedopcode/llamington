@@ -114,6 +114,12 @@ type Action struct {
 	Capture      *CaptureSpec `yaml:"capture"`
 	ToolsAllowed []string     `yaml:"tools_allowed"`
 
+	// Skills names skills (SKILL.md, see internal/skills) loaded into the
+	// step's session before its prompt runs, so the step's agent starts with
+	// their instructions. They work even when tools_allowed leaves out
+	// skill_load.
+	Skills []string `yaml:"skills"`
+
 	// Model overrides the session model for this step's child session. When
 	// empty, the child uses the server's default model. The value must match a
 	// name in config.Models (resolved by the SessionRegistry).

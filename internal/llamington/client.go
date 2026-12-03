@@ -364,7 +364,11 @@ func (c *Client) NewSession(ctx context.Context, cwd string, mcpServers []acp.MC
 		SubagentDepth:       subagentDepth,
 		ExtraToolsTag:       extraToolsTag,
 	}
+	return c.CreateSession(ctx, req)
+}
 
+// CreateSession creates a session from a full session/new request.
+func (c *Client) CreateSession(ctx context.Context, req *acp.NewSessionRequest) (string, error) {
 	resp, err := c.Call(ctx, "session/new", req)
 	if err != nil {
 		return "", err

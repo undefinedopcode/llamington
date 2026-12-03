@@ -249,6 +249,10 @@ type NewSessionRequest struct {
 	// appends them after the allowlist filter. Empty = no extra tools.
 	// Workflow-only; never set by interactive sessions.
 	ExtraToolsTag string `json:"extraToolsTag,omitempty"`
+
+	// Skills names skills to load into the session before its first prompt
+	// (subagents and workflow steps). An unknown name fails session/new.
+	Skills []string `json:"skills,omitempty"`
 }
 
 // NewSessionResponse returns the created session.

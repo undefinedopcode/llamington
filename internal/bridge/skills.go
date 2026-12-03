@@ -47,6 +47,9 @@ type sessionSkills struct {
 	matcher *skills.Matcher
 	loaded  []loadedSkill
 	agent   *agent.Agent
+	// noCatalog leaves the catalogue and hints out: the session can't load
+	// skills itself (skill_load was filtered out), only start with some.
+	noCatalog bool
 
 	prompts    int            // prompts seen, for the hint cooldown
 	lastHinted map[string]int // skill -> prompt it was last hinted on
@@ -98,13 +101,17 @@ func (b *Bridge) sessionSkills(sessionID string) *sessionSkills {
 }
 
 // attachSkillAgent gives a session's skills its agent, once the agent
-// exists, and writes the catalogue into its system prompt. Skills are
-// dropped for the session when skill_load didn't survive tool filtering
-// (a subagent allowlist without it): there would be no way to load them.
-func (b *Bridge) attachSkillAgent(sessionID string, a *agent.Agent, tools []agent.Tool) {
+// exists, loads the skills it starts with (preload, for subagents and
+// workflow steps) and writes the catalogue into its system prompt. When
+// skill_load didn't survive tool filtering (an allowlist without it), there
+// is no catalogue: the session keeps only its preloaded skills, or none.
+func (b *Bridge) attachSkillAgent(sessionID string, a *agent.Agent, tools []agent.Tool, preload []string) error {
 	ss := b.sessionSkills(sessionID)
 	if ss == nil {
-		return
+		if len(preload) > 0 {
+			return fmt.Errorf("no skill named %q: no skills were found for this session", preload[0])
+		}
+		return nil
 	}
 	usable := false
 	for _, t := range tools {
@@ -113,16 +120,23 @@ func (b *Bridge) attachSkillAgent(sessionID string, a *agent.Agent, tools []agen
 			break
 		}
 	}
-	if !usable {
+	if !usable && len(preload) == 0 {
 		b.skillMu.Lock()
 		delete(b.skillStates, sessionID)
 		b.skillMu.Unlock()
-		return
+		return nil
 	}
 	ss.mu.Lock()
 	ss.agent = a
+	ss.noCatalog = !usable
 	ss.mu.Unlock()
+	for _, name := range preload {
+		if _, _, err := ss.load(name); err != nil {
+			return err
+		}
+	}
 	ss.syncPrompt()
+	return nil
 }
 
 func (b *Bridge) cleanupSessionSkills(sessionID string) {
@@ -146,7 +160,7 @@ func (b *Bridge) skillHintFunc(sessionID string) agent.PromptHintFunc {
 // skill's instructions. Called with ss.mu held.
 func (ss *sessionSkills) suffix() string {
 	var b strings.Builder
-	if cat := skills.Catalog(ss.offered, skillCatalogMaxChars); cat != "" {
+	if cat := skills.Catalog(ss.offered, skillCatalogMaxChars); cat != "" && !ss.noCatalog {
 		b.WriteString("## Skills\n")
 		b.WriteString("Skills are instructions for particular tasks, kept out of the prompt until needed. ")
 		b.WriteString("When a task matches a skill's description, load it with `skill_load` before starting, and follow it. ")
@@ -279,7 +293,7 @@ func (ss *sessionSkills) hint(prompt string) string {
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
 	ss.prompts++
-	if len(strings.TrimSpace(prompt)) < 12 {
+	if ss.noCatalog || len(strings.TrimSpace(prompt)) < 12 {
 		return ""
 	}
 	skip := func(name string) bool {

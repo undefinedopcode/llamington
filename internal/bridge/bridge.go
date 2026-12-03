@@ -273,6 +273,7 @@ type SubagentRequest struct {
 	Model         string   // optional model override (name from config.Models)
 	CWD           string   // working directory for the child session
 	AllowedTools  []string // empty = all tools
+	Skills        []string // skills loaded into the child before the prompt
 	MCPServers    []acp.MCPServer
 	MaxTurns      int
 	SubagentDepth int // nesting depth of the child (parent depth + 1)
@@ -1236,7 +1237,10 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 		opts = append(opts, agent.WithPromptHints(b.skillHintFunc(sess.ID)))
 	}
 	a := agent.New(provider, opts...)
-	b.attachSkillAgent(sess.ID, a, tools)
+	if err := b.attachSkillAgent(sess.ID, a, tools, sess.Skills); err != nil {
+		b.cleanupSessionSkills(sess.ID)
+		return fmt.Errorf("skills: %w", err)
+	}
 
 	sess.SetAgent(a, mcpMgr)
 
@@ -2771,6 +2775,11 @@ func (b *Bridge) createSubagentTool(sessionID string) agent.Tool {
       "type": "integer",
       "description": "Maximum agent turns for the child (0 = use config default). Cap this for bounded sub-tasks."
     },
+    "skills": {
+      "type": "array",
+      "items": {"type": "string"},
+      "description": "Skills (by name, from the Skills list) to load into the child before it starts, so it follows their instructions. Pass the skills the sub-task needs, such as those you have loaded yourself."
+    },
     "background": {
       "type": "boolean",
       "description": "If true, run the child asynchronously and return immediately with a task id. A new turn is delivered to this session when the child completes or fails, carrying the full digest (assistant text, tool calls, file edits). Use this for long sub-tasks so the parent can continue other work. Requires notifications to be configured; the tool returns an error otherwise. Default false (blocking)."
@@ -2811,6 +2820,7 @@ func (b *Bridge) createSubagentTool(sessionID string) agent.Tool {
 				Model:         stringField(args, "model"),
 				CWD:           childCWD,
 				AllowedTools:  stringSliceField(args, "allowed_tools"),
+				Skills:        stringSliceField(args, "skills"),
 				MaxTurns:      intField(args, "max_turns"),
 				SubagentDepth: childDepth,
 			}

@@ -41,6 +41,9 @@ type Session struct {
 	// filter. Empty = no extra tools. Workflow-only.
 	ExtraToolsTag string
 
+	// Skills are loaded into the session's system prompt at setup.
+	Skills []string
+
 	// Agent instance for this session
 	agent      *agent.Agent
 	mcpManager *agent.MCPManager

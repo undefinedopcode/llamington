@@ -61,6 +61,7 @@ func (r *subagentRunner) Run(ctx context.Context, req bridge.SubagentRequest) (*
 		MCPServers:     req.MCPServers,
 		SubagentDepth:  req.SubagentDepth,
 		ExtraToolsTag:  extraToolsTag,
+		Skills:         req.Skills,
 	}
 	ms, err := r.registry.Create(ctx, id, createReq)
 	if err != nil {

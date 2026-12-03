@@ -971,7 +971,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if chatH < 1 {
 			chatH = 1
 		}
-		m.viewport = viewport.New(m.chatWidth(), chatH)
+		// Keep the reading position across a resize. Replacing the viewport
+		// reset it to the top, so a resize right after a resumed transcript
+		// loaded (a restored Rex pane gets its final size after starting)
+		// showed the start of the conversation instead of its end. A view at
+		// the bottom stays at the bottom; one scrolled up keeps its place
+		// proportionally, since rewrapping changes the line count.
+		firstSize := m.viewport.Width == 0 && m.viewport.Height == 0
+		follow := firstSize || m.viewport.AtBottom()
+		scrollPct := m.viewport.ScrollPercent()
+		if firstSize {
+			m.viewport = viewport.New(m.chatWidth(), chatH)
+		} else {
+			m.viewport.Width = m.chatWidth()
+			m.viewport.Height = chatH
+		}
 		m.textarea.SetWidth(msg.Width - 2)
 		m.updateMarkdownRenderer()
 		// Width changed: the cached streaming prefix was wrapped to the old
@@ -989,6 +1003,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.commands = append(m.commands, offlineClientCommands()...)
 		}
 		m.setChatContent(m.renderChat())
+		if follow {
+			m.viewport.GotoBottom()
+		} else if maxOff := m.viewport.TotalLineCount() - m.viewport.Height; maxOff > 0 {
+			m.viewport.SetYOffset(int(scrollPct*float64(maxOff) + 0.5))
+		}
 
 	case ConnectedMsg:
 		m.connected = true

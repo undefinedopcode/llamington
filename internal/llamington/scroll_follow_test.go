@@ -2,6 +2,7 @@ package llamington
 
 import (
 	"fmt"
+	tea "github.com/charmbracelet/bubbletea"
 	"strings"
 	"testing"
 	"time"
@@ -114,5 +115,29 @@ func TestFollowModeResumesAtBottom(t *testing.T) {
 
 	if !m.viewport.AtBottom() {
 		t.Error("viewport did not follow new content while at the bottom")
+	}
+}
+
+// TestResizeKeepsScrollPosition is the regression guard for resumed
+// transcripts opening at the top: a resize (which a restored Rex pane gets
+// right after its transcript loads) used to replace the viewport and reset
+// it to the top. A view at the bottom must stay there; one scrolled to the
+// top must not be yanked to the bottom.
+func TestResizeKeepsScrollPosition(t *testing.T) {
+	m := tallTestModel()
+	mm, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
+	m = mm.(Model)
+	m.viewport.GotoBottom()
+	mm, _ = m.Update(tea.WindowSizeMsg{Width: 90, Height: 16})
+	m = mm.(Model)
+	if !m.viewport.AtBottom() {
+		t.Fatalf("at bottom before the resize, YOffset %d after", m.viewport.YOffset)
+	}
+
+	m.viewport.GotoTop()
+	mm, _ = m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	m = mm.(Model)
+	if m.viewport.YOffset != 0 {
+		t.Fatalf("at the top before the resize, YOffset %d after", m.viewport.YOffset)
 	}
 }

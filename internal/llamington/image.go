@@ -162,7 +162,15 @@ func imagePreview(img PendingImage, maxW, maxRows int) (string, int) {
 	if err != nil {
 		return "", 0
 	}
-	preview := renderImagePreview(raw, maxW, maxRows)
+	// Real pixels where the terminal can show them (Rex, Ghostty, Kitty);
+	// the half-block rendering otherwise, or if sending the image fails.
+	preview := ""
+	if kittyImagesWanted() {
+		preview = renderKittyPreview(raw, maxW, maxRows)
+	}
+	if preview == "" {
+		preview = renderImagePreview(raw, maxW, maxRows)
+	}
 	if preview == "" {
 		return "", 0
 	}

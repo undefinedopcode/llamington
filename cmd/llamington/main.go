@@ -246,6 +246,7 @@ func main() {
 	}
 	p := tea.NewProgram(program, opts...)
 	_, err = p.Run()
+	llamington.DeleteKittyImages()
 	if rexOn && err == nil && !terminated.Load() {
 		llamington.ClearRex(termOut, rexOpts)
 	}

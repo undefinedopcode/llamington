@@ -685,6 +685,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return d.Update(m, msg)
 		}
 
+		// A paste that is nothing but image file paths (what Rex types after
+		// uploading an image pasted on a Mac or phone, or what a terminal
+		// types for dropped files) attaches the images instead of the text.
+		if msg.Paste && !m.pendingPrompt && m.attachPastedImages(string(msg.Runes)) {
+			return m, m.listenForMessages()
+		}
+
 		switch msg.Type {
 		case tea.KeyCtrlC:
 			// Cancel current prompt, don't quit (use /exit to quit)

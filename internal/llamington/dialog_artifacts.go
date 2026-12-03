@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/atotto/clipboard"
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/undefinedopcode/ollama-acp/internal/artifacts"
@@ -588,7 +587,7 @@ func copyToClipboard(text, what string) tea.Cmd {
 		return nil
 	}
 	return func() tea.Msg {
-		if err := clipboard.WriteAll(text); err != nil {
+		if err := writeClipboard(text); err != nil {
 			return CopyFlashMsg{Text: "Copy failed: " + err.Error()}
 		}
 		return CopyFlashMsg{Text: "✓ Copied " + what}

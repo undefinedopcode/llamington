@@ -103,3 +103,9 @@ func TestTakeResumeToken(t *testing.T) {
 		t.Fatalf("token = %q", ResumeToken())
 	}
 }
+
+func TestClipboardSequence(t *testing.T) {
+	if got := ClipboardSequence("héllo\n"); got != "\x1b]52;c;aMOpbGxvCg==\x1b\\" {
+		t.Fatalf("got %q", got)
+	}
+}

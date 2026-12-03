@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
@@ -1778,7 +1777,7 @@ func (m *Model) handleMessageClick(screenY int) tea.Cmd {
 			}
 			captured := text // copy for the closure
 			return func() tea.Msg {
-				if err := clipboard.WriteAll(captured); err != nil {
+				if err := writeClipboard(captured); err != nil {
 					return CopyFlashMsg{Text: "Copy failed: " + err.Error()}
 				}
 				return CopyFlashMsg{Text: fmt.Sprintf("✓ Copied %s (%d chars)", what, len([]rune(captured)))}

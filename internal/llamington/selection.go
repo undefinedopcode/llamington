@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/atotto/clipboard"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -118,7 +117,7 @@ func (m *Model) selectionRelease() (cmd tea.Cmd, consumed bool) {
 		return nil, true
 	}
 	return func() tea.Msg {
-		if err := clipboard.WriteAll(text); err != nil {
+		if err := writeClipboard(text); err != nil {
 			return CopyFlashMsg{Text: "Copy failed: " + err.Error()}
 		}
 		return CopyFlashMsg{Text: fmt.Sprintf("✓ Copied selection (%d chars)", len([]rune(text)))}

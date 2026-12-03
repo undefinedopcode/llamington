@@ -148,10 +148,11 @@ func main() {
 	if token := rexterm.ResumeToken(); token != "" {
 		rexOpts.Resume = resumeSpec(token, workDir)
 	}
-	var rexOut *rexterm.Output
-	if rexOpts.Status || rexOpts.Resume != nil {
-		rexOut = rexterm.NewOutput(os.Stdout)
-	}
+	// Everything written to the terminal goes through one locked writer: the
+	// renderer's frames, the Rex reports and OSC 52 clipboard writes, so none
+	// lands in the middle of another.
+	termOut := rexterm.NewOutput(os.Stdout)
+	llamington.SetTerminalOutput(termOut)
 
 	teaChan := make(chan tea.Msg, 100)
 	client, acpBinary, cleanup, stores, inProcOpts, err := buildClient(cfg, activeModel, externalMode, *acpPath, teaChan)
@@ -237,18 +238,16 @@ func main() {
 	}()
 
 	// Run bubbletea with mouse support
-	opts := []tea.ProgramOption{tea.WithAltScreen(), tea.WithMouseCellMotion()}
+	opts := []tea.ProgramOption{tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithOutput(termOut)}
 	var program tea.Model = model
-	if rexOut != nil {
-		// The reports share stdout with the renderer, so both write through
-		// one locked writer and never split each other's output.
-		opts = append(opts, tea.WithOutput(rexOut))
-		program = llamington.WithRex(model, rexOut, rexOpts)
+	rexOn := rexOpts.Status || rexOpts.Resume != nil
+	if rexOn {
+		program = llamington.WithRex(model, termOut, rexOpts)
 	}
 	p := tea.NewProgram(program, opts...)
 	_, err = p.Run()
-	if rexOut != nil && err == nil && !terminated.Load() {
-		llamington.ClearRex(rexOut, rexOpts)
+	if rexOn && err == nil && !terminated.Load() {
+		llamington.ClearRex(termOut, rexOpts)
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)

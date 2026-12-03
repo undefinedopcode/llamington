@@ -108,6 +108,7 @@ func (m *Model) remoteSession() {
 // that follows it: the phone remote and the terminal's program status.
 func (m *Model) turnStarted() {
 	m.lastTurnEnd = ""
+	m.asyncTurn = false
 	if m.remote != nil {
 		m.remote.TurnStarted()
 	}

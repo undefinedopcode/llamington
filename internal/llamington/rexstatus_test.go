@@ -153,3 +153,22 @@ func decodeB64(t *testing.T, s string) string {
 	}
 	return string(d)
 }
+
+// TestProgramStatusAsyncTurn checks a turn the server starts on its own (a
+// background subagent finishing, a cron fire) shows as working while it
+// streams and done once its finalize marker arrives.
+func TestProgramStatusAsyncTurn(t *testing.T) {
+	m := newStreamingTestModel()
+	m.handleSessionUpdate(acp.SessionUpdate{
+		SessionUpdate: acp.UpdateTypeAgentMessageChunk,
+		Content:       map[string]any{"type": "text", "text": "Background task finished: all green"},
+	})
+	if st := m.programStatus(); st.State != rexterm.StateWorking {
+		t.Fatalf("streaming async turn: %+v", st)
+	}
+	m.handleSessionUpdate(acp.SessionUpdate{SessionUpdate: acp.UpdateTypeAgentMessage})
+	st := m.programStatus()
+	if st.State != rexterm.StateDone || st.Msg != "Background task finished: all green" {
+		t.Fatalf("after the marker: %+v", st)
+	}
+}

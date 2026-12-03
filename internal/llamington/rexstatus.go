@@ -31,7 +31,7 @@ func (m Model) programStatus() rexterm.Status {
 		if qs := m.questionDialog.Questions; len(qs) > 0 {
 			st.Msg = qs[0].Question
 		}
-	case m.pendingPrompt:
+	case m.pendingPrompt || m.asyncTurn:
 		st.State = rexterm.StateWorking
 		st.Msg = m.thinkingLabel()
 	case m.lastTurnEnd == "error":

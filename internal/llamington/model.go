@@ -294,6 +294,11 @@ type Model struct {
 	// lastTurnErr is the error that ended the last turn, kept apart from
 	// lastError because the error toast clears that one.
 	lastTurnErr string
+	// asyncTurn is set while a turn the TUI didn't start (cron fire,
+	// workflow notification, background-subagent completion) is streaming
+	// or running tools, and cleared by its finalize marker. The program
+	// status reports it as working.
+	asyncTurn bool
 
 	// Status line info
 	gitBranch        string
@@ -1970,6 +1975,12 @@ func (m *Model) switchModel(modelIndex int) tea.Cmd {
 func (m *Model) handleSessionUpdate(update acp.SessionUpdate) bool {
 	switch update.SessionUpdate {
 	case acp.UpdateTypeToolCall, acp.UpdateTypeToolCallUpdate:
+		// A tool call with no user turn in flight, outside a user turn's
+		// straggler window, belongs to an async turn (cron fire, workflow
+		// notification, background-subagent completion).
+		if !m.pendingPrompt && !m.stragglerWindowOpen {
+			m.asyncTurn = true
+		}
 		// Flush the stream buffer on the FIRST tool-call update of this run,
 		// regardless of status. Pending/InProgress/Completed are all valid
 		// "first" signals: the interactive-approval path sends Pending, but the
@@ -2079,6 +2090,11 @@ func (m *Model) handleSessionUpdate(update acp.SessionUpdate) bool {
 		if m.pendingPrompt {
 			// The marker for the in-flight user turn beat PromptDoneMsg.
 			m.turnFinalized = true
+		} else if m.asyncTurn || m.streamBuffer.Len() > 0 {
+			// An async turn just finished: the program status reports it
+			// done, the way a user turn's PromptDoneMsg does.
+			m.asyncTurn = false
+			m.lastTurnEnd = "end_turn"
 		}
 		// The finalize marker also means the turn's tools are done — sweep any
 		// entry stuck in a non-terminal status (async turns have no
@@ -2136,6 +2152,7 @@ func (m *Model) handleSessionUpdate(update acp.SessionUpdate) bool {
 					if text == "" {
 						return false
 					}
+					m.asyncTurn = true
 					m.streamBuffer.WriteString(text)
 					return true
 				}

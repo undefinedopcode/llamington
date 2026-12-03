@@ -92,6 +92,10 @@ var defaultToolKinds = map[string]acp.ToolKind{
 	// Interactive — user always sees the dialog, so it's safe to auto-allow
 	"ask_user_question": acp.ToolKindRead,
 
+	// Skills — read the skill's SKILL.md into the system prompt, auto-allow
+	"skill_load":   acp.ToolKindRead,
+	"skill_unload": acp.ToolKindRead,
+
 	// Artifact tools — publish/read/manage self-contained HTML documents.
 	// create/update mutate the artifact store (write files), read/list are
 	// auto-allow, delete is destructive and gated.

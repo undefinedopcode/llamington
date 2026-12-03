@@ -140,9 +140,13 @@ type Bridge struct {
 	showAllTools       bool
 	// models is the full selectable model list from the unified config, used
 	// by ListConfigModels / SwitchModel to list and switch across providers.
-	models           []config.ModelConfig
-	ragConfig        *rag.Config
-	memoryConfig     *memory.Config
+	models       []config.ModelConfig
+	ragConfig    *rag.Config
+	memoryConfig *memory.Config
+
+	// skillStates holds each session's skills (see skills.go).
+	skillMu          sync.Mutex
+	skillStates      map[string]*sessionSkills
 	claudeCodeConfig *agent.ClaudeCodeOptions
 	planner          *planner.Planner
 	notifier         *notify.Notifier
@@ -923,6 +927,11 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 	// Add ask_user_question tool
 	tools = append(tools, b.createAskUserQuestionTool(sess.ID))
 
+	// Add skill_load/skill_unload when the session has skills (SKILL.md
+	// directories in .llamington/skills, .agents/skills, .claude/skills).
+	skillTools := b.setupSessionSkills(sess)
+	tools = append(tools, skillTools...)
+
 	// Add the subagent tool only when enabled (runner present and depth cap > 0).
 	// It is appended before the hidden/allowed filtering below so a session's
 	// HiddenTools or AllowedTools can still restrict it.
@@ -1223,7 +1232,11 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 	if cap := b.VisionCaptioner(sess.ID); cap != nil {
 		opts = append(opts, agent.WithVisionCaptioner(cap))
 	}
+	if len(skillTools) > 0 {
+		opts = append(opts, agent.WithPromptHints(b.skillHintFunc(sess.ID)))
+	}
 	a := agent.New(provider, opts...)
+	b.attachSkillAgent(sess.ID, a, tools)
 
 	sess.SetAgent(a, mcpMgr)
 
@@ -1480,6 +1493,7 @@ func (b *Bridge) CleanupSession(sessionID string) {
 	delete(b.reminderState, sessionID)
 	b.reminderMu.Unlock()
 	b.planner.RemoveSession(sessionID)
+	b.cleanupSessionSkills(sessionID)
 }
 
 // maybeAppendPlanReminder conditionally appends the active-plan reminder to a

@@ -303,6 +303,12 @@ func (s *server) handleSessionLoadContext(ctx context.Context, params json.RawMe
 	// Restore the history
 	a.RestoreHistory(agentMessages)
 
+	// Reload the skills the session had loaded, so their instructions are
+	// back in the system prompt.
+	if names := bridge.LoadedSkillsFromHistory(agentMessages); len(names) > 0 {
+		s.bridge.RestoreSkills(req.SessionID, names)
+	}
+
 	slog.Debug("session context restored", "session", req.SessionID, "messages", len(agentMessages))
 
 	return map[string]any{"success": true, "messagesLoaded": len(agentMessages)}, nil

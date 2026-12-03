@@ -62,11 +62,23 @@ type RAGQueryFunc func(ctx context.Context, prompt string, topK int) string
 // agent package stays free of a memory package dependency.
 type MemoryRecallFunc func(ctx context.Context, prompt string, topK int) string
 
+// PromptHintFunc returns text to put in front of a user prompt (empty for
+// none): short hints such as which skills look relevant to it.
+type PromptHintFunc func(ctx context.Context, prompt string) string
+
+// WithPromptHints installs a hint function run on each prompt. Its output is
+// baked into the stored user message like RAG context and memories.
+func WithPromptHints(f PromptHintFunc) Option {
+	return func(a *Agent) { a.promptHints = f }
+}
+
 // Agent orchestrates the LLM conversation loop.
 type Agent struct {
 	provider            Provider
 	model               string
 	systemPrompt        string
+	promptSuffix        string         // Appended to the system prompt (active skills); see SetSystemPromptSuffix
+	promptHints         PromptHintFunc // Optional per-prompt hints (relevant skills)
 	tools               []Tool
 	messages            []Message
 	maxTurns            int               // Maximum agent turns (0 = unlimited)
@@ -218,8 +230,8 @@ func (a *Agent) Run(ctx context.Context, prompt string, images []ImageContent, c
 // RunStreaming processes a user prompt with streaming support.
 func (a *Agent) RunStreaming(ctx context.Context, prompt string, images []ImageContent, callbacks *AgentCallbacks) (string, error) {
 	// Add system prompt if not already present
-	if a.systemPrompt != "" && (len(a.messages) == 0 || a.messages[0].Role != RoleSystem) {
-		a.messages = append([]Message{{Role: RoleSystem, Content: a.systemPrompt}}, a.messages...)
+	if sp := a.effectiveSystemPrompt(); sp != "" && (len(a.messages) == 0 || a.messages[0].Role != RoleSystem) {
+		a.messages = append([]Message{{Role: RoleSystem, Content: sp}}, a.messages...)
 	}
 
 	// Query RAG for relevant context if enabled
@@ -257,6 +269,11 @@ func (a *Agent) RunStreaming(ctx context.Context, prompt string, images []ImageC
 	}
 	if memoryContext != "" {
 		prefix += "<memories>\n" + memoryContext + "\n</memories>\n\n"
+	}
+	if a.promptHints != nil {
+		if hint := strings.TrimSpace(a.promptHints(ctx, prompt)); hint != "" {
+			prefix += hint + "\n\n"
+		}
 	}
 
 	// Vision proxy: if images are present and a captioner is configured, replace
@@ -554,9 +571,43 @@ func (a *Agent) SystemPrompt() string {
 // Also updates the system message in history if present.
 func (a *Agent) SetSystemPrompt(prompt string) {
 	a.systemPrompt = prompt
-	// Update existing system message if present
+	a.syncSystemMessage()
+}
+
+// SetSystemPromptSuffix sets text kept after the system prompt, such as the
+// instructions of the skills loaded in this session. It lives in the system
+// message, so compaction and truncation never drop it, and it survives
+// SetSystemPrompt replacing the base prompt.
+func (a *Agent) SetSystemPromptSuffix(suffix string) {
+	a.promptSuffix = suffix
+	a.syncSystemMessage()
+}
+
+// effectiveSystemPrompt is the system prompt with its suffix.
+func (a *Agent) effectiveSystemPrompt() string {
+	switch {
+	case a.promptSuffix == "":
+		return a.systemPrompt
+	case a.systemPrompt == "":
+		return a.promptSuffix
+	}
+	return a.systemPrompt + "\n\n" + a.promptSuffix
+}
+
+// syncSystemMessage brings the system message in history up to date, adding
+// one if there is history without it.
+func (a *Agent) syncSystemMessage() {
+	sp := a.effectiveSystemPrompt()
 	if len(a.messages) > 0 && a.messages[0].Role == RoleSystem {
-		a.messages[0].Content = prompt
+		if sp == "" {
+			a.messages = a.messages[1:]
+		} else {
+			a.messages[0].Content = sp
+		}
+		return
+	}
+	if sp != "" && len(a.messages) > 0 {
+		a.messages = append([]Message{{Role: RoleSystem, Content: sp}}, a.messages...)
 	}
 }
 
@@ -574,8 +625,8 @@ func (a *Agent) AddMessage(msg Message) {
 // Preserves the system prompt if present.
 func (a *Agent) RestoreHistory(messages []Message) {
 	// Keep system prompt if we have one
-	if a.systemPrompt != "" {
-		a.messages = []Message{{Role: RoleSystem, Content: a.systemPrompt}}
+	if sp := a.effectiveSystemPrompt(); sp != "" {
+		a.messages = []Message{{Role: RoleSystem, Content: sp}}
 		a.messages = append(a.messages, messages...)
 	} else {
 		a.messages = messages

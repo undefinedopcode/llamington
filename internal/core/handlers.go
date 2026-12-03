@@ -83,22 +83,7 @@ func (s *server) handleInitialize(ctx context.Context, params json.RawMessage) (
 				Text:  true,
 				Image: true,
 			},
-			Commands: []acp.SlashCommand{
-				{Name: "help", Description: "List available commands"},
-				{Name: "clear", Description: "Clear conversation history"},
-				{Name: "compact", Description: "Compress context by summarizing old messages"},
-				{Name: "context", Description: "Show token usage and context info"},
-				{Name: "cache", Description: "Show prompt caching statistics (Anthropic and Ollama)"},
-				{Name: "model", Description: "Show or switch model (preserves context)", Args: "[name]"},
-				{Name: "models", Description: "List available Ollama models"},
-				{Name: "time", Description: "Display current time"},
-				{Name: "rag", Description: "Show RAG status or manage knowledge", Args: "[reload|search <query>]"},
-				{Name: "memory", Description: "Show memory status or list entries", Args: "[list|search <query>|decay|autorecall [on|off]]"},
-				{Name: "auto", Description: "Show or toggle LLM auto-approval mode for bash", Args: "[on|off]"},
-				{Name: "vision", Description: "Show or toggle image-captioning proxy for non-vision models", Args: "[on|off]"},
-				{Name: "cron", Description: "List scheduled prompts for this session"},
-				{Name: "detect", Description: "Probe for available providers/models; 'save' adds them to config", Args: "[save]"},
-			},
+			Commands: builtinCommands,
 		},
 		AgentInfo: &acp.Implementation{
 			Name:    agentName,
@@ -109,6 +94,46 @@ func (s *server) handleInitialize(ctx context.Context, params json.RawMessage) (
 	}
 
 	return resp, nil
+}
+
+// builtinCommands are the agent's slash commands, advertised at initialize.
+// A skill can't take one of these names as its /name.
+var builtinCommands = []acp.SlashCommand{
+	{Name: "help", Description: "List available commands"},
+	{Name: "clear", Description: "Clear conversation history"},
+	{Name: "compact", Description: "Compress context by summarizing old messages"},
+	{Name: "context", Description: "Show token usage and context info"},
+	{Name: "cache", Description: "Show prompt caching statistics (Anthropic and Ollama)"},
+	{Name: "model", Description: "Show or switch model (preserves context)", Args: "[name]"},
+	{Name: "models", Description: "List available Ollama models"},
+	{Name: "time", Description: "Display current time"},
+	{Name: "rag", Description: "Show RAG status or manage knowledge", Args: "[reload|search <query>]"},
+	{Name: "memory", Description: "Show memory status or list entries", Args: "[list|search <query>|decay|autorecall [on|off]]"},
+	{Name: "auto", Description: "Show or toggle LLM auto-approval mode for bash", Args: "[on|off]"},
+	{Name: "vision", Description: "Show or toggle image-captioning proxy for non-vision models", Args: "[on|off]"},
+	{Name: "cron", Description: "List scheduled prompts for this session"},
+	{Name: "detect", Description: "Probe for available providers/models; 'save' adds them to config", Args: "[save]"},
+	{Name: "skills", Description: "List skills, or load, unload or reload them", Args: "[load <name>|unload <name>|reload]"},
+}
+
+// sessionSkillCommands drops skill commands a built-in command shadows.
+func sessionSkillCommands(cmds []acp.SlashCommand) []acp.SlashCommand {
+	var out []acp.SlashCommand
+	for _, c := range cmds {
+		if !isBuiltinCommand(c.Name) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func isBuiltinCommand(name string) bool {
+	for _, c := range builtinCommands {
+		if c.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // handleSessionNew handles the session/new method.
@@ -173,6 +198,7 @@ func (s *server) handleSessionNew(ctx context.Context, params json.RawMessage) (
 
 	resp := &acp.NewSessionResponse{
 		SessionID: sess.ID,
+		Commands:  sessionSkillCommands(s.bridge.SkillCommands(sess.ID)),
 	}
 
 	return resp, nil
@@ -432,9 +458,19 @@ func (s *server) handleSessionPrompt(ctx context.Context, params json.RawMessage
 		}
 	}
 
-	// Handle slash commands
+	// Handle slash commands. A /name that isn't a built-in command but is a
+	// skill's name runs the skill: it is loaded and the rest of the line
+	// becomes the prompt.
 	if strings.HasPrefix(text, "/") {
-		return s.handleSlashCommand(ctx, sess, text)
+		prompt, ok, err := s.skillInvocation(ctx, sess, text)
+		if err != nil {
+			s.bridge.SendCommandOutput(ctx, sess.ID, err.Error())
+			return &acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+		}
+		if !ok {
+			return s.handleSlashCommand(ctx, sess, text)
+		}
+		text = prompt
 	}
 
 	// Build the streaming/permission callbacks. Shared with the cron fire path

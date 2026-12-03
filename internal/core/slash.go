@@ -91,6 +91,8 @@ func (s *server) slashResult(ctx context.Context, sess *session.Session, text st
 		result += "  /memory reembed - Re-embed memories under the current model\n"
 		result += "  /auto [on|off]  - Show or toggle LLM auto-approval mode for bash\n"
 		result += "  /cron           - List scheduled prompts for this session\n"
+		result += "  /skills         - List skills; /skills load|unload <name>, /skills reload\n"
+		result += "  /<skill> [request] - Run a skill: load it, then send the request\n"
 
 	case "clear":
 		// Clear the agent's message history
@@ -618,6 +620,9 @@ func (s *server) slashResult(ctx context.Context, sess *session.Session, text st
 				result = strings.TrimRight(sb.String(), "\n")
 			}
 		}
+
+	case "skills":
+		result = s.skillsCommand(ctx, sess, args)
 
 	default:
 		result = fmt.Sprintf("Unknown command: /%s\nType /help for available commands.", cmd)

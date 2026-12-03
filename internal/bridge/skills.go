@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/undefinedopcode/ollama-acp/internal/acp"
 	"github.com/undefinedopcode/ollama-acp/internal/agent"
 	"github.com/undefinedopcode/ollama-acp/internal/session"
 	"github.com/undefinedopcode/ollama-acp/internal/skills"
@@ -40,6 +41,7 @@ const (
 // sessionSkills is one session's skills.
 type sessionSkills struct {
 	mu      sync.Mutex
+	cwd     string
 	all     []skills.Skill // every skill found; skill_load accepts any
 	offered []skills.Skill // those whose conditions hold: the catalogue
 	matcher *skills.Matcher
@@ -64,6 +66,7 @@ func discoverSkills(cwd string) *sessionSkills {
 	}
 	offered := skills.Applicable(all, cwd, os.Getenv)
 	return &sessionSkills{
+		cwd:        cwd,
 		all:        all,
 		offered:    offered,
 		matcher:    skills.NewMatcher(offered),
@@ -294,11 +297,7 @@ func (ss *sessionSkills) hint(prompt string) string {
 	b.WriteString("<skill_hints>\nThese skills look relevant to this request. If one fits, load it with skill_load before starting:\n")
 	for _, s := range matched {
 		ss.lastHinted[s.Name] = ss.prompts
-		desc := s.Description
-		if len(desc) > 200 {
-			desc = desc[:197] + "..."
-		}
-		fmt.Fprintf(&b, "- %s: %s\n", s.Name, desc)
+		fmt.Fprintf(&b, "- %s: %s\n", s.Name, shortDesc(s.Description, 200))
 	}
 	b.WriteString("</skill_hints>")
 	return b.String()
@@ -415,4 +414,150 @@ func (b *Bridge) createSkillUnloadTool(sessionID string) agent.Tool {
 			return fmt.Sprintf("Unloaded skill %s.", name), nil
 		},
 	}
+}
+
+// ErrNoSkills is returned for skill operations in a session without skills.
+var ErrNoSkills = fmt.Errorf("no skills in this session (put SKILL.md directories in .llamington/skills, .agents/skills or .claude/skills, then start a new session)")
+
+// SkillCommands returns a slash command for each user-invocable skill that
+// applies in the session, for clients to offer alongside the built-in ones.
+func (b *Bridge) SkillCommands(sessionID string) []acp.SlashCommand {
+	ss := b.sessionSkills(sessionID)
+	if ss == nil {
+		return nil
+	}
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	var out []acp.SlashCommand
+	for _, s := range ss.offered {
+		if !s.UserInvocable {
+			continue
+		}
+		out = append(out, acp.SlashCommand{
+			Name:        s.Name,
+			Description: "Skill: " + shortDesc(s.Description, 100),
+			Args:        "[request]",
+		})
+	}
+	return out
+}
+
+// UserSkill looks up a skill the user may run as /name. found reports
+// whether a skill has that name at all; err says why it can't be run.
+func (b *Bridge) UserSkill(sessionID, name string) (s skills.Skill, found bool, err error) {
+	ss := b.sessionSkills(sessionID)
+	if ss == nil {
+		return s, false, nil
+	}
+	ss.mu.Lock()
+	s, found = ss.find(name)
+	ss.mu.Unlock()
+	if found && !s.UserInvocable {
+		return s, true, fmt.Errorf("skill %s is marked user-invocable: false; only the agent loads it", s.Name)
+	}
+	return s, found, nil
+}
+
+// LoadSkill loads a skill at the user's request (/name, /skills load).
+func (b *Bridge) LoadSkill(sessionID, name string) (s skills.Skill, already bool, err error) {
+	ss := b.sessionSkills(sessionID)
+	if ss == nil {
+		return s, false, ErrNoSkills
+	}
+	return ss.load(name)
+}
+
+// UnloadSkill unloads a skill at the user's request (/skills unload).
+func (b *Bridge) UnloadSkill(sessionID, name string) (bool, error) {
+	ss := b.sessionSkills(sessionID)
+	if ss == nil {
+		return false, ErrNoSkills
+	}
+	return ss.unload(name)
+}
+
+// ReloadSkills finds the session's skills again, picking up added, changed
+// and removed ones. Loaded skills are read again, and dropped if they are
+// gone.
+func (b *Bridge) ReloadSkills(sessionID string) (string, error) {
+	ss := b.sessionSkills(sessionID)
+	if ss == nil {
+		return "", ErrNoSkills
+	}
+	fresh := discoverSkills(ss.cwd)
+	ss.mu.Lock()
+	before := len(ss.all)
+	ss.all, ss.offered, ss.matcher = fresh.all, fresh.offered, fresh.matcher
+	var names []string
+	for _, l := range ss.loaded {
+		names = append(names, l.skill.Name)
+	}
+	ss.loaded = nil
+	ss.mu.Unlock()
+	var dropped []string
+	for _, n := range names {
+		if _, _, err := ss.load(n); err != nil {
+			dropped = append(dropped, n)
+		}
+	}
+	ss.syncPrompt()
+	msg := fmt.Sprintf("Skills reloaded: %d found (was %d), %d offered here.", len(fresh.all), before, len(fresh.offered))
+	if len(dropped) > 0 {
+		msg += " No longer loaded: " + strings.Join(dropped, ", ") + "."
+	}
+	return msg, nil
+}
+
+// SkillsReport describes the session's skills for /skills.
+func (b *Bridge) SkillsReport(sessionID string) string {
+	ss := b.sessionSkills(sessionID)
+	if ss == nil {
+		return "No skills in this session.\nSkills are directories with a SKILL.md, in .llamington/skills, .agents/skills or .claude/skills (in the project or your home directory)."
+	}
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	offered := map[string]bool{}
+	for _, s := range ss.offered {
+		offered[s.Name] = true
+	}
+	var b2 strings.Builder
+	fmt.Fprintf(&b2, "Skills (%d):\n", len(ss.all))
+	for _, s := range ss.all {
+		var tags []string
+		if ss.isLoaded(s.Name) {
+			tags = append(tags, "loaded")
+		}
+		if !offered[s.Name] {
+			tags = append(tags, "not offered here: "+conditionText(s.When))
+		}
+		if s.UserInvocable {
+			tags = append(tags, "/"+s.Name)
+		}
+		fmt.Fprintf(&b2, "  %s", s.Name)
+		if len(tags) > 0 {
+			fmt.Fprintf(&b2, "  [%s]", strings.Join(tags, "; "))
+		}
+		fmt.Fprintf(&b2, "\n    %s\n    %s\n", shortDesc(s.Description, 160), s.Path)
+	}
+	b2.WriteString("\n/skills load <name> · /skills unload <name> · /skills reload")
+	return b2.String()
+}
+
+func conditionText(c skills.Conditions) string {
+	var parts []string
+	for _, e := range c.Env {
+		parts = append(parts, "$"+e+" set")
+	}
+	for _, f := range c.Files {
+		parts = append(parts, f+" present")
+	}
+	return "needs " + strings.Join(parts, " or ")
+}
+
+func shortDesc(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return strings.TrimSpace(string(r[:max-1])) + "…"
 }

@@ -133,3 +133,65 @@ func TestLoadedSkillsFromHistory(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestUserSkillOperations(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("REX_BLOCK", "")
+	dir := filepath.Join(cwd, ".llamington", "skills")
+	writeTestSkill(t, dir, "release", "name: release\ndescription: Cut a release.", "Tag it.")
+	writeTestSkill(t, dir, "internal-only", "name: internal-only\ndescription: Agent only.\nuser-invocable: false", "x")
+	writeTestSkill(t, dir, "rexy", "name: rexy\ndescription: Rex things.\nwhen:\n  env: [REX_BLOCK]", "y")
+
+	b := newTestBridge()
+	sess := &session.Session{ID: "s1", CWD: cwd}
+	tools := b.setupSessionSkills(sess)
+	a := agent.New(nil, agent.WithSystemPrompt("BASE"))
+	b.attachSkillAgent(sess.ID, a, tools)
+	a.RestoreHistory([]agent.Message{{Role: agent.RoleUser, Content: "hi"}})
+
+	// Only user-invocable skills that apply here become commands.
+	cmds := b.SkillCommands(sess.ID)
+	if len(cmds) != 1 || cmds[0].Name != "release" || !strings.HasPrefix(cmds[0].Description, "Skill: ") {
+		t.Fatalf("commands = %+v", cmds)
+	}
+	if _, found, err := b.UserSkill(sess.ID, "internal-only"); !found || err == nil {
+		t.Fatalf("internal-only: found=%v err=%v", found, err)
+	}
+	if _, found, _ := b.UserSkill(sess.ID, "nope"); found {
+		t.Fatal("nope found")
+	}
+	if _, _, err := b.LoadSkill(sess.ID, "release"); err != nil {
+		t.Fatal(err)
+	}
+	report := b.SkillsReport(sess.ID)
+	for _, want := range []string{"release  [loaded; /release]", "rexy  [not offered here: needs $REX_BLOCK set; /rexy]", "internal-only\n"} {
+		if !strings.Contains(report, want) {
+			t.Errorf("report missing %q:\n%s", want, report)
+		}
+	}
+
+	// Reload picks up a new skill, rereads loaded ones and drops vanished ones.
+	writeTestSkill(t, dir, "release", "name: release\ndescription: Cut a release.", "Tag it, then push.")
+	writeTestSkill(t, dir, "fresh", "name: fresh\ndescription: New one.", "z")
+	msg, err := b.ReloadSkills(sess.ID)
+	if err != nil || !strings.Contains(msg, "4 found (was 3)") {
+		t.Fatalf("reload: %q, %v", msg, err)
+	}
+	if sys := a.Messages()[0].Content; !strings.Contains(sys, "Tag it, then push.") || !strings.Contains(sys, "- fresh: New one.") {
+		t.Fatalf("after reload:\n%s", sys)
+	}
+	if err := os.RemoveAll(filepath.Join(dir, "release")); err != nil {
+		t.Fatal(err)
+	}
+	if msg, _ := b.ReloadSkills(sess.ID); !strings.Contains(msg, "No longer loaded: release.") {
+		t.Fatalf("reload after removal: %q", msg)
+	}
+	if strings.Contains(a.Messages()[0].Content, "### Skill: release") {
+		t.Fatal("removed skill still loaded")
+	}
+
+	if _, _, err := b.LoadSkill("no-such-session", "x"); err != ErrNoSkills {
+		t.Fatalf("err = %v", err)
+	}
+}

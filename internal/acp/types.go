@@ -255,6 +255,9 @@ type NewSessionRequest struct {
 type NewSessionResponse struct {
 	SessionID string            `json:"sessionId"`
 	Modes     *SessionModeState `json:"modes,omitempty"`
+	// Commands are slash commands particular to this session (its skills),
+	// offered alongside the agent's built-in commands from initialize.
+	Commands []SlashCommand `json:"commands,omitempty"`
 }
 
 // MCPServer describes an MCP server configuration from the client.

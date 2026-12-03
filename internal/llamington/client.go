@@ -62,6 +62,11 @@ type Client struct {
 
 	// Commands advertised by the agent
 	commands []acp.SlashCommand
+	// Commands particular to the current session (its skills), from
+	// session/new. Guarded by sessionCmdMu: NewSession runs off the UI
+	// goroutine.
+	sessionCmdMu    sync.Mutex
+	sessionCommands []acp.SlashCommand
 }
 
 // MethodHandler processes an incoming JSON-RPC request.
@@ -321,9 +326,27 @@ func (c *Client) Initialize(ctx context.Context) error {
 	return nil
 }
 
-// Commands returns the slash commands advertised by the agent.
+// Commands returns the slash commands advertised by the agent, followed by
+// the current session's own (its skills) that don't clash with them.
 func (c *Client) Commands() []acp.SlashCommand {
-	return c.commands
+	c.sessionCmdMu.Lock()
+	extra := c.sessionCommands
+	c.sessionCmdMu.Unlock()
+	if len(extra) == 0 {
+		return c.commands
+	}
+	out := append([]acp.SlashCommand(nil), c.commands...)
+	seen := map[string]bool{}
+	for _, cmd := range out {
+		seen[cmd.Name] = true
+	}
+	for _, cmd := range extra {
+		if !seen[cmd.Name] {
+			seen[cmd.Name] = true
+			out = append(out, cmd)
+		}
+	}
+	return out
 }
 
 // NewSession creates a new session.
@@ -354,6 +377,9 @@ func (c *Client) NewSession(ctx context.Context, cwd string, mcpServers []acp.MC
 	if err := resp.UnmarshalResult(&sessResp); err != nil {
 		return "", err
 	}
+	c.sessionCmdMu.Lock()
+	c.sessionCommands = sessResp.Commands
+	c.sessionCmdMu.Unlock()
 	return sessResp.SessionID, nil
 }
 

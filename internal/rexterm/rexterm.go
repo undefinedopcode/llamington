@@ -51,16 +51,21 @@ func ResumeToken() string {
 	return resumeToken
 }
 
-// InRex reports whether this process is running in a Rex terminal.
+// InRex reports whether this process is running in a Rex terminal. The Mac
+// app identifies itself with TERM_PROGRAM=rex; the Linux atlantis server
+// doesn't, so its terminals are told apart by REX_BLOCK, which it sets in
+// every terminal it opens (along with REX_SESSION).
 func InRex() bool {
-	return os.Getenv("TERM_PROGRAM") == "rex"
+	return os.Getenv("TERM_PROGRAM") == "rex" || os.Getenv("REX_BLOCK") != ""
 }
 
-// StatusEnv is set to "1" by a front end (the llamington TUI) that reports
-// its state to the terminal with OSC 7501. The terminal then notifies the
-// user itself when a turn ends or the agent needs an answer, so the agent
-// engine (in-process or a child ollama-acp) skips its desktop notifications
-// rather than sending a second one for the same event.
+// StatusEnv is set to "1" by a front end (the llamington TUI) when the
+// terminal it runs in notifies the user itself: Rex, which watches the OSC
+// 7501 reports the TUI always sends and notifies on turn end or when the
+// agent needs an answer. The agent engine (in-process or a child
+// ollama-acp) then skips its desktop notifications rather than sending a
+// second one for the same event. Other terminals ignore 7501 rather than
+// act on it, so it is not set for them.
 const StatusEnv = "LLAMINGTON_PROGRAM_STATUS"
 
 // MarkStatusReported sets StatusEnv for this process and its children.

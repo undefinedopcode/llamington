@@ -8,9 +8,10 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/rexterm"
 )
 
-// clearClipboardEnv blanks every variable clipboardMode reads.
+// clearClipboardEnv blanks every variable clipboardMode reads, including the
+// Rex markers: REX_BLOCK is set in every terminal the atlantis server opens.
 func clearClipboardEnv(t *testing.T) {
-	for _, k := range []string{ClipboardEnv, "TERM_PROGRAM", "SSH_TTY", "SSH_CONNECTION", "DISPLAY", "WAYLAND_DISPLAY"} {
+	for _, k := range []string{ClipboardEnv, "TERM_PROGRAM", "REX_BLOCK", "SSH_TTY", "SSH_CONNECTION", "DISPLAY", "WAYLAND_DISPLAY"} {
 		t.Setenv(k, "")
 	}
 }

@@ -93,6 +93,34 @@ func TestCleanLineControlAndTruncate(t *testing.T) {
 	}
 }
 
+// TestInRex checks both ways a Rex terminal identifies itself: TERM_PROGRAM,
+// set by the Mac app, and REX_BLOCK, set by the atlantis server in every
+// terminal it opens. Setting the variables to "" clears them for the test,
+// even when it runs inside a Rex terminal.
+func TestInRex(t *testing.T) {
+	t.Setenv("TERM_PROGRAM", "")
+	t.Setenv("REX_BLOCK", "")
+	if InRex() {
+		t.Fatal("detected Rex in a plain terminal")
+	}
+
+	t.Setenv("TERM_PROGRAM", "rex")
+	if !InRex() {
+		t.Fatal("TERM_PROGRAM=rex not detected")
+	}
+
+	t.Setenv("TERM_PROGRAM", "")
+	t.Setenv("REX_BLOCK", "block:750b3b5b-276c-4039-4a29-de6b1ee2f9b4")
+	if !InRex() {
+		t.Fatal("REX_BLOCK not detected (atlantis server terminal)")
+	}
+
+	t.Setenv("TERM_PROGRAM", "xterm-256color")
+	if !InRex() {
+		t.Fatal("a terminal emulator name in TERM_PROGRAM must not hide REX_BLOCK")
+	}
+}
+
 func TestTakeResumeToken(t *testing.T) {
 	t.Setenv(ResumeTokenEnv, "abcdefghijklmnopqrstuvwxyz")
 	TakeResumeToken()

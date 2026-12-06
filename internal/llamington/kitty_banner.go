@@ -3,6 +3,7 @@ package llamington
 import (
 	_ "embed"
 	"os"
+	"sync"
 )
 
 // BannerEnv overrides the startup banner logo independently of inline image
@@ -25,11 +26,32 @@ const (
 	kittyBannerMaxRows = 5
 )
 
+// kittyBannerImage is the lazily rendered banner. The first render happens in
+// the TUI's View, after Bubble Tea has entered the alternate screen; sending
+// the image before that would attach it to the normal screen and leave the
+// placeholder blank. The pointer is shared by Model's value copies, so once
+// guards a single transmission for the process.
+type kittyBannerImage struct {
+	once     sync.Once
+	rendered string
+}
+
+func (b *kittyBannerImage) render() string {
+	if b == nil {
+		return ""
+	}
+	b.once.Do(func() {
+		if b.rendered == "" {
+			b.rendered = makeKittyBanner()
+		}
+	})
+	return b.rendered
+}
+
 // makeKittyBanner renders the embedded mascot as Kitty graphics placeholders.
-// It is called once when the TUI model is built, after main has installed the
-// terminal writer, so the image is transmitted exactly once for the process.
-// Returns "" when kitty graphics are unavailable or disabled; callers then use
-// the classic ASCII lamington.
+// It is called once, lazily, on the first banner render. Returns "" when kitty
+// graphics are unavailable or disabled; callers then use the classic ASCII
+// lamington.
 func makeKittyBanner() string {
 	if !kittyBannerWanted() {
 		return ""

@@ -567,9 +567,10 @@ func (m Model) renderBanner() string {
 		line4,
 		"╰─O─────O─╯",
 	}
-	kittyLogo := m.bannerKitty != ""
+	bannerImage := m.bannerKitty.render()
+	kittyLogo := bannerImage != ""
 	if kittyLogo {
-		logoLines = strings.Split(m.bannerKitty, "\n")
+		logoLines = strings.Split(bannerImage, "\n")
 	}
 
 	logoStyle := m.styles.BannerLogo

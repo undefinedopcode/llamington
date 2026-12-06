@@ -262,10 +262,11 @@ type Model struct {
 	bannerLine2 string
 	bannerLine4 string
 
-	// bannerKitty is the pre-rendered Kitty graphics placeholder logo used
-	// instead of the ASCII lamington when the terminal supports it. Empty means
-	// ASCII. It is built once in NewModel so the image is transmitted once.
-	bannerKitty string
+	// bannerKitty is the lazily rendered Kitty graphics placeholder logo used
+	// instead of the ASCII lamington when the terminal supports it. Nil/empty
+	// means ASCII. It is shared by Model's value copies so the image is
+	// transmitted at most once.
+	bannerKitty *kittyBannerImage
 
 	// Custom commands loaded from .llamington/commands/
 	customCommands []CustomCommand
@@ -459,10 +460,8 @@ func NewModel(client *Client, handlers *Handlers, stores Stores, inProcOpts []In
 		listening:        &atomic.Bool{},
 		mouseEnabled:     true, // main starts the program with mouse reporting on
 		streamFlushedIdx: -1,
+		bannerKitty:      &kittyBannerImage{},
 	}
-	// Build the optional Kitty PNG banner once, while main's terminal writer
-	// is installed. The renderer then uses only the returned placeholder text.
-	m.bannerKitty = makeKittyBanner()
 	// Install styles, spinner, textarea styling and the markdown renderer for
 	// the resolved theme through the single applyTheme entry point.
 	m.applyTheme(themeName)

@@ -557,13 +557,19 @@ func (m Model) renderBanner() string {
 		face, line2, line4, tip = m.bannerFace, m.bannerLine2, m.bannerLine4, m.bannerTip
 	}
 
-	// Cute lamington ASCII art - a happy chocolate-coated coconut cube
+	// Cute lamington ASCII art - a happy chocolate-coated coconut cube. When the
+	// terminal supports Kitty graphics and the PNG banner is enabled, the
+	// pre-rendered placeholder logo replaces it.
 	logoLines := []string{
 		"╭─────────╮",
 		line2,
 		"│ " + face + " │",
 		line4,
 		"╰─O─────O─╯",
+	}
+	kittyLogo := m.bannerKitty != ""
+	if kittyLogo {
+		logoLines = strings.Split(m.bannerKitty, "\n")
 	}
 
 	logoStyle := m.styles.BannerLogo
@@ -587,7 +593,13 @@ func (m Model) renderBanner() string {
 	// Combine logo and text side by side
 	var content strings.Builder
 	for i, logoLine := range logoLines {
-		content.WriteString(logoStyle.Render(logoLine))
+		if kittyLogo {
+			// Placeholder cells carry their own truecolor foreground; an outer
+			// BannerLogo style would only add a redundant SGR wrapper.
+			content.WriteString(logoLine)
+		} else {
+			content.WriteString(logoStyle.Render(logoLine))
+		}
 		content.WriteString("  ")
 		if i < len(textLines) {
 			content.WriteString(textLines[i])

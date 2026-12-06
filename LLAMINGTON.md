@@ -182,7 +182,7 @@ The project uses Go's built-in `testing` package. Test files live alongside the 
 - `vterm_test.go` — Go tests.
 
 ### `internal/config`
-- `config.go` — `RAGConfig{Enabled, EmbeddingModel, EmbeddingURL, MaxFragments, MinSimilarity, ChunkSize}`, `Config{Model, ProviderURL, APIKey, ContextSize, ModelContextSizes, TranscriptDir, RAG}`, `DefaultConfig`, `Load`, `DefaultConfigPath = ~/.ollama-acp/config.yaml`, `ResolveAPIKey(model, current)` (auto-detects `ANTHROPIC_API_KEY`/`MISTRAL_API_KEY`/`OPENAI_API_KEY` from model prefix).
+- `config.go` — `RAGConfig{Enabled, EmbeddingModel, EmbeddingURL, MaxFragments, MinSimilarity, ChunkSize}`, `Config{Model, ProviderURL, APIKey, ContextSize, ModelContextSizes, TranscriptDir, RAG}`, `DefaultConfig` (transcripts in `~/.llamington/transcripts`), `Load`, legacy `DefaultConfigPath = ~/.ollama-acp/config.yaml`, `ResolveAPIKey(model, current)` (auto-detects `ANTHROPIC_API_KEY`/`MISTRAL_API_KEY`/`OPENAI_API_KEY` from model prefix).
 - `env.go` — `.env` file parser (`LoadEnvFile`).
 - `config_test.go` — Go tests.
 
@@ -255,7 +255,7 @@ The project uses Go's built-in `testing` package. Test files live alongside the 
 - **Concurrency**: `internal/llamington/handlers.go` uses `sync.RWMutex` for terminals and tasks, but `internal/llamington/client.go` uses separate mutexes for `pending`, `handlers`, and `writeMu`. Audit for deadlocks on concurrent `Notify` + `Call`.
 - **Performance**: `internal/llamington/diff.go:diffLines` is O(n*m). For large file edits (>5k lines) consider Myers diff or `github.com/sergi/go-diff`.
 - **Observability**: `cmd/llamington/main.go` routes debug logging to `LLAMINGTON_DEBUG_LOG` but there is no structured per-request logging on the client side. Consider adding slog to `internal/llamington/client.go` behind a verbose flag.
-- **Configuration validation**: `internal/config/config.go:Load` reads YAML with no schema validation; malformed config produces an opaque error. Add `jsonschema`-style validation for `~/.ollama-acp/config.yaml`.
+- **Configuration validation**: `internal/config/config.go:Load`/`LoadTUI` read JSON/YAML with no schema validation; malformed config produces an opaque error. Add `jsonschema`-style validation for the canonical `~/.llamington/config.json` (and legacy `~/.ollama-acp/config.yaml`).
 - **RAG**: `internal/rag/loader.go:LoadMarkdownFile` is order-sensitive (it accumulates into the current section only when `currentSection != ""`). Sections at the very top of a file before any `##` are silently dropped — surface a warning.
 - **Tool listing**: `Bridge.ListModels` already supports `listOllamaModels`/`listOpenAIModels`/`listAnthropicModels` but the TUI model picker only knows what is in `Config.Models`; consider auto-refreshing from the provider.
 - **Permissions UX**: `internal/bridge/permissions.go:requestPermission` sends the request to the client and blocks; consider adding a default-deny timeout that auto-rejects after N seconds.

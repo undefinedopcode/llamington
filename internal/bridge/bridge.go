@@ -2808,7 +2808,7 @@ func (b *Bridge) createSubagentTool(sessionID string) agent.Tool {
 
 			// Default the child's CWD to the parent session's CWD so the
 			// subagent operates in the same project. Without this the registry
-			// falls back to config.TranscriptDir — a literal "~/.ollama-acp/"
+			// falls back to config.TranscriptDir — a literal "~/..."
 			// string that is neither expanded nor a real working directory,
 			// which silently rooted the child's memory store under a bogus
 			// "~" directory. An explicit cwd from the model still wins.

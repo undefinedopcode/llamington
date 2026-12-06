@@ -13,8 +13,8 @@ func TestDefaultConfig(t *testing.T) {
 		t.Errorf("expected model 'ollama:granite4:latest', got %q", cfg.Model)
 	}
 
-	if cfg.TranscriptDir != "~/.ollama-acp/transcripts" {
-		t.Errorf("expected TranscriptDir '~/.ollama-acp/transcripts', got %q", cfg.TranscriptDir)
+	if cfg.TranscriptDir != "~/.llamington/transcripts" {
+		t.Errorf("expected TranscriptDir '~/.llamington/transcripts', got %q", cfg.TranscriptDir)
 	}
 
 	if cfg.RAG == nil {

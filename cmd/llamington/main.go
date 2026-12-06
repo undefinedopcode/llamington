@@ -84,14 +84,18 @@ func main() {
 	resumeFlag := flag.String("resume", "", "resume a session on startup, by session id or transcript path (overrides -continue)")
 	detect := flag.Bool("detect", false, "probe for available providers and models, then offer to add them to the config")
 	detectYes := flag.Bool("y", false, "answer yes to prompts (with -detect: save without confirming)")
+	migrate := flag.Bool("migrate", false, "move legacy ~/.ollama-acp transcripts and env into ~/.llamington, then exit")
+	migrateDryRun := flag.Bool("migrate-dry-run", false, "show what -migrate would do without changing anything")
 	flag.Parse()
 
 	if logFile := setupLogging(); logFile != nil {
 		defer logFile.Close()
 	}
 
-	// Load .env file for API keys and other env vars
-	config.LoadEnvFile("~/.llamington/.env")
+	// Load .env files for API keys and other env vars. The legacy file is read
+	// first so canonical ~/.llamington/.env values win when both exist.
+	_ = config.LoadEnvFile("~/.ollama-acp/.env")
+	_ = config.LoadEnvFile("~/.llamington/.env")
 
 	// Load config
 	cfg, err := llamington.LoadConfig(*configPath)
@@ -106,6 +110,26 @@ func main() {
 	if *detect {
 		os.Exit(runDetect(cfg, *detectYes))
 	}
+
+	// -migrate is a standalone mode: move legacy data into ~/.llamington and
+	// exit. It runs before project overlays and engine construction so no
+	// transcript logger or other long-lived resource is open during the move.
+	if *migrate || *migrateDryRun {
+		err := config.MigrateLegacyData(cfg, config.MigrateOptions{
+			DryRun: *migrateDryRun,
+			Out:    os.Stdout,
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Migration failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	// An existing config may still name the legacy default. If there is no
+	// legacy data, normalize it silently; otherwise leave it alone so sessions
+	// keep working and point the user at -migrate.
+	prepareTranscriptDir(cfg)
 
 	// Determine working directory
 	workDir := *cwd
@@ -296,6 +320,23 @@ func runHelperMode() bool {
 		return true
 	}
 	return false
+}
+
+// prepareTranscriptDir normalizes an old-default transcriptDir when there is
+// no legacy data to move. When the old directory exists, it leaves the config
+// untouched so sessions keep working and prints the explicit migration path.
+func prepareTranscriptDir(cfg *llamington.Config) {
+	if !config.IsLegacyTranscriptDir(cfg.TranscriptDir) {
+		return
+	}
+	if config.LegacyTranscriptsExist() {
+		fmt.Fprintln(os.Stderr, "llamington: transcripts still use ~/.ollama-acp/transcripts; run `llamington -migrate` to move them to ~/.llamington/transcripts")
+		return
+	}
+	cfg.TranscriptDir = config.DefaultTranscriptDir
+	if err := cfg.Save(); err != nil {
+		slog.Warn("failed to persist transcript directory migration", "error", err)
+	}
 }
 
 // resumeSpec describes how a restarted terminal starts this run again: this

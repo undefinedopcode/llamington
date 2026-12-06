@@ -104,6 +104,24 @@ XAI_API_KEY=...
 GROQ_API_KEY=...
 ```
 
+### Migrating from the old data directory
+
+Older versions stored transcripts in `~/.ollama-acp/transcripts`. To move them
+to the new `~/.llamington/transcripts` location, preview the migration first and
+then run it:
+
+```bash
+./llamington -migrate-dry-run
+./llamington -migrate
+```
+
+Migration never deletes legacy config or `.env` files and never overwrites an
+existing destination. It moves the transcript directory when possible (no copy
+on the same filesystem), merges into an existing destination without
+overwriting, updates `transcriptDir` in the canonical config, and merges missing
+keys from the legacy `.env`. A merge leaves the source transcripts in place for
+rollback. Custom `transcriptDir` values are not changed.
+
 Claude Code models are also supported. A model spec such as `claude:` uses the
 Claude Code CLI and its own authentication; `claudeCode` settings control
 streaming, tool exposure, and permission routing.
@@ -191,7 +209,7 @@ request once. Use it only in environments where that is acceptable.
 ## Sessions and continuity
 
 - Sessions are recorded as JSONL transcripts under `transcriptDir` (default
-  `~/.ollama-acp/transcripts`).
+  `~/.llamington/transcripts`).
 - `-continue` resumes the most recent main session for the current project.
 - `-resume <session-id-or-path>` resumes a specific session.
 - `/resume` opens the session picker from inside the TUI.

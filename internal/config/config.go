@@ -603,11 +603,19 @@ type Config struct {
 // untouched entry for it as a placeholder rather than a user choice.
 const DefaultModel = "ollama:granite4:latest"
 
+// Transcript data lives under the canonical llamington home. LegacyTranscriptDir
+// is the pre-realignment default, still recognized so existing configs and
+// transcript stores can be migrated without touching custom paths.
+const (
+	DefaultTranscriptDir = "~/.llamington/transcripts"
+	LegacyTranscriptDir  = "~/.ollama-acp/transcripts"
+)
+
 // DefaultConfig returns the default configuration.
 func DefaultConfig() *Config {
 	return &Config{
 		Model:         DefaultModel,
-		TranscriptDir: "~/.ollama-acp/transcripts",
+		TranscriptDir: DefaultTranscriptDir,
 		RAG: &RAGConfig{
 			Enabled:          true,
 			EmbeddingModel:   "nomic-embed-text",
@@ -927,6 +935,16 @@ func LoadTUI(path string) (*Config, error) {
 // unified path is TUIConfigPath.
 func DefaultConfigPath() string {
 	return "~/.ollama-acp/config.yaml"
+}
+
+// IsLegacyTranscriptDir reports whether path is the pre-realignment default
+// transcript directory, either literally or after expanding ~. Custom paths
+// are never treated as the legacy default.
+func IsLegacyTranscriptDir(path string) bool {
+	if path == "" {
+		return false
+	}
+	return expandPath(path) == expandPath(LegacyTranscriptDir)
 }
 
 // TUIConfigPath returns the canonical unified user config file path.

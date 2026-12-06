@@ -786,9 +786,10 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 		slog.Debug("client caps", "terminal", sess.ClientCaps.Terminal)
 	}
 
-	// Add our companion tools server if client has terminal capability
+	// Add our companion tools server if client has terminal capability. The
+	// server is the same llamington binary re-executed as `mcp-tools`.
 	if sess.ClientCaps != nil && sess.ClientCaps.Terminal {
-		toolsPath := agent.GetToolsBinaryPath()
+		toolsPath, toolsArgs := agent.ToolsCommand()
 		env := map[string]string{}
 		if sess.CWD != "" {
 			env["ACP_SESSION_CWD"] = sess.CWD
@@ -796,6 +797,7 @@ func (b *Bridge) SetupSession(ctx context.Context, sess *session.Session, client
 		if err := mcpMgr.Connect(ctx, agent.MCPServerConfig{
 			Name:    "acp-tools",
 			Command: toolsPath,
+			Args:    toolsArgs,
 			Env:     env,
 			Builtin: true,
 		}); err != nil {

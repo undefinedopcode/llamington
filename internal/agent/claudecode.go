@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/undefinedopcode/ollama-acp/internal/ccperm"
 	"github.com/undefinedopcode/ollama-acp/internal/claudetest"
+	"github.com/undefinedopcode/ollama-acp/internal/selfcmd"
 	"github.com/undefinedopcode/ollama-acp/internal/sessiontools"
 )
 
@@ -91,9 +91,9 @@ type ClaudeCodeProvider struct {
 	// permListener hosts the Unix socket the ccperm MCP server calls back to.
 	// Non-nil only when an OnApproval handler is set (so permissions route).
 	permListener *ccperm.Listener
-	// ccpermBinary is the resolved path to the ccperm binary used for the
-	// current session; recorded so a restart reuses it.
-	ccpermBinary string
+	// ccpermCmd is the resolved command for the permission-prompt MCP
+	// server used for the current session; recorded so a restart reuses it.
+	ccpermCmd selfcmd.Command
 	// systemPrompt is the system prompt the running session was started with
 	// (via --append-system-prompt), so a change between turns triggers a
 	// restart (the flag is fixed at spawn time).
@@ -141,30 +141,28 @@ type ClaudeCodeOptions struct {
 	InitTimeout time.Duration
 	// TurnTimeout bounds a single Chat/ChatStream call. 0 = no bound (rely on ctx).
 	TurnTimeout time.Duration
-	// CcpermBinary is the path to the ccperm stdio MCP server binary
-	// (cmd/ccperm). Required to route OnApproval; when empty and an OnApproval
-	// handler is set, the provider resolves it via exec.LookPath("ccperm") and
-	// falls back to a path next to the running binary.
+	// CcpermBinary optionally overrides the permission-prompt MCP server
+	// executable with a legacy standalone ccperm binary. Empty (the normal
+	// case) re-executes this binary as `llamington ccperm`.
 	CcpermBinary string
 	// PartialMessages enables --include-partial-messages so claude emits
 	// stream_event entries with raw API deltas (text_delta, …). ChatStream
 	// then forwards token-by-token chunks instead of one chunk per cumulative
 	// assistant snapshot. Recommended when the caller wants live streaming.
 	PartialMessages bool
-	// ExposeACPTools, when true, adds the ollama-acp-tools stdio MCP server
-	// (the companion binary exposing read/edit/bash/grep/…) to claude's
-	// --mcp-config so claude can call ollama-acp's tool surface. The binary is
-	// resolved via ACPToolsBinary, then GetToolsBinaryPath, then a sibling of
-	// the running binary. Use this to let claude operate on the project with
-	// the same tool set ollama-acp uses.
+	// ExposeACPTools, when true, adds the acp-tools stdio MCP server (the
+	// file/search/web tool surface) to claude's --mcp-config so claude can call
+	// llamington's tools. By default it is the same binary re-executed as
+	// `llamington mcp-tools`; ACPToolsBinary can select a legacy standalone
+	// ollama-acp-tools binary instead.
 	ExposeACPTools bool
-	// ACPToolsBinary overrides the ollama-acp-tools binary path. Empty = auto.
+	// ACPToolsBinary overrides the acp-tools executable. Empty = auto.
 	ACPToolsBinary string
 	// ExposeToolSurface, when true, exposes the FULL llamington session tool
 	// surface (planner, memory, artifacts, cron, workflow, ask_user_question,
 	// subagent, plus the file tools) to claude via the session-tool bridge:
-	// the ollama-acp-tools binary is spawned in bridge mode, proxying to the
-	// socket named by SessionToolSocket. Requires SessionToolSocket and
+	// the llamington binary is spawned in bridge mode (`llamington
+	// mcp-tools`), proxying to the socket named by SessionToolSocket. Requires SessionToolSocket and
 	// SessionID to be set by the host (the bridge does this); without them the
 	// option is ignored. Mutually exclusive with ExposeACPTools — both would
 	// register an "acp-tools" server; ExposeToolSurface wins.
@@ -268,18 +266,18 @@ func (p *ClaudeCodeProvider) ensureStarted(ctx context.Context, systemPrompt str
 	// reference its path. The listener routes calls to OnApproval.
 	var permSocket string
 	if wantPerm {
-		bin, err := p.resolveCcpermBinary()
+		cmd, err := p.resolveCcpermCommand()
 		if err != nil {
 			return fmt.Errorf("claude code: permission routing: %w", err)
 		}
-		p.ccpermBinary = bin
+		p.ccpermCmd = cmd
 		ln, sock, err := ccperm.Listen(p.routePermission)
 		if err != nil {
 			return fmt.Errorf("claude code: permission socket: %w", err)
 		}
 		p.permListener = ln
 		permSocket = sock
-		slog.Info("claude code: permission bridge started", "socket", sock, "binary", p.ccpermBinary)
+		slog.Info("claude code: permission bridge started", "socket", sock, "command", p.ccpermCmd.Path, "args", p.ccpermCmd.Args)
 		go ln.Serve(ctx)
 	}
 
@@ -298,7 +296,8 @@ func (p *ClaudeCodeProvider) ensureStarted(ctx context.Context, systemPrompt str
 	servers := map[string]MCPEntry{}
 	if wantPerm {
 		servers["ccperm"] = MCPEntry{
-			Command: p.ccpermBinary,
+			Command: p.ccpermCmd.Path,
+			Args:    p.ccpermCmd.Args,
 			Env:     map[string]any{ccperm.SocketEnvVar: permSocket},
 		}
 	}
@@ -310,10 +309,7 @@ func (p *ClaudeCodeProvider) ensureStarted(ctx context.Context, systemPrompt str
 	// Bridge mode wins when both are requested.
 	bridgeMode := p.opts.ExposeToolSurface && p.opts.SessionToolSocket != "" && p.opts.SessionID != ""
 	if bridgeMode || p.opts.ExposeACPTools {
-		toolsBin := p.opts.ACPToolsBinary
-		if toolsBin == "" {
-			toolsBin = p.resolveACPToolsBinary()
-		}
+		toolsPath, toolsArgs := p.resolveACPToolsCommand()
 		toolsEnv := map[string]any{}
 		if p.opts.WorkingDir != "" {
 			toolsEnv["ACP_SESSION_CWD"] = p.opts.WorkingDir
@@ -323,7 +319,8 @@ func (p *ClaudeCodeProvider) ensureStarted(ctx context.Context, systemPrompt str
 			toolsEnv[sessiontools.SessionEnvVar] = p.opts.SessionID
 		}
 		servers["acp-tools"] = MCPEntry{
-			Command: toolsBin,
+			Command: toolsPath,
+			Args:    toolsArgs,
 			Env:     toolsEnv,
 		}
 	}
@@ -414,57 +411,34 @@ func (p *ClaudeCodeProvider) teardown() {
 	p.started = false
 }
 
-// resolveCcpermBinary finds the ccperm stdio MCP server binary: the configured
-// path, then PATH lookup, then a sibling of the running binary. Returns an
-// absolute, cleaned path so claude's mcp-config loader can find it regardless
-// of the cwd it resolves relative paths against.
-func (p *ClaudeCodeProvider) resolveCcpermBinary() (string, error) {
+// resolveCcpermCommand returns the command Claude Code should spawn for the
+// permission-prompt MCP server. The default is this binary re-executed as
+// `llamington ccperm`; an explicit CcpermBinary remains supported for users
+// with a legacy standalone ccperm binary.
+func (p *ClaudeCodeProvider) resolveCcpermCommand() (selfcmd.Command, error) {
 	if p.opts.CcpermBinary != "" {
 		if abs, err := filepath.Abs(p.opts.CcpermBinary); err == nil {
 			if _, err := os.Stat(abs); err == nil {
-				return abs, nil
+				return selfcmd.Command{Path: abs}, nil
 			}
 		}
 	}
-	if bin, err := exec.LookPath("ccperm"); err == nil {
-		if abs, err := filepath.Abs(bin); err == nil {
-			return abs, nil
-		}
-		return bin, nil
+	cmd, err := selfcmd.Current(selfcmd.Ccperm)
+	if err != nil {
+		return selfcmd.Command{}, fmt.Errorf("resolve ccperm command: %w", err)
 	}
-	if exe, err := os.Executable(); err == nil {
-		sibling := filepath.Join(filepath.Dir(exe), "ccperm")
-		if _, err := os.Stat(sibling); err == nil {
-			return sibling, nil
-		}
-	}
-	return "", fmt.Errorf("ccperm binary not found (set CcpermBinary or put ccperm on PATH)")
+	return cmd, nil
 }
 
-// resolveACPToolsBinary finds the ollama-acp-tools stdio MCP server binary,
-// mirroring resolveCcpermBinary: configured path, then GetToolsBinaryPath,
-// then a sibling of the running binary. Returns an absolute path.
-func (p *ClaudeCodeProvider) resolveACPToolsBinary() string {
-	if bin := GetToolsBinaryPath(); bin != "ollama-acp-tools" {
-		if abs, err := filepath.Abs(bin); err == nil {
-			return abs
-		}
-		return bin
+// resolveACPToolsCommand returns the command Claude Code should spawn for the
+// acp-tools MCP server. The default is this binary re-executed as
+// `llamington mcp-tools`; an explicit ACPToolsBinary (or ToolsBinaryEnv) keeps
+// a legacy standalone ollama-acp-tools binary usable.
+func (p *ClaudeCodeProvider) resolveACPToolsCommand() (string, []string) {
+	if p.opts.ACPToolsBinary != "" {
+		return p.opts.ACPToolsBinary, nil
 	}
-	if bin, err := exec.LookPath("ollama-acp-tools"); err == nil {
-		if abs, err := filepath.Abs(bin); err == nil {
-			return abs
-		}
-		return bin
-	}
-	// Fallback to sibling of the running binary (test builds co-locate).
-	if exe, err := os.Executable(); err == nil {
-		sibling := filepath.Join(filepath.Dir(exe), "ollama-acp-tools")
-		if _, err := os.Stat(sibling); err == nil {
-			return sibling
-		}
-	}
-	return "ollama-acp-tools"
+	return ToolsCommand()
 }
 
 // routePermission is the ccperm.Listener handler: it converts the socket

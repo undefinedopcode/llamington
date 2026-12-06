@@ -1,4 +1,5 @@
-// Package llamington provides a TUI chat client for ollama-acp.
+// Package llamington implements the TUI frontend and in-process client for
+// the engine.
 package llamington
 
 import (

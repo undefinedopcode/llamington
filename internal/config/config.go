@@ -3,7 +3,7 @@
 // A single Config type carries both the agent/server settings (model, provider
 // URL, keys, context size, RAG, memory, transcripts, bash prefixes, auto-mode)
 // and the TUI settings (theme, model list). It is the one source of truth for
-// both the in-process llamington client and the external ollama-acp server.
+// the in-process llamington engine and all of its frontends.
 //
 // The canonical user file is ~/.llamington/config.json (JSON). Two legacy files
 // are still read for backward compatibility: ~/.llamington/settings.json (the
@@ -305,27 +305,29 @@ type ClaudeCodeConfig struct {
 	// --include-partial-messages flag. Recommended for live output.
 	PartialMessages bool `json:"partialMessages,omitempty" yaml:"partialMessages"`
 
-	// ExposeACPTools adds the ollama-acp-tools stdio MCP server to claude's
-	// --mcp-config so claude can call ollama-acp's tool surface (read, edit,
-	// bash, grep, …) under the mcp__acp-tools__ prefix.
+	// ExposeACPTools adds the acp-tools stdio MCP server to claude's
+	// --mcp-config so claude can call llamington's tool surface (read, edit,
+	// bash, grep, …) under the mcp__acp-tools__ prefix. The server is the
+	// llamington binary re-executed as `llamington mcp-tools`.
 	ExposeACPTools bool `json:"exposeAcpTools,omitempty" yaml:"exposeAcpTools"`
 
 	// ExposeToolSurface exposes the FULL llamington session tool surface —
 	// the plan/tools, memory, artifacts, cron, workflow, ask_user_question,
 	// subagent, plus the file tools — to claude via the session-tool bridge
-	// (ollama-acp-tools spawned in bridge mode, proxying to a per-session
-	// socket hosted by the bridge). Takes precedence over ExposeACPTools.
-	// Tool logic stays in the bridge process, so permissions (via ccperm),
-	// plan reminders, and plan-panel updates behave as on the native
-	// providers. Default false (standalone 20-tool behavior).
+	// (llamington re-executed as `llamington mcp-tools` in bridge mode,
+	// proxying to a per-session socket hosted by the bridge). Takes precedence
+	// over ExposeACPTools. Tool logic stays in the bridge process, so
+	// permissions (via the ccperm helper), plan reminders, and plan-panel
+	// updates behave as on the native providers. Default false (standalone
+	// tool behavior).
 	ExposeToolSurface bool `json:"exposeToolSurface,omitempty" yaml:"exposeToolSurface"`
 
-	// CcpermBinary overrides the path to the ccperm stdio MCP server binary
-	// (used for --permission-prompt-tool routing). Empty = auto-resolve.
+	// CcpermBinary optionally overrides the permission-prompt MCP server with
+	// a legacy standalone ccperm binary. Empty = re-exec this binary.
 	CcpermBinary string `json:"ccpermBinary,omitempty" yaml:"ccpermBinary"`
 
-	// ACPToolsBinary overrides the path to the ollama-acp-tools binary. Empty
-	// = auto-resolve.
+	// ACPToolsBinary optionally overrides the acp-tools MCP server with a
+	// legacy standalone ollama-acp-tools binary. Empty = re-exec this binary.
 	ACPToolsBinary string `json:"acpToolsBinary,omitempty" yaml:"acpToolsBinary"`
 
 	// Binary overrides the path to the claude executable. Empty = "claude" on
@@ -819,10 +821,11 @@ func migrateLegacyModel(cfg *Config) {
 	}
 }
 
-// Load loads server configuration from a file (the external ollama-acp path).
-// The file is parsed as YAML (.yaml/.yml) or JSON by extension. If the file does
-// not exist, defaults are returned. RAG/Memory defaults are filled and the API
-// key is resolved from the environment.
+// Load loads a legacy server configuration from a file. The file is parsed as
+// YAML (.yaml/.yml) or JSON by extension. If the file does not exist, defaults
+// are returned. RAG/Memory defaults are filled and the API key is resolved from
+// the environment. Kept for compatibility with the old split config and its
+// tests; the current entrypoint loads through LoadTUI.
 func Load(path string) (*Config, error) {
 	path = expandPath(path)
 
@@ -919,8 +922,9 @@ func LoadTUI(path string) (*Config, error) {
 	return cfg, nil
 }
 
-// DefaultConfigPath returns the default server configuration file path (used by
-// the external ollama-acp binary).
+// DefaultConfigPath returns the legacy server configuration file path. It is
+// retained for config migration and user-facing error messages; the canonical
+// unified path is TUIConfigPath.
 func DefaultConfigPath() string {
 	return "~/.ollama-acp/config.yaml"
 }

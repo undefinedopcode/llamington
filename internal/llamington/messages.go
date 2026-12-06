@@ -5,7 +5,7 @@ import (
 	"github.com/undefinedopcode/ollama-acp/pkg/jsonrpc"
 )
 
-// ConnectedMsg is sent when connection to ollama-acp is established.
+// ConnectedMsg is sent when the in-process engine connection is established.
 type ConnectedMsg struct {
 	SessionID string
 }

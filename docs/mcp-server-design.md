@@ -5,7 +5,7 @@ Status: design (not yet implemented).
 ## Goal
 
 Add a `-mcp` flag to `llamington` that runs it as a stdio MCP server (using the
-same `mark3labs/mcp-go` library as `ollama-acp-tools`). An external MCP host —
+same `mark3labs/mcp-go` library as `internal/acptools`). An external MCP host —
 another agent, a script, an IDE — can then drive Llamington sessions
 programmatically: create a session with a restricted tool set and a chosen
 model, send prompts (blocking or streaming), and inspect structured output
@@ -22,8 +22,9 @@ including a summary of tool calls and file edits.
 
 ## What already exists (reused, not duplicated)
 
-- **`cmd/ollama-acp-tools/main.go`** — the stdio MCP server template:
+- **`internal/acptools/main.go`** — the stdio MCP server template:
   `server.NewMCPServer` + `s.AddTool(tool, handler)` + `server.ServeStdio(s)`.
+  The same package backs `llamington mcp-tools`.
 - **In-process engine** — `core.New(cfg)` + `transport.NewHandler` +
   `engine.Bind`, wrapped by `llamington.NewInProcessClient`. Builds the full
   agent/bridge/session stack in one process with no subprocess and no leaked
@@ -261,7 +262,7 @@ Stop reason: end_turn
 mcpMode := flag.Bool("mcp", false, "run as a stdio MCP server instead of the TUI")
 ...
 if *mcpMode {
-    os.Exit(mcpserver.Serve(cfg, workDir, *external, *acpPath))
+    os.Exit(mcpserver.Serve(cfg))
 }
 ```
 

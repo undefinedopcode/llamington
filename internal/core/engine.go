@@ -7,13 +7,11 @@
 // (session/update notifications, permission requests, fs/terminal/task calls)
 // through that same handler.
 //
-// The critical design property — the seam that ARCH-2 (in-process mode) relies
-// on — is that the Engine never touches os.Stdin/os.Stdout. It is bound to a
+// The critical design property — the seam that in-process mode relies on —
+// is that the Engine never touches os.Stdin/os.Stdout. It is bound to a
 // transport.Handler, which in turn wraps any io.Reader/io.Writer pair. The
-// stdio entrypoint (cmd/ollama-acp) hands it a StdioTransport over the process
-// stdio; an in-process host (llamington) can instead hand it a StdioTransport
-// over an io.Pipe pair and speak JSON-RPC to it in-memory, with zero changes to
-// this package.
+// llamington host hands it a StdioTransport over an io.Pipe pair and speaks
+// JSON-RPC to it in-memory, with zero changes to this package.
 package core
 
 import (
@@ -47,8 +45,8 @@ type Engine struct {
 	// built-in `subagent` tool can spawn in-process child sessions. It is a
 	// bridge.SubagentRunner (interface) so core never imports the concrete
 	// mcpserver adapter — which would form a cycle (mcpserver → llamington →
-	// core). The composition root (cmd/llamington, cmd/ollama-acp) constructs
-	// the adapter and calls SetSubagentRunner before Bind/Serve.
+	// core). The composition root (cmd/llamington) constructs the adapter and
+	// calls SetSubagentRunner before Bind.
 	subagentRunner bridge.SubagentRunner
 
 	// artifactStore, when set before Bind, is injected into the bridge so the
@@ -110,10 +108,10 @@ func New(cfg *config.Config) (*Engine, error) {
 		return nil, err
 	}
 	var n *notify.Notifier
-	// Under a front end that reports OSC 7501 status (llamington in Rex), the
-	// terminal does the notifying; a desktop notification would be a second
-	// one for the same event, and on a headless Rex server it has nowhere to
-	// go anyway.
+	// Under a terminal that notifies itself from the TUI's OSC 7501 reports
+	// (llamington in Rex), a desktop notification would be a second one for
+	// the same event, and on a headless Rex server it has nowhere to go
+	// anyway. Other terminals ignore 7501, so notifications stay on.
 	if cfg.Notifications != nil && !rexterm.StatusReported() {
 		n = notify.New(cfg.Notifications.ToNotify())
 	}
@@ -189,10 +187,10 @@ func (e *Engine) SetBrowserStore(s bridge.BrowserStore) { e.browserStore = s }
 func (e *Engine) SetExtraToolProvider(p bridge.ExtraToolProvider) { e.extraToolProvider = p }
 
 // Bind constructs the bridge over the given handler and registers all ACP
-// method handlers onto it. The handler may be backed by ANY transport — the
-// process stdio or an in-memory io.Pipe pair — which is the seam ARCH-2 uses
-// for in-process mode. Bind does not start the dispatch loop; call
-// handler.Run(ctx) (directly or via Serve) for that.
+// method handlers onto it. The handler may be backed by ANY transport — an
+// in-memory io.Pipe pair for llamington, or another embedding's reader/writer
+// pair. Bind does not start the dispatch loop; call handler.Run(ctx) (directly
+// or via Serve) for that.
 func (e *Engine) Bind(handler *transport.Handler) {
 	cfg := bridge.BridgeConfig{
 		Model:             e.cfg.Model,
@@ -266,9 +264,8 @@ func (e *Engine) Bind(handler *transport.Handler) {
 
 // Serve binds the Engine onto a fresh handler over t (logging through the
 // Engine's transcript logger) and runs the JSON-RPC dispatch loop until ctx is
-// cancelled or the transport reports EOF. This is the convenience path for the
-// stdio entrypoint; in-process hosts construct their own handler and call Bind
-// directly.
+// cancelled or the transport reports EOF. In-process hosts construct their own
+// handler and call Bind directly.
 func (e *Engine) Serve(ctx context.Context, t *transport.StdioTransport) error {
 	handler := transport.NewHandler(t, e.logger)
 	e.Bind(handler)

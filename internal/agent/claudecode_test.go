@@ -19,37 +19,46 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/sessiontools"
 )
 
-// findCcpermBinary locates the ccperm binary built by `make` into the repo
-// root. It walks up from the test's cwd (the package dir) and, at each level,
-// checks for an *executable file* named ccperm (not a directory — the package
-// source dir internal/ccperm would otherwise short-circuit the search).
+// findCcpermBinary builds the deprecated ccperm compatibility wrapper for
+// tests that exercise the Claude Code permission bridge.
 func findCcpermBinary(t *testing.T) string {
 	t.Helper()
-	return findRepoBinary(t, "ccperm")
+	return buildCompatBinary(t, "ccperm")
 }
 
-// findACPToolsBinary locates the ollama-acp-tools binary at the repo root.
+// findACPToolsBinary builds the deprecated ollama-acp-tools compatibility
+// wrapper for tests that exercise the MCP tool bridge.
 func findACPToolsBinary(t *testing.T) string {
 	t.Helper()
-	return findRepoBinary(t, "ollama-acp-tools")
+	return buildCompatBinary(t, "ollama-acp-tools")
 }
 
-func findRepoBinary(t *testing.T, name string) string {
+// buildCompatBinary builds ./cmd/<name> into a temp dir so the tests don't
+// depend on `make` having produced repo-root binaries.
+func buildCompatBinary(t *testing.T, name string) string {
 	t.Helper()
-	dir, _ := os.Getwd()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := dir
 	for i := 0; i < 8; i++ {
-		cand := filepath.Join(dir, name)
-		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
-			return cand
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
+		if _, err := os.Stat(filepath.Join(root, "go.mod")); err == nil {
 			break
 		}
-		dir = parent
+		parent := filepath.Dir(root)
+		if parent == root {
+			t.Fatal("could not locate go.mod")
+		}
+		root = parent
 	}
-	t.Skipf("%s binary not found (run `make` first)", name)
-	return ""
+	out := filepath.Join(t.TempDir(), name)
+	cmd := exec.Command("go", "build", "-o", out, "./cmd/"+name)
+	cmd.Dir = root
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build %s: %v\n%s", name, err, output)
+	}
+	return out
 }
 
 // TestClaudeCodeProvider_Chat runs a real one-turn prompt through the Claude
@@ -71,8 +80,8 @@ func TestClaudeCodeProvider_Chat(t *testing.T) {
 	}
 
 	prov := NewClaudeCodeProvider(ClaudeCodeOptions{
-		InitTimeout:  20 * time.Second,
-		TurnTimeout:  60 * time.Second,
+		InitTimeout: 20 * time.Second,
+		TurnTimeout: 60 * time.Second,
 	})
 	defer prov.Close()
 
@@ -121,8 +130,8 @@ func TestClaudeCodeProvider_ChatStream(t *testing.T) {
 	}
 
 	prov := NewClaudeCodeProvider(ClaudeCodeOptions{
-		InitTimeout:  20 * time.Second,
-		TurnTimeout:  60 * time.Second,
+		InitTimeout: 20 * time.Second,
+		TurnTimeout: 60 * time.Second,
 	})
 	defer prov.Close()
 
@@ -183,8 +192,8 @@ func TestClaudeCodeProvider_MultiTurn(t *testing.T) {
 	}
 
 	prov := NewClaudeCodeProvider(ClaudeCodeOptions{
-		InitTimeout:  20 * time.Second,
-		TurnTimeout:  60 * time.Second,
+		InitTimeout: 20 * time.Second,
+		TurnTimeout: 60 * time.Second,
 	})
 	defer prov.Close()
 
@@ -212,6 +221,7 @@ func TestClaudeCodeProvider_MultiTurn(t *testing.T) {
 		t.Errorf("turn 2 did not recall the secret word: %q", resp.Content)
 	}
 }
+
 // TestClaudeCodeProvider_PermissionRouting verifies that the provider forwards
 // claude's internal tool calls and results to the ToolEventHandler. In headless
 // mode the can_use_tool control_request channel does NOT fire (claude
@@ -243,20 +253,26 @@ func TestClaudeCodeProvider_PermissionRouting(t *testing.T) {
 	defer prov.Close()
 
 	var (
-		mu           sync.Mutex
+		mu            sync.Mutex
 		approvalCalls []ToolCall
 		toolCalls     []ToolCall
 		toolResults   []string
 	)
 	prov.SetToolEventHandler(ToolEventHandler{
 		OnToolCall: func(call ToolCall) {
-			mu.Lock(); toolCalls = append(toolCalls, call); mu.Unlock()
+			mu.Lock()
+			toolCalls = append(toolCalls, call)
+			mu.Unlock()
 		},
 		OnToolResult: func(call ToolCall, result, display string, isError bool) {
-			mu.Lock(); toolResults = append(toolResults, result); mu.Unlock()
+			mu.Lock()
+			toolResults = append(toolResults, result)
+			mu.Unlock()
 		},
 		OnApproval: func(call ToolCall) (bool, string, error) {
-			mu.Lock(); approvalCalls = append(approvalCalls, call); mu.Unlock()
+			mu.Lock()
+			approvalCalls = append(approvalCalls, call)
+			mu.Unlock()
 			// Allow all tools so the turn completes.
 			return true, "", nil
 		},
@@ -381,16 +397,20 @@ func TestClaudeCodeProvider_PermissionBridge(t *testing.T) {
 	defer prov.Close()
 
 	var (
-		mu         sync.Mutex
-		approvals  []ToolCall
-		toolCalls  []ToolCall
+		mu        sync.Mutex
+		approvals []ToolCall
+		toolCalls []ToolCall
 	)
 	prov.SetToolEventHandler(ToolEventHandler{
 		OnToolCall: func(call ToolCall) {
-			mu.Lock(); toolCalls = append(toolCalls, call); mu.Unlock()
+			mu.Lock()
+			toolCalls = append(toolCalls, call)
+			mu.Unlock()
 		},
 		OnApproval: func(call ToolCall) (bool, string, error) {
-			mu.Lock(); approvals = append(approvals, call); mu.Unlock()
+			mu.Lock()
+			approvals = append(approvals, call)
+			mu.Unlock()
 			return true, "", nil // allow all
 		},
 	})
@@ -579,12 +599,12 @@ func TestClaudeCodeProvider_ExposeACPTools(t *testing.T) {
 	}
 
 	prov := NewClaudeCodeProvider(ClaudeCodeOptions{
-		WorkingDir:      tmpDir,
-		InitTimeout:     20 * time.Second,
-		TurnTimeout:     90 * time.Second,
-		ExposeACPTools:  true,
-		ACPToolsBinary:  acpToolsBin,
-		CcpermBinary:    ccpermBin,
+		WorkingDir:     tmpDir,
+		InitTimeout:    20 * time.Second,
+		TurnTimeout:    90 * time.Second,
+		ExposeACPTools: true,
+		ACPToolsBinary: acpToolsBin,
+		CcpermBinary:   ccpermBin,
 	})
 	defer prov.Close()
 
@@ -594,7 +614,9 @@ func TestClaudeCodeProvider_ExposeACPTools(t *testing.T) {
 	)
 	prov.SetToolEventHandler(ToolEventHandler{
 		OnToolCall: func(call ToolCall) {
-			mu.Lock(); toolCalls = append(toolCalls, call.Name); mu.Unlock()
+			mu.Lock()
+			toolCalls = append(toolCalls, call.Name)
+			mu.Unlock()
 		},
 		OnApproval: func(call ToolCall) (bool, string, error) { return true, "", nil },
 	})

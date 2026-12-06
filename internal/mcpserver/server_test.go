@@ -15,14 +15,15 @@ import (
 	"time"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/agent"
 	"github.com/undefinedopcode/ollama-acp/internal/config"
 )
 
-// buildToolsBinary compiles cmd/ollama-acp-tools into a temp directory and
-// prepends that directory to PATH so the in-process engine's acp-tools spawn
-// (triggered by the terminal capability advertised in Initialize) finds it.
-// It returns a cleanup func. The build is skipped (and the test skipped) if no
-// Go toolchain is available.
+// buildToolsBinary compiles the deprecated cmd/ollama-acp-tools compatibility
+// wrapper into a temp directory and points the engine's acp-tools spawn at it
+// via LLAMINGTON_TOOLS_BINARY. The in-process tests cannot use the production
+// default (re-executing the test binary as `llamington mcp-tools`), so this
+// keeps the MCP spawn path exercised end to end.
 func buildToolsBinary(t *testing.T) {
 	t.Helper()
 	dir := t.TempDir()
@@ -32,9 +33,7 @@ func buildToolsBinary(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build ollama-acp-tools: %v\n%s", err, out)
 	}
-	// Prepend dir to PATH so GetToolsBinaryPath's "ollama-acp-tools" fallback
-	// resolves to our freshly built binary.
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv(agent.ToolsBinaryEnv, out)
 }
 
 // projectRoot returns the repository root by walking up from this file.
@@ -75,9 +74,9 @@ func fakeOllamaServer(t *testing.T, reply string) *httptest.Server {
 				"done": false,
 			}
 			done := map[string]any{
-				"model":      "test-model",
-				"message":    map[string]any{"role": "assistant", "content": ""},
-				"done":       true,
+				"model":       "test-model",
+				"message":     map[string]any{"role": "assistant", "content": ""},
+				"done":        true,
 				"done_reason": "stop",
 			}
 			b1, _ := json.Marshal(chunk)
@@ -290,9 +289,9 @@ func modelRecordingServer(t *testing.T, reply string) (*httptest.Server, *string
 				"done":    false,
 			}
 			done := map[string]any{
-				"model":      req.Model,
-				"message":    map[string]any{"role": "assistant", "content": ""},
-				"done":       true,
+				"model":       req.Model,
+				"message":     map[string]any{"role": "assistant", "content": ""},
+				"done":        true,
 				"done_reason": "stop",
 			}
 			b1, _ := json.Marshal(chunk)
@@ -339,9 +338,9 @@ func toolsRecordingServer(t *testing.T, reply string) (*httptest.Server, *[]stri
 				"done":    false,
 			}
 			done := map[string]any{
-				"model":      "test-model",
-				"message":    map[string]any{"role": "assistant", "content": ""},
-				"done":       true,
+				"model":       "test-model",
+				"message":     map[string]any{"role": "assistant", "content": ""},
+				"done":        true,
 				"done_reason": "stop",
 			}
 			b1, _ := json.Marshal(chunk)

@@ -6,24 +6,19 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
-	"os/exec"
-	"strings"
 	"sync"
 	"sync/atomic"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
-	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/pkg/jsonrpc"
 )
 
-// Client manages communication with an ollama-acp engine over line-delimited
+// Client manages communication with the in-process engine over line-delimited
 // JSON-RPC. The transport is abstracted behind a reader/writer pair plus a
-// close callback, so the same client logic drives either a spawned ollama-acp
-// subprocess (its stdout/stdin pipes) or an in-process engine (io.Pipe pairs).
-// Nothing above this type needs to know which mode is in use.
+// close callback (an io.Pipe pair in NewInProcessClient), so the protocol logic
+// stays independent of how the engine is hosted.
 type Client struct {
 	reader *bufio.Reader
 	writer io.Writer
@@ -72,14 +67,6 @@ type Client struct {
 // MethodHandler processes an incoming JSON-RPC request.
 type MethodHandler func(ctx context.Context, params json.RawMessage) (any, error)
 
-// ClientOptions configures the ACP client.
-type ClientOptions struct {
-	Model       string
-	ProviderURL string
-	APIKey      string
-	ContextSize int
-}
-
 // newClient builds a Client over an arbitrary transport: a reader the client
 // reads JSON-RPC messages from, a writer it writes to, and a closeFn that tears
 // the transport down. This is the single seam that keeps the JSON-RPC logic
@@ -94,74 +81,6 @@ func newClient(r io.Reader, w io.Writer, closeFn func() error, teaChan chan tea.
 		handlers: make(map[string]MethodHandler),
 		teaChan:  teaChan,
 	}
-}
-
-// NewClient creates a new ACP client by spawning an external ollama-acp binary
-// and speaking JSON-RPC over its stdio pipes. This is the compatibility path
-// for a separately-built/updated server; the default mode is in-process (see
-// NewInProcessClient), which needs no external binary and never places the API
-// key on a child's argv or environment.
-func NewClient(acpPath string, opts ClientOptions, teaChan chan tea.Msg) (*Client, error) {
-	args := []string{}
-	if opts.Model != "" {
-		args = append(args, "-model", opts.Model)
-	}
-
-	// Pass provider URL via flag - mcphost supports this for all providers including Ollama
-	if opts.ProviderURL != "" {
-		// Strip /v1 suffix if present (common mistake for Ollama URLs)
-		providerURL := strings.TrimSuffix(opts.ProviderURL, "/v1")
-		args = append(args, "-provider-url", providerURL)
-	}
-
-	if opts.ContextSize > 0 {
-		args = append(args, "-context-size", fmt.Sprintf("%d", opts.ContextSize))
-	}
-
-	cmd := exec.Command(acpPath, args...)
-
-	// Pass the API key via the child's environment rather than argv so it is
-	// not exposed to other local users via ps / /proc/*/cmdline. The server
-	// picks it up through config.ResolveAPIKey (OLLAMA_ACP_API_KEY).
-	if opts.APIKey != "" {
-		cmd.Env = append(os.Environ(), config.APIKeyEnvVar+"="+opts.APIKey)
-	}
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, fmt.Errorf("stdin pipe: %w", err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, fmt.Errorf("stdout pipe: %w", err)
-	}
-
-	// Always redirect stderr to prevent subprocess output from corrupting the TUI.
-	// Use a log file if specified, otherwise discard.
-	stderrLogPath := os.Getenv("OLLAMA_ACP_STDERR_LOG")
-	if stderrLogPath != "" {
-		stderrLog, err := os.OpenFile(stderrLogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
-		if err == nil {
-			cmd.Stderr = stderrLog
-		}
-	}
-	if cmd.Stderr == nil {
-		devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
-		if err == nil {
-			cmd.Stderr = devNull
-		}
-	}
-
-	closeFn := func() error {
-		stdin.Close()
-		return cmd.Wait()
-	}
-	c := newClient(stdout, stdin, closeFn, teaChan)
-
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start ollama-acp: %w", err)
-	}
-
-	return c, nil
 }
 
 // Register registers a handler for an incoming method.
@@ -217,7 +136,7 @@ func (c *Client) WaitForNotifications() {
 	c.notifyWG.Wait()
 }
 
-// Call makes a synchronous request to ollama-acp.
+// Call makes a synchronous request to the in-process engine.
 func (c *Client) Call(ctx context.Context, method string, params any) (*jsonrpc.Response, error) {
 	id := jsonrpc.NewNumberID(c.nextID.Add(1))
 

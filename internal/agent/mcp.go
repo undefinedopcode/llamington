@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
+
+	"github.com/undefinedopcode/ollama-acp/internal/selfcmd"
 )
 
 // MCPServer represents a connected MCP server.
@@ -277,16 +278,21 @@ func (m *MCPManager) Close() error {
 	return nil
 }
 
-// GetToolsBinaryPath returns the path to the ollama-acp-tools companion binary.
-func GetToolsBinaryPath() string {
-	exe, err := os.Executable()
-	if err != nil {
-		return "ollama-acp-tools"
+// ToolsBinaryEnv optionally overrides the executable used for the MCP tool
+// server. It exists for tests and for users migrating a custom standalone
+// ollama-acp-tools binary; normal operation re-executes llamington itself.
+const ToolsBinaryEnv = "LLAMINGTON_TOOLS_BINARY"
+
+// ToolsCommand returns the command and leading args for the MCP tool server.
+// The default is this binary re-executed as `llamington mcp-tools`, so no
+// sibling ollama-acp-tools binary is required. A legacy explicit binary may be
+// supplied through ToolsBinaryEnv (or ClaudeCodeOptions.ACPToolsBinary).
+func ToolsCommand() (string, []string) {
+	if bin := os.Getenv(ToolsBinaryEnv); bin != "" {
+		return bin, nil
 	}
-	dir := filepath.Dir(exe)
-	toolsPath := filepath.Join(dir, "ollama-acp-tools")
-	if _, err := os.Stat(toolsPath); err == nil {
-		return toolsPath
+	if cmd, err := selfcmd.Current(selfcmd.MCPTools); err == nil {
+		return cmd.Path, cmd.Args
 	}
-	return "ollama-acp-tools"
+	return "llamington", []string{selfcmd.MCPTools}
 }

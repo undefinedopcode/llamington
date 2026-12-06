@@ -1,9 +1,10 @@
 // Package sessiontools exposes a llamington session's []agent.Tool surface to
 // the Claude Code CLI as an MCP server, without re-implementing the tools.
 //
-// Architecture: the ollama-acp-tools binary, when started with ACP_TOOLS_SOCKET
-// set, runs in "bridge mode". Instead of registering its hardcoded standalone
-// tool set, it dials a Unix domain socket hosted by the llamington bridge and
+// Architecture: the llamington binary, re-executed as `llamington mcp-tools`
+// with ACP_TOOLS_SOCKET set, runs in "bridge mode". Instead of registering its
+// hardcoded standalone tool set, it dials a Unix domain socket hosted by the
+// llamington bridge and
 // (1) lists the session's tools at startup (schemas only — handlers stay in the
 // bridge process), and (2) forwards each MCP tool call back over the socket.
 // The bridge dispatches on the session's already-assembled []agent.Tool slice,
@@ -37,7 +38,7 @@ const (
 )
 
 // SocketEnvVar names the env var the bridge-mode MCP subprocess reads to find
-// the bridge's session-tool socket. When unset, ollama-acp-tools runs in
+// the bridge's session-tool socket. When unset, `llamington mcp-tools` runs in
 // standalone mode (its hardcoded tool set).
 const SocketEnvVar = "ACP_TOOLS_SOCKET"
 

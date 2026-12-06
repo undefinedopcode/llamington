@@ -1,15 +1,15 @@
 ## About project ollama-acp
 
-- Exposes Ollama (and OpenAI / Anthropic compatible APIs) to any Agent Client Protocol (ACP) client via a JSON-RPC over stdio server, then drives an LLM agent loop with tool calling, RAG context, permission gating, and conversation compaction.
-- Provides a polished Terminal User Interface ("Llamington") as a chat client that speaks ACP over stdio and renders streaming responses, tool calls with diffs, permission dialogs, and slash commands.
-- Bundles an MCP tools server ("ollama-acp-tools") that exposes file/shell/web tools to the agent. The agent can also call terminal, task, fs, and "ask_user_question" capabilities on the ACP client itself.
+- Single-binary coding agent for Ollama and other providers: an in-process engine drives the LLM agent loop with tool calling, RAG context, permission gating, and conversation compaction.
+- Provides a polished Terminal User Interface ("Llamington") and a web UI that speak to the engine over an in-memory ACP transport, rendering streaming responses, tool calls with diffs, permission dialogs, and slash commands.
+- Bundles an MCP tools server (`llamington mcp-tools`) that exposes file/shell/web tools to the agent. The agent can also call terminal, task, fs, and "ask_user_question" capabilities on the client itself.
 - Built in Go with Bubble Tea for the TUI, mark3labs/mcp-go for MCP, chromem-go for embeddings, and the Charmbracelet stack (lipgloss, glamour, bubbles) for styling.
 
 ### Features
 
 - **ACP server (`ollama-acp`)**: line-delimited JSON-RPC 2.0 over stdio; methods include `initialize`, `session/new`, `session/load_context`, `session/prompt`, `session/cancel`, `session/get_system_prompt`, `session/set_system_prompt`, `session/list_permissions`, `session/clear_permissions` (server side) and `session/update`, `session/request_permission`, `fs/read_text_file`, `fs/write_text_file`, `terminal/{create,output,wait_for_exit,kill,release}`, `task/{start,list,stop,logs,read,input,release}`, `session/ask_user_question` (client side).
 - **TUI client (`llamington`)**: Bubble Tea TUI with markdown rendering via glamour, syntax-highlighted diff blocks, command palette, permission dialog, question dialog, model picker, session picker, task picker, persistent input history, multiple themes (light, dracula, solarized, solarized-light, monokai, nord, gruvbox, tokyonight, catppuccin, onedark, github-dark, shadesofpurple, seoul256, seoul256-light, turbo, gelato).
-- **MCP tools server (`ollama-acp-tools`)**: exposes `glob`, `grep`, `read`, `edit`, `write`, `insert`, `symbols`, `replace_lines`, `tree`, `stat`, `diff`, `undo`, `str_replace_editor`, `web_fetch`, `web_search`, plus optional `todo_*` helpers. Automatic post-edit syntax validation for Go, Python, JS, TS, JSON, YAML.
+- **MCP tools server (`llamington mcp-tools`)**: exposes `glob`, `grep`, `read`, `edit`, `write`, `insert`, `symbols`, `replace_lines`, `tree`, `stat`, `diff`, `undo_edit`, `str_replace_editor`, `web_fetch`, `web_search`, plus optional `todo_*` helpers. Automatic post-edit syntax validation for Go, Python, JS, TS, JSON, YAML.
 - **Multi-provider LLM**: Ollama native, OpenAI-compatible (LM Studio, vLLM, etc.), Anthropic (with prompt caching), Mistral, xAI Grok. Model chosen by `provider:model` prefix (e.g. `ollama:granite4:latest`, `openai:gpt-4o`, `anthropic:claude-3-5-sonnet-latest`, `xai:grok-4.6`).
 - **RAG context**: fragments loaded from `LLAMINGTON.md` and `~/.llamington/knowledge/default.md`, embedded via Ollama (`nomic-embed-text` default), retrieved per prompt and injected as `<context>...</context>` prefix to the user message. Project fragments get a 1.20x score boost.
 - **Permission system**: category-based rules (read auto-approve, write/bash ask user); server-side bash authorization pipeline — denylist → prefix allowlist → LLM assessor → ask — with a conservative shell-metacharacter guard (`internal/authz`).
@@ -28,17 +28,19 @@
 ```
 ollama-acp/
 ├── cmd/
-│   ├── llamington/         # Bubble Tea TUI client entry point (cmd/llamington/main.go)
-│   ├── ollama-acp/         # ACP server entry point (cmd/ollama-acp/main.go)
-│   └── ollama-acp-tools/   # MCP tools server entry point (main.go + validate.go)
+│   ├── llamington/         # Single binary entry point + helper-role dispatch
+│   ├── ollama-acp-tools/   # Deprecated wrapper around internal/acptools
+│   └── ccperm/             # Deprecated wrapper around internal/ccperm
 ├── internal/
 │   ├── acp/                # ACP protocol types and method name constants
+│   ├── acptools/           # MCP tool server (`llamington mcp-tools`)
 │   ├── agent/              # LLM agent loop, providers (Ollama, OpenAI, Anthropic), context mgmt
 │   ├── authz/              # Bash authorization pipeline (denylist + prefix allowlist + LLM assessor)
 │   ├── bridge/             # Glue: client capabilities (fs, terminal, task) ↔ agent + MCP tools
-│   ├── config/             # Server YAML config + .env loader + API key resolution
+│   ├── config/             # Unified JSON config + legacy migration + .env loader
 │   ├── llamington/         # TUI: model, handlers, styles, themes, commands, client, diff
 │   ├── planner/            # In-session plan tracking for multi-step tasks
+│   ├── selfcmd/            # Self-exec helper command resolution
 │   ├── rag/                # Chromem-backed retrieval-augmented generation manager
 │   ├── session/            # Session lifecycle (per-session MCPHost + agent)
 │   ├── symbolextractor/    # Language-specific symbol trees (Go, Python, JS, TS, HCL, Markdown, Makefile)
@@ -64,24 +66,24 @@ ollama-acp/
 **Build command**: `make` (or `make build`)
 **Clean command**: `make clean`
 
-The Makefile produces three binaries in the repo root:
+The Makefile produces one binary in the repo root:
 
 ```makefile
-build:
-    go build -o ollama-acp ./cmd/ollama-acp
-    go build -o ollama-acp-tools ./cmd/ollama-acp-tools
+build: webui
     go build -o llamington ./cmd/llamington
 ```
 
-Individual binaries can be built directly: `go build -o ollama-acp ./cmd/ollama-acp`.
+`llamington mcp-tools` and `llamington ccperm` are internal helper roles of that same binary; there are no sibling binaries to build or install. The `cmd/ollama-acp-tools` and `cmd/ccperm` directories remain only as deprecated compatibility wrappers.
 
-Other useful Makefile targets: `make tidy` (go mod tidy), `make install` (go install all three cmds), `make fmt` (go fmt ./...), `make lint` (golangci-lint run), `make check` (fmt + test + lint).
+Individual packages can be built directly: `go build ./cmd/llamington`.
+
+Other useful Makefile targets: `make tidy` (go mod tidy), `make install` (go install llamington), `make fmt` (go fmt ./...), `make lint` (golangci-lint run), `make check` (fmt + test + lint).
 
 ## How to test
 
 **Test command**: `make test` (or `go test ./...`)
 
-The project uses Go's built-in `testing` package. Test files live alongside the package they exercise (e.g. `internal/llamington/*_test.go`, `cmd/ollama-acp-tools/validate_test.go`). The runner binary is plain `go test`.
+The project uses Go's built-in `testing` package. Test files live alongside the package they exercise (e.g. `internal/llamington/*_test.go`, `internal/acptools/validate_test.go`). The runner binary is plain `go test`.
 
 ## Required tools
 
@@ -89,26 +91,26 @@ The project uses Go's built-in `testing` package. Test files live alongside the 
 - Go 1.25.6+ (toolchain declared in `go.mod`)
 - A running Ollama daemon for default model + embeddings (`ollama:granite4:latest`, `nomic-embed-text`)
 - `golangci-lint` (only for `make lint`)
-- Optional validators that `ollama-acp-tools` will detect and use post-edit: `python3` (for `.py`), `node` (for `.js`), `tsc` (for `.ts`), built-in for `.go` (`go vet`) and `.json`/`yaml` (Go stdlib parsers).
+- Optional validators that `llamington mcp-tools` will detect and use post-edit: `python3` (for `.py`), `node` (for `.js`), `tsc` (for `.ts`), built-in for `.go` (`go vet`) and `.json`/`yaml` (Go stdlib parsers).
 
 ## Entry point
 
-- ACP server: `cmd/ollama-acp/main.go` — `package main`, `func main()` builds config, transcript logger, stdio transport, bridge, session manager, and registers ACP method handlers. Version `0.1.1`, writes debug log to `/tmp/ollama-acp-debug.log`.
-- TUI client: `cmd/llamington/main.go` — `package main`, `func main()` loads config, finds the `ollama-acp` binary (same dir → PATH), spawns it, opens a JSON-RPC client, registers handlers, and runs `tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion())`.
-- MCP tools server: `cmd/ollama-acp-tools/main.go` — `package main`, `func main()` builds `server.NewMCPServer` with all tools and calls `server.ServeStdio(s)`.
+- `cmd/llamington/main.go` — `package main`, `func main()` loads config, builds the in-process engine via `llamington.NewInProcessClient`, registers handlers, and runs the TUI, one-shot, MCP, or web UI mode. It also dispatches `mcp-tools` and `ccperm` helper modes before any TUI/config setup.
+- `internal/acptools` — the MCP tool-server implementation behind `llamington mcp-tools`.
+- `internal/ccperm` — the permission-prompt MCP server behind `llamington ccperm`.
 
 ## Packages: github.com/undefinedopcode/ollama-acp
 
-### `cmd/ollama-acp` — ACP server
-- `main.go` — entrypoint; `Server` struct holds handler/sessionMgr/bridge/logger; `registerHandlers` wires ACP method names to handlers; `handleInitialize`, `handleSessionNew`, `handleSessionLoadContext`, `handleSessionPrompt`, `handleSessionCancel`, `handleListPermissions`, `handleClearPermissions`, `handleSlashCommand` (`/help`, `/clear`, `/compact`, `/context`, `/cache`, `/model`, `/models`, `/time`, `/rag`, `/rag reload`, `/rag search <query>`).
+### `internal/core` — in-process engine
+- `engine.go` — `Engine` owns config, transcript logger, session manager, and bridge; `Bind` registers ACP method handlers onto a transport handler. `Serve` runs the dispatch loop for embedders that provide their own transport.
 
-### `cmd/ollama-acp-tools` — MCP tools server
-- `main.go` — registers tools: `glob`, `grep`, `read`, `edit`, `write`, `insert`, `symbols`, `replace_lines`, `tree`, `stat`, `diff`, `undo`, `str_replace_editor` (alias for `edit`), `web_fetch`, `web_search`. Todo tools are present in source but commented out.
+### `internal/acptools` — MCP tools server
+- `main.go` — registers tools: `glob`, `grep`, `read`, `edit`, `write`, `insert`, `symbols`, `replace_lines`, `tree`, `stat`, `diff`, `undo_edit`, `str_replace_editor` (alias for `edit`), `web_fetch`, `web_search`. Todo tools are present in source but commented out. `Run` serves standalone or, with `ACP_TOOLS_SOCKET`, bridge mode.
 - `validate.go` — `validators` map keyed by extension; `validateGo` runs `go vet .` (falls back to per-file vet outside modules); `validatePython` uses `py_compile`; `validateJS` uses `node --check`; `validateTS` tries `tsc --noEmit` then falls back to `node`; `validateJSON` uses Go's `json.Unmarshal`; `validateYAML` uses `yaml.v3`. Helpers `extractLineNumber`, `formatValidationError`, `getErrorContext` add friendly error reporting.
 - `edit_test.go`, `validate_test.go` — Go tests for edit/validate behaviour.
 
-### `cmd/llamington` — TUI client
-- `main.go` — flags (`-config`, `-cwd`, `-acp`), loads `.env`, finds `ollama-acp` binary, creates `llamington.NewClient`, registers handlers, constructs `llamington.NewModel`, starts the read loop in a goroutine, and runs Bubble Tea with alt-screen + mouse.
+### `cmd/llamington` — single binary entrypoint
+- `main.go` — flags (`-config`, `-cwd`, `-p`, `-mcp`, `-webui`, ...), loads `.env`, builds the in-process client, registers handlers, constructs `llamington.NewModel`, and runs Bubble Tea with alt-screen + mouse. Helper roles (`mcp-tools`, `ccperm`) are dispatched before flag parsing.
 
 ### `pkg/jsonrpc`
 - `types.go` — JSON-RPC 2.0 envelope. `Request{JSONRPC, ID, Method, Params}`, `Response{JSONRPC, ID, Result, Error}`, `Error{Code, Message, Data}`, `Message` (union). `RequestID` handles both string and integer IDs.
@@ -141,7 +143,7 @@ The project uses Go's built-in `testing` package. Test files live alongside the 
 - `*_test.go` — Go tests.
 
 ### `internal/bridge`
-- `bridge.go` — `BridgeConfig{Model, ProviderURL, APIKey, ContextSize, ModelContextSizes}`, `Bridge` struct (handler, permManager, model, providerURL, apiKey, contextSize, modelContextSizes, ragConfig, ragManagers map[string]*rag.Manager, planner). `SetupSession` wires the per-session MCPHost (including `ollama-acp-tools`), wraps tools with permission checks, exposes system prompt, registers in-process tools (`recall`, `bash`, `task_*`, `ask_user_question`). `ListModels`/`listOllamaModels`/`listOpenAIModels`/`listAnthropicModels`. `buildSystemPrompt` constructs the static system prompt, `filterHiddenTools` strips user-hidden tools, `supportedTransports` tracks which transports a server can speak.
+- `bridge.go` — `BridgeConfig{Model, ProviderURL, APIKey, ContextSize, ModelContextSizes}`, `Bridge` struct (handler, permManager, model, providerURL, apiKey, contextSize, modelContextSizes, ragConfig, ragManagers map[string]*rag.Manager, planner). `SetupSession` wires the per-session MCPHost (including the re-exec'd `llamington mcp-tools`), wraps tools with permission checks, exposes system prompt, registers in-process tools (`recall`, `bash`, `task_*`, `ask_user_question`). `ListModels`/`listOllamaModels`/`listOpenAIModels`/`listAnthropicModels`. `buildSystemPrompt` constructs the static system prompt, `filterHiddenTools` strips user-hidden tools, `supportedTransports` tracks which transports a server can speak.
 - `permissions.go` — `PermissionRule{Kind, MatchType, Pattern, Allowed}`, `PermissionManager` (`CheckPermission`, `findMatchingRule`, `requestPermission`, `cacheRule`, `SetSessionCWD`, `ListRules`, `ClearRules`, `ClearSession`). Helpers: `normalizePath`, `isUnderFolder`, `buildOptions`, `extractCommand`, `extractPath`, `normalizeCommand`.
 - `permissions_test.go` — Go tests.
 
@@ -200,7 +202,7 @@ The project uses Go's built-in `testing` package. Test files live alongside the 
 ## Documentation
 
 - `README.md` — user-facing README oriented around the Llamington TUI.
-- `CLAUDE.md` — terse AI-assistant instructions: build with `make`, test with `go test ./...`, project structure, "how to add a slash command", "how to add a new MCP tool to ollama-acp-tools" with the rule that all tools live in `cmd/ollama-acp-tools/main.go`, configuration file locations, API-key resolution order, agent-loop summary, permission categories, RAG overview, and how-to-edit / how-to-commit guidance.
+- `CLAUDE.md` — terse AI-assistant instructions: build with `make`, test with `go test ./...`, project structure, "how to add a slash command", "how to add a new MCP tool" with the rule that all tools live in `internal/acptools/main.go`, configuration file locations, API-key resolution order, agent-loop summary, permission categories, RAG overview, and how-to-edit / how-to-commit guidance.
 - `LLAMINGTON.md` (this file) — dual-purpose: AI assistant knowledge + RAG fragment source. The RAG loader treats `##` headings as fragment delimiters and ignores `#` (single) titles.
 - `.llamington/commands/*.md` — three project-level custom slash commands: `add-tool.md`, `plan.md`, `review-pending-changes.md`. Each is a free-form Markdown instruction loaded as a `CustomCommand` and invoked via `/add-tool`, `/plan`, `/review-pending-changes` in the TUI.
 - `.llamington/RAG/effective_go.md` — built-in RAG content (Effective Go summary).
@@ -209,14 +211,14 @@ The project uses Go's built-in `testing` package. Test files live alongside the 
 ## Code Patterns
 
 - **Stdio JSON-RPC 2.0**: every ACP interaction is one JSON object per line on stdin/stdout. `pkg/jsonrpc` defines envelopes, `internal/transport/stdio.go` handles I/O, `internal/transport/handler.go` dispatches `MethodHandler`s keyed by method name with a `pending map[string]chan *jsonrpc.Response` for correlation.
-- **Method handler registration**: a `Handler` exposes `Register(method string, h MethodHandler)`. Server handlers are wired in `cmd/ollama-acp/main.go:registerHandlers`; client handlers are wired in `internal/llamington/client.go:Register` and processed by `internal/llamington/handlers.go:RegisterHandlers`. Mirrors in the TUI use Bubble Tea messages instead of channels.
+- **Method handler registration**: a `Handler` exposes `Register(method string, h MethodHandler)`. Server handlers are wired in `internal/core/handlers.go` (via `core.Engine.Bind`); client handlers are wired in `internal/llamington/client.go:Register` and processed by `internal/llamington/handlers.go:RegisterHandlers`. Mirrors in the TUI use Bubble Tea messages instead of channels.
 - **Per-session state**: `internal/session/manager.go` keeps `sessions map[string]*Session`. Each `Session` owns its own agent, MCP host, transcript, allowed bash prefixes. `CleanupSession` is called on close.
 - **Tool wrapping pipeline**: `Bridge.wrapToolsWithPermissions` wraps every tool with `PermissionManager.CheckPermission`. Categories come from `toolKinds` and `GetToolKindFromName`. Auto-allow for `read`; ask user for `write` and `bash`; bash commands are routed through the `internal/authz` pipeline (denylist → prefix allowlist → LLM assessor → ask), with prefixes coming from config + per-session settings.
 - **Agent loop with callbacks**: `Agent.RunStreaming` is a `for { }` loop calling `provider.ChatStream` then iterating `resp.ToolCalls` with three phases per tool — `OnApproval` (sends pending + permission prompt), `OnToolCall` (sends in-progress), then `executeTool` + `OnToolResult` (sends completed/failed). Uses `OnChunk` to forward streaming text and `OnCompacted` after auto-summarisation.
 - **Context injection via RAG**: when a RAG manager is configured, `ragQuery(ctx, prompt, k)` runs before the chat call. If `ragContext != ""` it is prepended as `<context>\n...\n</context>\n\n` to the *last user message* in a copy of `messagesToSend`, leaving the stored history unchanged.
-- **Slash command dispatch**: `/`-prefixed prompts route to `handleSlashCommand` in `cmd/ollama-acp/main.go`. Each case is a top-level `if/else` branch (e.g. `/help`, `/clear`, `/compact`, `/context`, `/cache`, `/model [name]`, `/models`, `/time`, `/rag [reload|search]`). TUI side exposes them as a filterable command palette (`/Commands` / `:`).
+- **Slash command dispatch**: `/`-prefixed prompts route to `handleSlashCommand` in `internal/core/slash.go`. Each case is a top-level `if/else` branch (e.g. `/help`, `/clear`, `/compact`, `/context`, `/cache`, `/model [name]`, `/models`, `/time`, `/rag [reload|search]`). TUI side exposes them as a filterable command palette (`/Commands` / `:`).
 - **Custom slash commands from Markdown**: `internal/llamington/commands.go:LoadCommands` reads `~/.llamington/commands/*.md` and project `.llamington/commands/*.md` (project overrides global on name collision). Each `.md` file becomes a `CustomCommand{Name, Description, Args, Content}`; when invoked, the body is sent as the user message.
-- **MCP tools server pattern**: tools are added in `cmd/ollama-acp-tools/main.go` only — `toolFunc() mcp.Tool` defines schema, `handleXxx(ctx, req) (*mcp.CallToolResult, error)` runs the work, and `s.AddTool(tool, handler)` wires them. Helper `paramError`, `errorResult`, `textResult`, `textResultWithTodoReminder` keep responses consistent.
+- **MCP tools server pattern**: tools are added in `internal/acptools/main.go` only — `toolFunc() mcp.Tool` defines schema, `handleXxx(ctx, req) (*mcp.CallToolResult, error)` runs the work, and `s.AddTool(tool, handler)` wires them. Helper `paramError`, `errorResult`, `textResult`, `textResultWithTodoReminder` keep responses consistent. The same package is exposed as `llamington mcp-tools`.
 - **Param aliasing**: `str_replace_editor` is an alias for `edit` — it accepts both `path` and `file_path`, `old_str` and `old_string`, `new_str` and `new_string`, then delegates.
 - **Post-edit syntax validation**: a `validators` map keyed by file extension dispatches to `validateGo`/`validatePython`/`validateJS`/`validateTS`/`validateJSON`/`validateYAML`. Errors carry file path, parsed line number, and a 5-line context window.
 - **TUI model**: standard Bubble Tea `tea.Model` (`Init`/`Update`/`View`). Streaming text uses a `StreamTickMsg` to throttle re-renders. The viewport holds chat history; a textarea collects input. Dialogs are rendered in `overlayDialog` above the chat. Theme is applied via `Styles` lookup in `styles.go`.
@@ -231,8 +233,7 @@ The project uses Go's built-in `testing` package. Test files live alongside the 
 
 ### Missing features / not-yet-implemented
 
-- Todo MCP tools (`todo_start`, `todo_done`, `todo_skip`, `todo_list`) are defined in `cmd/ollama-acp-tools/main.go` but the `s.AddTool(...)` calls are commented out — comment says "reasoning models have their own planning".
-- `cmd/ollama-acp/main.go.backup` exists alongside `main.go` — leftover from a refactor that should probably be removed (it's already in `.gitignore` for binaries but not for `.backup`).
+- Todo MCP tools (`todo_start`, `todo_done`, `todo_skip`, `todo_list`) are defined in `internal/acptools/main.go` but the `s.AddTool(...)` calls are commented out — comment says "reasoning models have their own planning".
 - `modelContextSizes` is loaded from server config but only `cloudDefaultContext = 128000` is set as fallback in `internal/agent/ollama.go`. Other models fall back to a hard-coded default.
 - Dynamic intent RAG (client-side intent detection + on-demand RAG lookup in the TUI) has been **removed** (was disabled as "too noisy"). The `RAGConfig.DynamicReasoning` config field is now unread and is a deprecation candidate. RAG retrieval runs server-side per prompt; `/rag` is handled entirely by the server.
 
@@ -248,18 +249,17 @@ The project uses Go's built-in `testing` package. Test files live alongside the 
 
 ### Areas for improvement
 
-- **Tests**: `cmd/ollama-acp-tools/main.go` (2,215 lines) has tests only for `edit` and `validate`; the rest (glob, grep, read, write, insert, symbols, tree, stat, web_fetch, web_search) are uncovered. `internal/agent/agent.go` has no `agent_test.go`. `internal/llamington/model.go` and `handlers.go` have minimal tests (only task handlers). Add coverage for: tool result truncation, permission flow, RAG query path, slash-command dispatch, ACP session restore.
+- **Tests**: `internal/acptools/main.go` has tests only for a subset of the tools; the rest (glob, grep, read, write, insert, symbols, tree, stat, web_fetch, web_search) are uncovered. `internal/agent/agent.go` has no `agent_test.go`. `internal/llamington/model.go` and `handlers.go` have minimal tests (only task handlers). Add coverage for: tool result truncation, permission flow, RAG query path, slash-command dispatch, ACP session restore.
 - **Error handling**: many internal helpers (`loadCommandsFromDir`, `LoadTextFile`) silently swallow errors and continue. Add a `slog.Debug` or a structured error surface for observability.
-- **Code structure**: split `internal/llamington/model.go` into smaller files (e.g. `model_render.go`, `model_dialogs.go`, `model_stream.go`) and extract reusable styles into `internal/llamington/styles.go`. Same for `cmd/ollama-acp-tools/main.go` — split each tool into its own file.
+- **Code structure**: split `internal/llamington/model.go` into smaller files (e.g. `model_render.go`, `model_dialogs.go`, `model_stream.go`) and extract reusable styles into `internal/llamington/styles.go`. Same for `internal/acptools/main.go` — split each tool into its own file.
 - **Concurrency**: `internal/llamington/handlers.go` uses `sync.RWMutex` for terminals and tasks, but `internal/llamington/client.go` uses separate mutexes for `pending`, `handlers`, and `writeMu`. Audit for deadlocks on concurrent `Notify` + `Call`.
 - **Performance**: `internal/llamington/diff.go:diffLines` is O(n*m). For large file edits (>5k lines) consider Myers diff or `github.com/sergi/go-diff`.
-- **Observability**: `cmd/ollama-acp/main.go` writes a debug log to `/tmp/ollama-acp-debug.log` but there is no structured per-request logging on the client side. Consider adding slog to `internal/llamington/client.go` behind a verbose flag.
+- **Observability**: `cmd/llamington/main.go` routes debug logging to `LLAMINGTON_DEBUG_LOG` but there is no structured per-request logging on the client side. Consider adding slog to `internal/llamington/client.go` behind a verbose flag.
 - **Configuration validation**: `internal/config/config.go:Load` reads YAML with no schema validation; malformed config produces an opaque error. Add `jsonschema`-style validation for `~/.ollama-acp/config.yaml`.
 - **RAG**: `internal/rag/loader.go:LoadMarkdownFile` is order-sensitive (it accumulates into the current section only when `currentSection != ""`). Sections at the very top of a file before any `##` are silently dropped — surface a warning.
 - **Tool listing**: `Bridge.ListModels` already supports `listOllamaModels`/`listOpenAIModels`/`listAnthropicModels` but the TUI model picker only knows what is in `Config.Models`; consider auto-refreshing from the provider.
 - **Permissions UX**: `internal/bridge/permissions.go:requestPermission` sends the request to the client and blocks; consider adding a default-deny timeout that auto-rejects after N seconds.
 - **Slash command help**: `/help` is hard-coded in `handleInitialize.AgentCapabilities.Commands`. When a custom command is added to `~/.llamington/commands/*.md`, it should appear in `/help` output — currently it only appears in the TUI command palette, not in the server-advertised slash command list.
-- **Removed file**: `cmd/ollama-acp/main.go.backup` should be deleted (or moved to a `history/` directory) before the next release.
 - **CI**: `.github/workflows/schema_check.yml` references `SCHEMA_FILE` env var but no workflow file sets it, so the job never runs. Either remove the workflow or wire it to the relevant schema.
 - **Lint baseline**: add a `.golangci.yml` so `make lint` produces deterministic output across contributors.
 - **Dependency pinning**: `go.mod` mixes `v0`/`v1`/`beta` packages. Consider running `go mod tidy -compat=1.25` and pinning direct deps via `go.sum`-only check.

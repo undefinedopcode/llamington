@@ -1,6 +1,6 @@
 // Smoke test: bridge mode end-to-end through a real ollama-acp-tools
 // subprocess speaking MCP over stdio, proxied to a fake bridge listener.
-package main
+package acptools
 
 import (
 	"context"
@@ -47,7 +47,7 @@ func TestBridgeModeEndToEnd(t *testing.T) {
 
 	// Build the binary, then spawn it in bridge mode as an MCP stdio server.
 	bin := t.TempDir() + "/ollama-acp-tools-test"
-	build := exec.Command("go", "build", "-o", bin, ".")
+	build := exec.Command("go", "build", "-o", bin, "../../cmd/ollama-acp-tools")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}

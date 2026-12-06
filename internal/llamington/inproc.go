@@ -123,8 +123,8 @@ func WithCronManager(m *cron.Manager) InProcessOption {
 // NewInProcessClient constructs a Client backed by an in-process core.Engine.
 // It follows the ARCH-1 in-process seam recipe: two io.Pipe pairs connect a
 // server-side transport.Handler (onto which the engine binds its ACP methods)
-// to the client's existing JSON-RPC logic, all in one process. No external
-// binary is spawned and the API key never leaves this address space.
+// to the client's existing JSON-RPC logic, all in one process. No separate
+// server binary is spawned and the API key never leaves this address space.
 //
 // The returned Client owns the engine; Close stops both dispatch loops and
 // releases the engine. opts may inject a subagent runner (WithSubagentRunner)

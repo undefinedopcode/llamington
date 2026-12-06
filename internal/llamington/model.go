@@ -202,9 +202,6 @@ type Model struct {
 	// Settings browser (nil if not showing)
 	settingsDialog *SettingsDialog
 
-	// Path to ollama-acp binary for model switching
-	acpPath string
-
 	// Markdown renderer for assistant messages
 	mdRenderer *glamour.TermRenderer
 	// mdWidth is the column budget markdown is laid out to (see
@@ -408,7 +405,7 @@ const (
 )
 
 // NewModel creates a new TUI model.
-func NewModel(client *Client, handlers *Handlers, stores Stores, inProcOpts []InProcessOption, config *Config, teaChan chan tea.Msg, cwd, acpPath string) Model {
+func NewModel(client *Client, handlers *Handlers, stores Stores, inProcOpts []InProcessOption, config *Config, teaChan chan tea.Msg, cwd string) Model {
 	ta := textarea.New()
 	ta.Placeholder = "Type a message..."
 	ta.Focus()
@@ -447,7 +444,6 @@ func NewModel(client *Client, handlers *Handlers, stores Stores, inProcOpts []In
 		config:           config,
 		teaChan:          teaChan,
 		cwd:              cwd,
-		acpPath:          acpPath,
 		messages:         []ChatMessage{},
 		streamBuffer:     &strings.Builder{},
 		toolCalls:        make(map[string]*ToolCallState),
@@ -1923,7 +1919,6 @@ func (m *Model) switchModel(modelIndex int) tea.Cmd {
 	newModel := m.config.Models[modelIndex]
 	handlers := m.handlers
 	teaChan := m.teaChan
-	acpPath := m.acpPath
 	cwd := m.cwd
 	mcpServers := m.config.MCPServers
 	hiddenTools := m.config.HiddenTools
@@ -1936,28 +1931,16 @@ func (m *Model) switchModel(modelIndex int) tea.Cmd {
 	switchRagCfg := m.config.RAG.ToSession()
 
 	return func() tea.Msg {
-		// Build the new client for the active mode. acpPath == "" means
-		// in-process: rebuild the engine directly, no process spawn.
-		var newClient *Client
-		var err error
-		if acpPath == "" {
-			serverCfg := baseCfg.ForModel(newModel)
-			// Re-apply the in-process options (artifact store, cron manager,
-			// workflow engine, subagent runner, extra-tool provider) so the
-			// fresh engine re-exposes the same built-in tools as the initial
-			// one. Without this, /model silently drops artifact_*, cron_*,
-			// workflow_*, subagent, and extra tools — the system prompt would
-			// keep advertising them but the model could not call them.
-			newClient, err = NewInProcessClient(serverCfg, teaChan, m.inProcOpts...)
-		} else {
-			opts := ClientOptions{
-				Model:       newModel.Model,
-				ProviderURL: newModel.ProviderURL,
-				APIKey:      newModel.ResolveAPIKey(),
-				ContextSize: newModel.ContextSize,
-			}
-			newClient, err = NewClient(acpPath, opts, teaChan)
-		}
+		// Rebuild the in-process engine directly: no process spawn, and the
+		// API key stays in this address space.
+		serverCfg := baseCfg.ForModel(newModel)
+		// Re-apply the in-process options (artifact store, cron manager,
+		// workflow engine, subagent runner, extra-tool provider) so the
+		// fresh engine re-exposes the same built-in tools as the initial
+		// one. Without this, /model silently drops artifact_*, cron_*,
+		// workflow_*, subagent, and extra tools — the system prompt would
+		// keep advertising them but the model could not call them.
+		newClient, err := NewInProcessClient(serverCfg, teaChan, m.inProcOpts...)
 		if err != nil {
 			return ModelSwitchErrorMsg{Err: fmt.Errorf("failed to create client: %w", err)}
 		}

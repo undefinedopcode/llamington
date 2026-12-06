@@ -82,9 +82,9 @@ type SessionRecorder struct {
 // NewSessionRecorder creates a recorder for the given ACP session ID.
 func NewSessionRecorder(sessionID string) *SessionRecorder {
 	return &SessionRecorder{
-		sessionID: sessionID,
-		createdAt: time.Now(),
-		toolIdx:   make(map[string]int),
+		sessionID:  sessionID,
+		createdAt:  time.Now(),
+		toolIdx:    make(map[string]int),
 		summarizer: agent.NewToolSummarizer(),
 	}
 }
@@ -295,7 +295,7 @@ func isToolError(status, output string) bool {
 	if status == string(acp.ToolStatusFailed) {
 		return true
 	}
-	// Tool handlers return errors as text (no exception); the ollama-acp-tools
+	// Tool handlers return errors as text (no exception); the acp-tools
 	// results prefix errors with "Error:".
 	return strings.HasPrefix(strings.TrimSpace(output), "Error:")
 }

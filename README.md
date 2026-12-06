@@ -1,9 +1,9 @@
 # Llamington
 
-An agent frontend for Ollama ACP. Llamington turns an Ollama-backed ACP
-server into a coding agent with tool use, a RAG knowledge base,
+An agent frontend and coding agent for Ollama. Llamington turns local or
+cloud models into a tool-using coding agent with a RAG knowledge base,
 persistent memory, slash commands, and subagent delegation — usable from
-either a terminal TUI or a browser-based web UI.
+either a terminal TUI or a browser-based web UI. It ships as one binary.
 
 ## Features
 
@@ -35,30 +35,33 @@ either a terminal TUI or a browser-based web UI.
   agent-session tools (`./llamington -mcp`).
 - **Transcript logging**: Per-session JSONL transcripts under
   `TranscriptDir` (default `~/.ollama-acp/transcripts`).
-- **Configuration management**: Separate server and TUI configs with
-  environment files for API keys.
+- **Configuration management**: One unified config file with legacy
+  migration and environment files for API keys.
 
 ## Building
 
-`make build` produces three binaries and the embedded web UI frontend
-(the frontend requires `npm`):
+`make build` produces the single `llamington` binary and the embedded web UI
+frontend (the frontend requires `npm`):
 
 ```bash
-make build      # builds ollama-acp, ollama-acp-tools, llamington + web UI
+make build      # builds llamington + web UI
 make            # alias for `make build`
 make webui      # build only the web UI frontend
 make test       # go test ./...
 make fmt-check  # gofmt check
 make lint       # golangci-lint run
 make check      # fmt-check + test + lint
-make install    # install all three binaries to GOPATH/bin
+make install    # install llamington to GOPATH/bin
 ```
 
-Binaries produced:
+The engine, MCP tool server, and Claude Code permission bridge all live in
+the same binary:
 
-1. **ollama-acp** — the ACP server.
-2. **ollama-acp-tools** — standalone tool surface / validation tools.
-3. **llamington** — the TUI / web UI / MCP frontend.
+1. **llamington** — the TUI / web UI / MCP frontend and in-process engine.
+2. **llamington mcp-tools** — the MCP tool-server role (spawned internally
+   for a session, or usable as a standalone stdio MCP server).
+3. **llamington ccperm** — the Claude Code permission-prompt bridge role
+   (spawned internally by the `claude:` provider).
 
 ## Usage
 
@@ -88,41 +91,35 @@ Binaries produced:
 ./llamington -mcp
 ```
 
-### External server
+### Helper roles
 
-By default the ACP server runs in-process. To run it as a separate
-process instead:
+`llamington` re-executes itself for two internal roles. These are normally
+spawned automatically; run them directly only for debugging or to expose the
+standalone tool surface to another MCP host:
 
 ```bash
-./llamington -external            # uses PATH to find ollama-acp
-./llamington -external -acp /path/to/ollama-acp
+./llamington mcp-tools   # stdio MCP server for file/search/web tools
+./llamington ccperm      # Claude Code permission-prompt MCP server
 ```
 
 ## Configuration Files
 
-### Server Configuration
-- **Location**: `~/.ollama-acp/config.yaml`
-- **Purpose**: Configuration for the Ollama ACP server.
-- **Code reference**: `internal/config/config.go`
+### User Configuration
+- **Location**: `~/.llamington/config.json`
+- **Purpose**: Unified model/provider and engine configuration (legacy
+  `~/.llamington/settings.json` and `~/.ollama-acp/config.yaml` are still
+  migrated on load).
+- **Code reference**: `internal/config/config.go`, `internal/llamington/config.go`
 
-### Server Environment
-- **Location**: `~/.ollama-acp/.env`
+### Environment
+- **Location**: `~/.llamington/.env` (legacy `~/.ollama-acp/.env` is also read)
 - **Purpose**: Store API keys for services like ANTHROPIC, MISTRAL, and OPENAI.
-
-### TUI Configuration
-- **Location**: `~/.llamington/settings.json`
-- **Purpose**: Configuration for the Llamington frontend.
-- **Code reference**: `internal/llamington/config.go`
-
-### TUI Environment
-- **Location**: `~/.llamington/.env`
-- **Purpose**: Store API keys for the frontend.
 
 ### RAG Knowledge
 - **Location**: `LLAMINGTON.md` in the project root, or `~/.llamington/knowledge/default.md`
 - **Purpose**: Store knowledge fragments for the RAG system (delimited by `##` headers).
 
-### Notable server config fields (`~/.ollama-acp/config.yaml`)
+### Notable config fields (`~/.llamington/config.json`)
 
 - `transcriptDir` — directory for session transcripts (default `~/.ollama-acp/transcripts`).
 - `maxSubagentDepth` — max nesting depth of the `subagent` tool (default 3; 0 disables).
@@ -173,7 +170,10 @@ process instead:
 
 ### Project Structure
 
-- `cmd/` — entry points: `ollama-acp` (server), `ollama-acp-tools`, `llamington` (frontend).
+- `cmd/llamington/` — the single binary's entry point; also dispatches the
+  `mcp-tools` and `ccperm` helper roles.
+- `cmd/ollama-acp-tools/`, `cmd/ccperm/` — deprecated buildable wrappers
+  around the same helper packages; `make` no longer builds them.
 - `internal/acp/` — ACP protocol / message handling.
 - `internal/agent/` — agent loop, subagent depth tracking, vision proxy.
 - `internal/authz/` — server-side bash authorization pipeline.
@@ -185,6 +185,9 @@ process instead:
 - `internal/rag/`, `internal/embedstore/` — RAG retrieval and embedding storage.
 - `internal/webui/` — web UI server and embedded frontend (Vite/TS in `frontend/`).
 - `internal/mcpserver/` — MCP server mode.
+- `internal/acptools/` — standalone/bridge MCP tool-server implementation
+  behind `llamington mcp-tools`.
+- `internal/selfcmd/` — resolves self-exec helper commands.
 - `internal/session/`, `internal/transcript/` — session state and JSONL transcripts.
 - `internal/transport/`, `pkg/jsonrpc/` — transport / JSON-RPC plumbing.
 - `internal/vterm/`, `internal/symbolextractor/`, `internal/planner/` — supporting tooling.

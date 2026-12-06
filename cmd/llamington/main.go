@@ -1,4 +1,5 @@
-// llamington is a TUI chat client for ollama-acp.
+// llamington is the single-binary coding agent: a TUI, one-shot runner, MCP
+// server, web UI, and the in-process engine behind all of them.
 package main
 
 import (
@@ -19,9 +20,11 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/undefinedopcode/ollama-acp/internal/acp"
+	"github.com/undefinedopcode/ollama-acp/internal/acptools"
 	"github.com/undefinedopcode/ollama-acp/internal/artifacts"
 	"github.com/undefinedopcode/ollama-acp/internal/bridge"
 	"github.com/undefinedopcode/ollama-acp/internal/browser"
+	"github.com/undefinedopcode/ollama-acp/internal/ccperm"
 	"github.com/undefinedopcode/ollama-acp/internal/config"
 	"github.com/undefinedopcode/ollama-acp/internal/cron"
 	"github.com/undefinedopcode/ollama-acp/internal/llamington"
@@ -29,6 +32,7 @@ import (
 	"github.com/undefinedopcode/ollama-acp/internal/memory"
 	"github.com/undefinedopcode/ollama-acp/internal/remote"
 	"github.com/undefinedopcode/ollama-acp/internal/rexterm"
+	"github.com/undefinedopcode/ollama-acp/internal/selfcmd"
 	"github.com/undefinedopcode/ollama-acp/internal/transcript"
 	"github.com/undefinedopcode/ollama-acp/internal/webui"
 	"github.com/undefinedopcode/ollama-acp/internal/workflows"
@@ -55,6 +59,13 @@ func setupLogging() *os.File {
 }
 
 func main() {
+	// Helper roles must be dispatched before flag parsing, config loading, or
+	// any TUI/logging setup: the caller may be another llamington process
+	// speaking MCP over stdio, and nothing may corrupt that stream.
+	if runHelperMode() {
+		return
+	}
+
 	// Keep the Rex resume token (OSC7577_TOKEN) away from every command the
 	// agent runs, before anything can start a child: whoever holds it can
 	// register a command the terminal later runs with the user's rights.
@@ -62,8 +73,6 @@ func main() {
 
 	configPath := flag.String("config", llamington.DefaultConfigPath(), "config file path")
 	cwd := flag.String("cwd", "", "working directory")
-	acpPath := flag.String("acp", "", "path to an external ollama-acp binary (implies -external)")
-	external := flag.Bool("external", false, "run the ACP server as a separate ollama-acp process instead of in-process")
 	prompt := flag.String("p", "", "single prompt to run in non-interactive mode")
 	allowedTools := flag.String("allowed-tools", "", "comma-separated list of tools the model may use (one-shot mode only)")
 	maxTurns := flag.Int("max-turns", 0, "maximum agent turns for one-shot mode (0 = use config default)")
@@ -112,7 +121,6 @@ func main() {
 	}
 
 	activeModel := cfg.ActiveModel()
-	externalMode := *external || *acpPath != ""
 
 	if *mcpMode {
 		os.Exit(mcpserver.Serve(cfg))
@@ -123,7 +131,7 @@ func main() {
 	}
 
 	if *prompt != "" {
-		os.Exit(runOneShot(*prompt, *allowedTools, *maxTurns, cfg, workDir, externalMode, *acpPath))
+		os.Exit(runOneShot(*prompt, *allowedTools, *maxTurns, cfg, workDir))
 	}
 
 	// First run: a config with no models is unusable, so offer detection before
@@ -134,15 +142,18 @@ func main() {
 
 	// Interactive TUI path.
 	//
-	// Rex integrations. In Rex, report the TUI's state to the terminal (OSC
-	// 7501) so its tab and session picker show a working, blocked or finished
-	// agent; marking it before buildClient lets the engine, in-process or a
-	// child ollama-acp, leave the notifying to the terminal. Where the terminal
-	// gave us a resume token, also tell it how to start this session again
+	// Terminal integrations. The TUI always reports its state to the terminal
+	// (OSC 7501): the sequence is generic, terminals that don't know it
+	// ignore it, and ones that do — Rex, or another terminal behind tmux —
+	// show a working, blocked or finished agent in their tab. In Rex only,
+	// marking it before buildClient lets the in-process engine leave the
+	// turn-end notifying to the terminal: Rex is the one known to notify on
+	// status changes itself. Where the terminal gave
+	// us a resume token (Rex), also tell it how to start this session again
 	// after a restart (OSC 7577).
 	var rexOpts llamington.RexOptions
+	rexOpts.Status = true
 	if rexterm.InRex() {
-		rexOpts.Status = true
 		rexterm.MarkStatusReported()
 	}
 	if token := rexterm.ResumeToken(); token != "" {
@@ -155,7 +166,7 @@ func main() {
 	llamington.SetTerminalOutput(termOut)
 
 	teaChan := make(chan tea.Msg, 100)
-	client, acpBinary, cleanup, stores, inProcOpts, err := buildClient(cfg, activeModel, externalMode, *acpPath, teaChan)
+	client, cleanup, stores, inProcOpts, err := buildClient(cfg, activeModel, teaChan)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
@@ -167,12 +178,10 @@ func main() {
 	handlers := llamington.NewHandlers()
 	llamington.RegisterHandlers(handlers, client)
 
-	// Create model. acpBinary is "" in in-process mode, which switchModel uses
-	// to decide whether to rebuild the in-process engine or respawn a process.
-	// stores carries the subsystem handles the TUI reads directly; each may be
-	// nil (disabled, or owned by the subprocess in external mode) and every
-	// view guards on that.
-	model := llamington.NewModel(client, handlers, stores, inProcOpts, cfg, teaChan, workDir, acpBinary)
+	// Create model. stores carries the subsystem handles the TUI reads
+	// directly; each may be nil when the subsystem is disabled, and every view
+	// guards on that.
+	model := llamington.NewModel(client, handlers, stores, inProcOpts, cfg, teaChan, workDir)
 
 	// Llamington Remote. The hub exists whether or not it listens, so /remote
 	// can start it later; the client tees session traffic to it and phone
@@ -256,25 +265,42 @@ func main() {
 	}
 }
 
+// runHelperMode dispatches the internal subprocess roles the single binary
+// serves. It runs before flag.Parse and before logging/config/TUI setup because
+// both helpers speak a protocol over stdio: any stray output would corrupt it.
+// Returns true when the process was a helper and should exit after Run.
+func runHelperMode() bool {
+	if len(os.Args) < 2 {
+		return false
+	}
+	switch os.Args[1] {
+	case selfcmd.MCPTools:
+		acptools.Run()
+		return true
+	case selfcmd.Ccperm:
+		if err := ccperm.ServeStdio(ccperm.NewServer()); err != nil {
+			fmt.Fprintf(os.Stderr, "llamington ccperm: %v\n", err)
+			os.Exit(1)
+		}
+		return true
+	}
+	return false
+}
+
 // resumeSpec describes how a restarted terminal starts this run again: this
-// program, the flags that shape the run (config, external server), and the
-// project directory. The TUI adds "--resume <id>" once a session has a
-// conversation.
+// program, the config flag that shapes the run, and the project directory. The
+// TUI adds "--resume <id>" once a session has a conversation.
 func resumeSpec(token, workDir string) *llamington.ResumeSpec {
 	argv := []string{resumeProgram()}
 	flag.Visit(func(f *flag.Flag) {
-		switch f.Name {
-		case "config", "acp":
-			if v := f.Value.String(); v != "" {
-				if abs, err := filepath.Abs(v); err == nil && f.Name == "config" {
-					v = abs
-				}
-				argv = append(argv, "--"+f.Name, v)
+		if f.Name != "config" {
+			return
+		}
+		if v := f.Value.String(); v != "" {
+			if abs, err := filepath.Abs(v); err == nil {
+				v = abs
 			}
-		case "external":
-			if f.Value.String() == "true" {
-				argv = append(argv, "--external")
-			}
+			argv = append(argv, "--config", v)
 		}
 	})
 	cwd, err := filepath.Abs(workDir)
@@ -476,50 +502,21 @@ func buildBrowserStore(cfg *config.Config) *browser.Manager {
 	return m
 }
 
-// buildClient constructs an ACP client (external or in-process) for the active
-// model. It returns the client, the external binary path (empty in-process), a
-// cleanup func to release long-lived resources built here (e.g. the cron
-// manager's ticker), and any construction error. The cleanup func is safe to
-// call from the caller's deferred teardown; it must NOT be deferred inside
-// buildClient itself, since this function returns immediately and would tear
-// those resources down before the caller ever uses the client.
-func buildClient(cfg *llamington.Config, activeModel llamington.ModelConfig, externalMode bool, acpPath string, teaChan chan tea.Msg) (*llamington.Client, string, func(), llamington.Stores, []llamington.InProcessOption, error) {
+// buildClient constructs the in-process ACP client for the active model. It
+// returns the client, a cleanup func to release long-lived resources built here
+// (e.g. the cron manager's ticker), the shared stores the TUI reads directly,
+// the options needed to rebuild an equivalent engine on a model switch, and any
+// construction error. The cleanup func is safe to call from the caller's
+// deferred teardown; it must NOT be deferred inside buildClient itself, since
+// this function returns immediately and would tear those resources down before
+// the caller ever uses the client.
+func buildClient(cfg *llamington.Config, activeModel llamington.ModelConfig, teaChan chan tea.Msg) (*llamington.Client, func(), llamington.Stores, []llamington.InProcessOption, error) {
 	cleanup := func() {}
-	if externalMode {
-		acpBinary := findACPBinary(acpPath)
-		if acpBinary == "" {
-			return nil, "", nil, llamington.Stores{}, nil, fmt.Errorf("could not find ollama-acp binary; use -acp flag to specify path")
-		}
-		clientOpts := llamington.ClientOptions{
-			Model:       activeModel.Model,
-			ProviderURL: activeModel.ProviderURL,
-			APIKey:      activeModel.ResolveAPIKey(),
-			ContextSize: activeModel.ContextSize,
-		}
-		client, err := llamington.NewClient(acpBinary, clientOpts, teaChan)
-		if err != nil {
-			return nil, "", nil, llamington.Stores{}, nil, fmt.Errorf("failed to start ollama-acp: %w", err)
-		}
-		// The subprocess owns the engine, so there is no shared workflow store
-		// to browse. Artifacts are different: their index is a file on disk
-		// (~/.llamington/artifacts/manifest.json) that both processes point at,
-		// so the TUI can open its own view for the /artifacts browser. Marked
-		// owned, which lets the browser re-Open it to pick up artifacts the
-		// subprocess wrote since. Strictly read-only from this side: the
-		// manifest has no cross-process lock, so writing it from here could
-		// clobber a concurrent write by the agent.
-		var stores llamington.Stores
-		if store := buildArtifactStore(cfg.ForModel(activeModel)); store != nil {
-			stores.Artifacts = store
-			stores.ArtifactsOwned = true
-		}
-		return client, acpBinary, cleanup, stores, nil, nil
-	}
 
-	// In-process: fold the active model onto the unified config in-memory
-	// (the API key stays in this address space — never on a child argv or
-	// environment) and link the engine directly. All other sections (RAG,
-	// memory, transcripts, bash prefixes, auto-mode) come from the same file.
+	// Fold the active model onto the unified config in-memory (the API key stays
+	// in this address space) and link the engine directly. All other sections
+	// (RAG, memory, transcripts, bash prefixes, auto-mode) come from the same
+	// file.
 	serverCfg := cfg.ForModel(activeModel)
 
 	// Build a shared browser-control manager when the browser subsystem is
@@ -598,19 +595,19 @@ func buildClient(cfg *llamington.Config, activeModel llamington.ModelConfig, ext
 
 	client, err := llamington.NewInProcessClient(serverCfg, teaChan, subagentOpts...)
 	if err != nil {
-		return nil, "", nil, llamington.Stores{}, nil, fmt.Errorf("failed to start in-process engine: %w", err)
+		return nil, nil, llamington.Stores{}, nil, fmt.Errorf("failed to start in-process engine: %w", err)
 	}
-	return client, "", cleanup, stores, subagentOpts, nil
+	return client, cleanup, stores, subagentOpts, nil
 }
 
 // runOneShot executes a single prompt in non-interactive mode and returns an
 // exit code. Assistant message chunks are streamed to stdout; errors go to
 // stderr.
-func runOneShot(prompt, allowedToolsRaw string, maxTurns int, cfg *llamington.Config, workDir string, externalMode bool, acpPath string) int {
+func runOneShot(prompt, allowedToolsRaw string, maxTurns int, cfg *llamington.Config, workDir string) int {
 	activeModel := cfg.ActiveModel()
 	teaChan := make(chan tea.Msg, 100)
 
-	client, _, cleanup, _, _, err := buildClient(cfg, activeModel, externalMode, acpPath, teaChan)
+	client, cleanup, _, _, err := buildClient(cfg, activeModel, teaChan)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return 1
@@ -772,27 +769,6 @@ func parseToolList(raw string) []string {
 		}
 	}
 	return out
-}
-
-// findACPBinary locates the external ollama-acp binary. An explicit path is
-// returned as-is; otherwise it looks next to the llamington executable and then
-// on PATH.
-func findACPBinary(explicit string) string {
-	if explicit != "" {
-		return explicit
-	}
-	// Try same directory as llamington
-	if exe, err := os.Executable(); err == nil {
-		candidate := filepath.Join(filepath.Dir(exe), "ollama-acp")
-		if _, err := os.Stat(candidate); err == nil {
-			return candidate
-		}
-	}
-	// Try PATH
-	if p, err := exec.LookPath("ollama-acp"); err == nil {
-		return p
-	}
-	return ""
 }
 
 // runWebUI starts the web UI server and blocks until interrupted.

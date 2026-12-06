@@ -1,10 +1,9 @@
 .PHONY: build test clean tidy fmt fmt-check lint check install webui
 
-# Build all binaries and the web UI frontend
+# Build the single llamington binary and the web UI frontend. The MCP tool
+# server and Claude Code permission bridge are subcommands of this same binary
+# (`llamington mcp-tools`, `llamington ccperm`), not separate artifacts.
 build: webui
-	go build -o ollama-acp ./cmd/ollama-acp
-	go build -o ollama-acp-tools ./cmd/ollama-acp-tools
-	go build -o ccperm ./cmd/ccperm
 	go build -o llamington ./cmd/llamington
 
 # Build the web UI frontend (requires npm)
@@ -15,7 +14,7 @@ webui:
 test:
 	go test ./...
 
-# Clean build artifacts
+# Clean build artifacts, including the legacy multi-binary outputs.
 clean:
 	rm -f ollama-acp ollama-acp-tools ccperm llamington
 
@@ -25,9 +24,6 @@ tidy:
 
 # Install to GOPATH/bin
 install:
-	go install ./cmd/ollama-acp
-	go install ./cmd/ollama-acp-tools
-	go install ./cmd/ccperm
 	go install ./cmd/llamington
 
 # Format code

@@ -10,6 +10,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/undefinedopcode/ollama-acp/internal/agent"
 	"github.com/undefinedopcode/ollama-acp/internal/config"
 )
 
@@ -35,28 +36,23 @@ func TestInProcessClaudeMultiTurnStream(t *testing.T) {
 	if _, err := exec.LookPath("claude"); err != nil {
 		t.Skipf("claude not found: %v", err)
 	}
-	// Put the repo root (where `make` builds ollama-acp-tools + ccperm) on PATH
-	// so session/new can spawn the acp-tools companion binary.
-	if dir, err := os.Getwd(); err == nil {
-		for i := 0; i < 6; i++ {
-			if _, err := os.Stat(filepath.Join(dir, "ollama-acp-tools")); err == nil {
-				_ = os.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-				break
-			}
-			parent := filepath.Dir(dir)
-			if parent == dir {
-				break
-			}
-			dir = parent
-		}
-	}
+	// Build the compatibility wrappers so the engine's MCP tool spawn and the
+	// Claude Code permission bridge work from a test process. Production
+	// re-executes the single llamington binary instead.
+	toolsBin := buildCompatWrapper(t, "ollama-acp-tools")
+	ccpermBin := buildCompatWrapper(t, "ccperm")
+	t.Setenv(agent.ToolsBinaryEnv, toolsBin)
 
 	cfg := config.DefaultConfig()
 	cfg.Model = "claude:"
 	cfg.RAG = nil
 	cfg.Memory = nil
 	cfg.TranscriptDir = t.TempDir()
-	cfg.ClaudeCode = &config.ClaudeCodeConfig{PartialMessages: true}
+	cfg.ClaudeCode = &config.ClaudeCodeConfig{
+		PartialMessages: true,
+		CcpermBinary:    ccpermBin,
+		ACPToolsBinary:  toolsBin,
+	}
 
 	teaChan := make(chan tea.Msg, 256)
 	go func() {
@@ -93,4 +89,31 @@ func TestInProcessClaudeMultiTurnStream(t *testing.T) {
 	if _, err := client.Prompt(ctx, sessionID, "What was the secret word I just told you? Reply with only that word.", nil); err != nil {
 		t.Fatalf("turn 2: %v", err)
 	}
+}
+
+// buildCompatWrapper builds a deprecated cmd/ wrapper into a temp directory.
+func buildCompatWrapper(t *testing.T, name string) string {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := dir
+	for i := 0; i < 8; i++ {
+		if _, err := os.Stat(filepath.Join(root, "go.mod")); err == nil {
+			break
+		}
+		parent := filepath.Dir(root)
+		if parent == root {
+			t.Fatal("could not locate go.mod")
+		}
+		root = parent
+	}
+	out := filepath.Join(t.TempDir(), name)
+	cmd := exec.Command("go", "build", "-o", out, "./cmd/"+name)
+	cmd.Dir = root
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build %s: %v\n%s", name, err, output)
+	}
+	return out
 }

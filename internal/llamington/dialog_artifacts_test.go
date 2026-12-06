@@ -62,7 +62,7 @@ func (f *fakeArtifactStore) Resolve(uuid string) (string, bool) {
 // terminal so the dialog width and capacity math produces realistic numbers.
 func testModel(t *testing.T, stores Stores) Model {
 	t.Helper()
-	m := NewModel(nil, nil, stores, nil, &Config{}, make(chan tea.Msg, 8), t.TempDir(), "")
+	m := NewModel(nil, nil, stores, nil, &Config{}, make(chan tea.Msg, 8), t.TempDir())
 	m.width, m.height = 120, 40
 	return m
 }

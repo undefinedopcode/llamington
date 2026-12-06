@@ -10,8 +10,8 @@ import (
 	"time"
 )
 
-// Client is used by the bridge-mode MCP subprocess (ollama-acp-tools) to talk
-// to the llamington bridge over the session-tool socket. Each RPC opens a
+// Client is used by the bridge-mode MCP subprocess (`llamington mcp-tools`)
+// to talk to the llamington bridge over the session-tool socket. Each RPC opens a
 // fresh connection — tool-call latency is dominated by the model round-trip,
 // so connection reuse buys nothing and complicates cancellation.
 type Client struct {

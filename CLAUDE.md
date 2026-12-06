@@ -1,12 +1,20 @@
-# Ollama ACP
+# Llamington
 
-Go application that exposes Ollama via the Agent Client Protocol (ACP).
+Go application: a single-binary coding agent for Ollama and other providers.
+The engine runs in-process; the MCP tool server and Claude Code permission
+bridge are re-exec'd subcommands of the same binary.
 
 ## Build
 
 ```bash
-go build -o ollama-acp ./cmd/ollama-acp
+make build
+# or:
+go build -o llamington ./cmd/llamington
 ```
+
+`llamington mcp-tools` and `llamington ccperm` are internal helper roles. The
+`cmd/ollama-acp-tools` and `cmd/ccperm` directories are deprecated buildable
+wrappers and are not part of the normal build.
 
 ## Test
 
@@ -23,6 +31,8 @@ go test ./...
 - `internal/bridge/` - Client capabilities to MCP bridge
 - `internal/transcript/` - JSON message logging
 - `internal/config/` - Configuration loading
+- `internal/acptools/` - MCP tool-server implementation (`llamington mcp-tools`)
+- `internal/selfcmd/` - Self-exec command resolution for helper roles
 
 ## Key Patterns
 

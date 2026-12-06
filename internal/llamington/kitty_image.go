@@ -30,11 +30,10 @@ const (
 )
 
 // kittyImagesWanted reports whether to draw image previews with Kitty
-// graphics. The previews use Unicode placeholders: the image is sent to the
-// terminal once, out of band, and the transcript holds ordinary placeholder
-// characters where it should appear. They are text to Bubble Tea's renderer,
-// so they scroll, redraw and diff like any other line. Rex (including its
-// remote clients), Ghostty and Kitty support them.
+// graphics. It uses the startup capability probe when available, so any
+// terminal that implements the protocol (not just the ones we can name in the
+// environment) gets real pixels. The env override forces a mode; the fallback
+// heuristics keep the feature working when the probe was inconclusive.
 func kittyImagesWanted() bool {
 	switch os.Getenv(ImagesEnv) {
 	case "kitty":
@@ -45,7 +44,16 @@ func kittyImagesWanted() bool {
 	if terminalOutput() == nil {
 		return false
 	}
-	return rexterm.InRex() || os.Getenv("TERM_PROGRAM") == "ghostty" || os.Getenv("KITTY_WINDOW_ID") != ""
+	if s, ok := currentKittySupport(); ok && s.Known {
+		return s.Graphics && s.UnicodePlaceholders
+	}
+	return rexterm.InRex() ||
+		os.Getenv("TERM_PROGRAM") == "ghostty" ||
+		os.Getenv("KITTY_WINDOW_ID") != "" ||
+		os.Getenv("WEZTERM_EXECUTABLE") != "" ||
+		os.Getenv("KONSOLE_VERSION") != "" ||
+		strings.EqualFold(os.Getenv("TERM_PROGRAM"), "wezterm") ||
+		strings.EqualFold(os.Getenv("TERM_PROGRAM"), "rio")
 }
 
 var (

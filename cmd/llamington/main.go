@@ -140,6 +140,17 @@ func main() {
 	maybeFirstRunSetup(cfg, *configPath)
 	activeModel = cfg.ActiveModel()
 
+	// Ask the terminal which Kitty graphics features it supports before Bubble
+	// Tea takes ownership of stdin. This is what lets images work in any
+	// kitty-compliant terminal, not just the ones named in our environment
+	// heuristics. A failed/inconclusive probe leaves the env fallback active.
+	kittySupport := llamington.ProbeKittyGraphics(os.Stdin, os.Stdout, 250*time.Millisecond)
+	llamington.SetKittySupport(kittySupport)
+	slog.Debug("kitty graphics probe",
+		"known", kittySupport.Known,
+		"graphics", kittySupport.Graphics,
+		"placeholders", kittySupport.UnicodePlaceholders)
+
 	// Interactive TUI path.
 	//
 	// Terminal integrations. The TUI always reports its state to the terminal

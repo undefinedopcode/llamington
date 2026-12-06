@@ -108,6 +108,8 @@ func TestKittyImagesWanted(t *testing.T) {
 	t.Setenv("TERM_PROGRAM", "rex")
 	t.Setenv("REX_BLOCK", "")
 	t.Setenv("KITTY_WINDOW_ID", "")
+	t.Setenv("WEZTERM_EXECUTABLE", "")
+	t.Setenv("KONSOLE_VERSION", "")
 	if kittyImagesWanted() {
 		t.Fatal("no terminal output: must fall back to blocks")
 	}

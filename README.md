@@ -22,6 +22,29 @@ subagents.
 - **Works in your terminal**: first-class Rex integration, real-pixel Kitty
   graphics where supported, and a browser UI when you want one.
 
+## Install with Homebrew
+
+On macOS or Linux with [Homebrew](https://brew.sh):
+
+```bash
+brew tap undefinedopcode/llamington
+brew install llamington
+```
+
+Or install directly:
+
+```bash
+brew install undefinedopcode/llamington/llamington
+```
+
+The tap builds from source; Homebrew installs the Go and Node build dependencies
+automatically. Recent Homebrew versions may ask you to trust the third-party
+formula first:
+
+```bash
+brew trust --formula undefinedopcode/llamington/llamington
+```
+
 ## Quick start
 
 ### Prerequisites

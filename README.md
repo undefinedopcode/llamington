@@ -170,7 +170,41 @@ your config and the session's allowlist.
 - `cron_*` tools schedule prompts, and `workflow_*` tools run resumable,
   multi-step agent workflows.
 - `skill_load` / `skill_unload` and `/skills` expose reusable skills to the
-  agent.
+  agent. See [Agent skills](#agent-skills) below.
+
+### Agent skills
+
+Llamington supports the Agent Skills format used by Claude Code and Codex: a
+skill is a directory containing a `SKILL.md` with YAML front matter (`name` and
+`description`) and an instruction body. Supporting files can live alongside it.
+
+Skills are discovered from these locations:
+
+| Scope | Directories, in precedence order |
+|---|---|
+| Project | `.llamington/skills`, `.agents/skills`, `.claude/skills` |
+| User | `~/.llamington/skills`, `~/.agents/skills`, `~/.claude/skills` |
+
+Project directories are searched before user directories, and within each scope
+the order above applies. The first skill with a given name wins. Paths are
+relative to the session's working directory, so a project can ship its own
+skills in `.llamington/skills` or reuse skills installed for Claude Code
+(`~/.claude/skills`) or Codex (`~/.agents/skills`).
+
+Skills are disclosed progressively: the model sees a catalogue of names and
+descriptions, gets a hint when one looks relevant to the request, and loads the
+full instructions only when it chooses. Once loaded, the skill stays in the
+system prompt for the session.
+
+```text
+/skills                 list available and loaded skills
+/skills load <name>     load a skill's instructions
+/skills unload <name>   unload a skill
+/skills reload          re-read skill directories
+/<skill> [request]      load a skill and run a request with it
+```
+
+The `skill_load` and `skill_unload` tools give the agent the same control.
 
 ### Browser and vision
 

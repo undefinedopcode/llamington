@@ -28,22 +28,21 @@ On macOS or Linux with [Homebrew](https://brew.sh):
 
 ```bash
 brew tap undefinedopcode/llamington
+brew trust --formula undefinedopcode/llamington/llamington
 brew install llamington
 ```
 
-Or install directly:
+Or install directly after tapping and trusting:
 
 ```bash
 brew install undefinedopcode/llamington/llamington
 ```
 
 The tap builds from source; Homebrew installs the Go and Node build dependencies
-automatically. Recent Homebrew versions may ask you to trust the third-party
-formula first:
-
-```bash
-brew trust --formula undefinedopcode/llamington/llamington
-```
+automatically. The trust step is required by recent Homebrew versions for
+third-party taps; it is a one-time local decision. If you prefer to trust every
+formula in the tap rather than only Llamington, use
+`brew trust undefinedopcode/llamington` instead.
 
 ## Quick start
 

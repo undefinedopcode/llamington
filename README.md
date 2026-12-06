@@ -1,89 +1,276 @@
+<p align="center">
+  <img src="internal/llamington/assets/mascot.png" alt="Llamington mascot" width="200">
+</p>
+
 # Llamington
 
-An agent frontend and coding agent for Ollama. Llamington turns local or
-cloud models into a tool-using coding agent with a RAG knowledge base,
-persistent memory, slash commands, and subagent delegation — usable from
-either a terminal TUI or a browser-based web UI. It ships as one binary.
+**A coding agent that uses the models you already have.**
 
-## Features
+Llamington is a single-binary coding agent for Ollama, Claude Code, and
+OpenAI-compatible or cloud model providers. It combines an interactive terminal
+UI, a browser UI, one-shot automation, and an MCP server around one in-process
+engine. It can read and edit your project, run commands with permission checks,
+search the web, remember context between sessions, and delegate work to
+subagents.
 
-- **TUI and Web UI**: Run interactively in the terminal (`./llamington`)
-  or as a web server (`./llamington -webui`) with a browser frontend
-  (Vite/TypeScript, embeddable into the binary).
-- **Tool-using agent**: The agent can read/edit/write files, search with
-  `grep`/`glob`, run shell commands, inspect project structure, and
-  more, with the server-side authorization pipeline gating each call.
-- **Subagent delegation**: A built-in `subagent` tool lets the agent
-  spawn isolated child sessions to work on focused sub-tasks, keeping
-  the parent's context clean. Nesting depth is capped by
-  `maxSubagentDepth` (default 3; 0 disables).
-- **Vision proxy**: Non-vision models still "see" images — a captioning
-  model describes image content as text. Configurable via
-  `visionProxy` in the server config.
-- **RAG system**: Retrieve project knowledge fragments from
-  `LLAMINGTON.md` and `~/.llamington/knowledge/`, embedded with
-  `nomic-embed-text` by default. Project fragments get a 1.20x boost.
-- **Persistent memory**: The agent remembers facts, decisions, and
-  preferences across sessions via `internal/memory`, so reusable
-  knowledge survives compaction and restarts.
-- **Desktop notifications**: OS-level notifications on turn-end,
-  questions, and permission requests (`internal/notify`).
-- **Slash commands**: `/help`, `/clear`, `/compact`, `/context`,
-  `/cache`, `/model`, `/models`, `/time`, `/rag [reload|search]`, plus
-  user-defined custom commands from `~/.llamington/commands/*.md`.
-- **MCP server mode**: Run Llamington as a stdio MCP server exposing
-  agent-session tools (`./llamington -mcp`).
-- **Transcript logging**: Per-session JSONL transcripts under
-  `TranscriptDir` (default `~/.ollama-acp/transcripts`).
-- **Configuration management**: One unified config file with legacy
-  migration and environment files for API keys.
+- **No model lock-in**: local Ollama models, Claude Code, Anthropic, OpenAI,
+  Mistral, xAI, Groq, and OpenAI-compatible servers.
+- **One binary**: the engine, terminal UI, web UI, MCP server, tool server, and
+  Claude Code permission bridge all ship in `llamington`.
+- **Your project stays yours**: file edits are reviewable and reversible, shell
+  commands are permission-gated, and sessions are stored as local transcripts.
+- **Works in your terminal**: first-class Rex integration, real-pixel Kitty
+  graphics where supported, and a browser UI when you want one.
 
-## Building
+## Quick start
 
-`make build` produces the single `llamington` binary and the embedded web UI
-frontend (the frontend requires `npm`):
+### Prerequisites
+
+- Go **1.25.6+**
+- Node.js and npm (to build the embedded web UI)
+- A model provider, such as a running [Ollama](https://ollama.com) daemon or a
+  provider API key
+- Optional: Chrome/Chromium for the `browser_*` tools
+
+### Build and run
 
 ```bash
-make build      # builds llamington + web UI
-make            # alias for `make build`
-make webui      # build only the web UI frontend
-make test       # go test ./...
-make fmt-check  # gofmt check
-make lint       # golangci-lint run
-make check      # fmt-check + test + lint
-make install    # install llamington to GOPATH/bin
-```
-
-The engine, MCP tool server, and Claude Code permission bridge all live in
-the same binary:
-
-1. **llamington** — the TUI / web UI / MCP frontend and in-process engine.
-2. **llamington mcp-tools** — the MCP tool-server role (spawned internally
-   for a session, or usable as a standalone stdio MCP server).
-3. **llamington ccperm** — the Claude Code permission-prompt bridge role
-   (spawned internally by the `claude:` provider).
-
-## Usage
-
-### TUI
-
-```bash
+git clone https://github.com/undefinedopcode/llamington.git
+cd llamington
+make
 ./llamington
 ```
+
+`make` builds the web frontend and the single `llamington` binary. To install it
+on your `PATH`:
+
+```bash
+make install
+llamington
+```
+
+On first run, Llamington checks for available providers and models and offers to
+save a suggested model list. Accept it to get started, or skip it and run
+`llamington -detect` later.
+
+## Models and settings
+
+### Automatic model detection
+
+Llamington can find models for you instead of requiring a hand-written config.
+It probes local and configured providers, filters out unusable entries, proposes
+a deduplicated model list, and records context-window information when the
+provider exposes it.
+
+You can run detection at any time:
+
+```bash
+./llamington -detect       # report and ask before saving
+./llamington -detect -y    # save without asking
+```
+
+From inside the TUI:
+
+```text
+/detect          show detected providers and proposed models
+/detect save     merge new models into the config and save it
+```
+
+Detection is also offered by the first-run wizard. Existing entries are not
+overwritten, so you can tune a model and safely run detection again.
+
+### Settings browser and model picker
+
+- **F2** or **Ctrl+G** opens the settings browser. It edits the same unified
+  config used by the engine and can show global versus project-scoped values.
+- **Ctrl+O** opens the model picker. You can also use `/models` to list models
+  and `/model <name>` to switch.
+- **F1** opens the keyboard/help dialog.
+
+The canonical user config is `~/.llamington/config.json`. A project can override
+selected settings in `.llamington/config.json`. Legacy
+`~/.llamington/settings.json` and `~/.ollama-acp/config.yaml` files are migrated
+on load.
+
+API keys can be placed in `~/.llamington/.env` (legacy `~/.ollama-acp/.env` is
+also read):
+
+```bash
+OLLAMA_API_KEY=...
+OPENAI_API_KEY=...
+ANTHROPIC_API_KEY=...
+MISTRAL_API_KEY=...
+XAI_API_KEY=...
+GROQ_API_KEY=...
+```
+
+Claude Code models are also supported. A model spec such as `claude:` uses the
+Claude Code CLI and its own authentication; `claudeCode` settings control
+streaming, tool exposure, and permission routing.
+
+## Tools
+
+The agent's tools are grouped by capability. Which ones are visible depends on
+your config and the session's allowlist.
+
+### Files and code
+
+- `glob`, `grep`, `read`, `read_files`, `tree`, `stat`, and `symbols` for
+  discovery and navigation.
+- `edit`, `write`, `insert`, `replace_lines`, `move`, `copy`, `delete`, `diff`,
+  and `undo_edit` for changes.
+- Syntax validation after edits for Go, Python, JavaScript, TypeScript, JSON,
+  and YAML. Validation errors are returned to the model with file/line context.
+- A journal-backed `undo_edit` reverts the agent's latest change; it falls back
+  to `git checkout` only when no journal snapshot exists.
+
+### Shell and background work
+
+- `bash` runs commands through a permission-checked terminal. Reads are
+  auto-approved; writes and shell commands ask unless you have allowed them.
+- `task_start`, `task_logs`, `task_read`, `task_input`, `task_stop`, and
+  `task_release` manage long-running processes such as dev servers and watchers.
+- Background tasks can be inspected while the agent continues working.
+
+### Web and knowledge
+
+- `web_fetch` and `web_search` retrieve external information.
+- `recall` searches the project's RAG knowledge base, built from
+  `LLAMINGTON.md` and `~/.llamington/knowledge/`.
+- `memory_remember`, `memory_recall`, `memory_update`, `memory_forget`, and
+  `memory_list` maintain durable cross-session knowledge.
+
+### Planning, delegation, and automation
+
+- Plan tools track multi-step work; `ask_user_question` lets the agent request a
+  structured choice from you.
+- `subagent` and `subagent_result` delegate focused work to isolated child
+  sessions, with configurable nesting depth (`maxSubagentDepth`, default 3;
+  `0` disables).
+- `artifact_*` tools publish self-contained HTML reports and documents, served
+  by the web UI.
+- `cron_*` tools schedule prompts, and `workflow_*` tools run resumable,
+  multi-step agent workflows.
+- `skill_load` / `skill_unload` and `/skills` expose reusable skills to the
+  agent.
+
+### Browser and vision
+
+- `browser_*` tools drive a dedicated Chrome instance for testing and debugging
+  web apps: tabs, clicks, typing, screenshots, console, network, and profiles.
+  Chrome is launched lazily only when a browser tool is first used.
+- `describe_image` lets a non-vision model inspect a PNG/JPEG/GIF/WebP through
+  the configured vision-proxy caption model.
+- Pasted or dropped images are attached to the conversation; on a vision-capable
+  model they go directly to the model, otherwise the vision proxy captions them.
+
+### External MCP servers
+
+`mcpServers` in the config connects additional Model Context Protocol servers.
+Their tools are namespaced and can be restricted with `allowedTools` or hidden
+with `hiddenTools`. The same mechanism lets a Claude Code model use your
+configured MCP servers.
+
+## Permissions and safety
+
+Llamington is designed to ask before doing something consequential:
+
+- Reads and searches are normally automatic.
+- File writes and shell commands require approval unless you have allowed them.
+- A denylist runs before any allowlist, so dangerous commands such as
+  `rm -rf`, `mkfs`, `dd if=`, and force-pushes are not silently approved.
+- `autoMode` can use a separate model to assess shell commands and approve
+  low-risk ones automatically.
+- `allowedBashPrefixes` auto-approves command stems. Use full stems such as
+  `git status` or `npm ci`, not bare binaries: allowing `git`, `find`, `tar`,
+  `xargs`, or `npm` can allow arbitrary code execution through their arguments.
+
+One-shot mode (`-p`) has no interactive prompt, so it grants each permission
+request once. Use it only in environments where that is acceptable.
+
+## Sessions and continuity
+
+- Sessions are recorded as JSONL transcripts under `transcriptDir` (default
+  `~/.ollama-acp/transcripts`).
+- `-continue` resumes the most recent main session for the current project.
+- `-resume <session-id-or-path>` resumes a specific session.
+- `/resume` opens the session picker from inside the TUI.
+- Subagent transcripts live separately, so they do not get picked up as main
+  sessions.
+- `remote` can mirror a session to the Llamington phone web app for reading
+  and responding away from the keyboard.
+
+## Rex and terminal integration
+
+Llamington is built to be a good terminal citizen, with extra integration for
+[Rex](https://www.superlogical.com/rex) and other modern terminals.
+
+### OSC 7501 program status
+
+The TUI reports its state with **OSC 7501**: working, blocked waiting for
+permission/input, or idle/finished. Rex uses this for tab and session status, so
+you can see which agent needs attention without switching to it. Because Rex
+can notify you from those reports, Llamington suppresses its own duplicate
+desktop notification in that environment.
+
+The sequence is generic; terminals that do not understand it ignore it.
+
+### OSC 7577 session resume
+
+When Rex provides a resume token, Llamington reports how to restart the current
+session with **OSC 7577**. Once the conversation has a session id, the resume
+command includes `llamington --resume <id>`. After a terminal or server restart,
+Rex can relaunch the right project and conversation instead of dropping you
+into a fresh session.
+
+The token is removed from the environment of commands the agent runs, so a
+child process cannot register commands to be executed later with your rights.
+
+### Kitty graphics
+
+At startup Llamington probes the terminal for Kitty graphics and Unicode
+placeholder support. Any terminal that answers the probe can show real-pixel
+images, not just a hard-coded list of terminal names:
+
+- the PNG mascot banner in Kitty-capable terminals;
+- inline image previews for pasted/loaded images;
+- screenshots returned by `browser_screenshot`.
+
+`LLAMINGTON_IMAGES=kitty` or `blocks` overrides automatic detection for image
+previews; `LLAMINGTON_BANNER=kitty` or `ascii` controls the banner. In tmux, the
+probe uses passthrough when enabled; `LLAMINGTON_IMAGES=kitty` is available as a
+manual override.
+
+### Clipboard, images, and artifacts in Rex
+
+- OSC 52 is used for copying when the terminal is remote or has no usable system
+  clipboard.
+- Images pasted in Rex, or dropped onto the terminal, are attached to the
+  conversation rather than inserted as file-path text.
+- Artifacts can be opened in the Rex app with `rex open`.
+
+## Other ways to run Llamington
 
 ### Web UI
 
 ```bash
-./llamington -webui                       # random port on localhost
-./llamington -webui -webui-addr 127.0.0.1:8080   # fixed address
-./llamington -webui -webui-dev ./internal/webui/frontend/dist  # dev frontend
+./llamington -webui
+./llamington -webui -webui-addr 127.0.0.1:8080
 ```
 
-### One-shot (non-interactive)
+The web UI serves the embedded frontend on localhost by default. It supports
+the same engine, tool permissions, sessions, artifacts, and workflows.
+
+### One-shot
 
 ```bash
-./llamington -p "Summarize this project" [-max-turns N] [-allowed-tools "read,grep"]
+./llamington -p "Summarize this project"
+./llamington -p "Fix the failing test" -max-turns 20
+./llamington -p "List the Go files" -allowed-tools "read,glob"
 ```
+
+Assistant text streams to stdout. This mode is convenient for scripts and CI
+tasks, with the permission caveat described above.
 
 ### MCP server
 
@@ -91,126 +278,83 @@ the same binary:
 ./llamington -mcp
 ```
 
-### Helper roles
+This exposes Llamington sessions as a stdio MCP server for another agent or
+host.
 
-`llamington` re-executes itself for two internal roles. These are normally
-spawned automatically; run them directly only for debugging or to expose the
-standalone tool surface to another MCP host:
+### Internal helper roles
+
+The single binary also contains the helpers the engine spawns when needed:
 
 ```bash
-./llamington mcp-tools   # stdio MCP server for file/search/web tools
-./llamington ccperm      # Claude Code permission-prompt MCP server
+./llamington mcp-tools   # MCP tool server for the file/search/web tools
+./llamington ccperm      # Claude Code permission-prompt bridge
 ```
 
-## Configuration Files
+They are normally started automatically. Running them manually is useful for
+debugging or for exposing the standalone tool server to another MCP host.
 
-### User Configuration
-- **Location**: `~/.llamington/config.json`
-- **Purpose**: Unified model/provider and engine configuration (legacy
-  `~/.llamington/settings.json` and `~/.ollama-acp/config.yaml` are still
-  migrated on load).
-- **Code reference**: `internal/config/config.go`, `internal/llamington/config.go`
+## Configuration reference
 
-### Environment
-- **Location**: `~/.llamington/.env` (legacy `~/.ollama-acp/.env` is also read)
-- **Purpose**: Store API keys for services like ANTHROPIC, MISTRAL, and OPENAI.
+Common top-level settings in `~/.llamington/config.json`:
 
-### RAG Knowledge
-- **Location**: `LLAMINGTON.md` in the project root, or `~/.llamington/knowledge/default.md`
-- **Purpose**: Store knowledge fragments for the RAG system (delimited by `##` headers).
+| Setting | Purpose |
+|---|---|
+| `models` | Selectable model list, populated by `-detect` or edited by hand |
+| `defaultModel` | Model used for new sessions |
+| `transcriptDir` | Session transcript location |
+| `maxSubagentDepth` | Maximum nested subagent depth |
+| `allowedBashPrefixes` | Command stems auto-approved for `bash` |
+| `mcpServers` | External MCP servers to connect |
+| `hiddenTools` | Tool names to hide from the model |
+| `rag` | Project knowledge retrieval and embedding settings |
+| `memory` | Persistent memory store and embedding settings |
+| `visionProxy` | Captioning model for images on non-vision models |
+| `browser` | Chrome path, headed mode, viewport, and enablement |
+| `notifications` | Turn-end, question, and permission notifications |
+| `autoMode` | LLM risk-assessed shell approval |
+| `remote` | Llamington Remote pairing and listener settings |
+| `claudeCode` | Claude Code CLI streaming and tool exposure |
 
-### Notable config fields (`~/.llamington/config.json`)
+Project overrides live in `.llamington/config.json` in the working directory.
 
-- `transcriptDir` — directory for session transcripts (default `~/.ollama-acp/transcripts`).
-- `maxSubagentDepth` — max nesting depth of the `subagent` tool (default 3; 0 disables).
-- `visionProxy` — image-captioning fallback for non-vision models.
-- `notifications` — desktop notification toggles (turn-end, questions, permission requests).
-- `browser` — the agentic browser subsystem (the `browser_*` tools). Set
-  `browser.headed: true` to run the browser in a real, user-visible window
-  instead of headlessly (requires a display server; great for watching the
-  agent drive a live browser). `BROWSER_HEADED=1` forces headed mode regardless
-  of config, and `BROWSER_CHROME_PATH` overrides the Chrome executable.
-  `browser.enabled: false` hides the tools and launches no Chrome. Otherwise
-  Chrome is launched **lazily** — only when an agent first invokes a
-  `browser_*` tool, not at startup — so registering the tools never spawns a
-  process or grabs the display on its own.
+## Build and development
 
-## Bash Auto-Approval (`allowedBashPrefixes`)
+The Makefile builds the web UI first, then the single binary:
 
-- **Purpose**: A list of command-prefix stems whose bash commands are
-  auto-approved without prompting (see `internal/authz`).
-- **Matching**: A prefix matches only at a token boundary, and any command
-  containing a shell metacharacter (`; | & < > ` `` ` `` `( )`) is never
-  auto-approved. An `authz` denylist (`rm -rf`, `dd if=`, `mkfs`,
-  `git push --force`, pipe-to-shell, ...) is evaluated **before** the prefix
-  allowlist, so a denylisted command is never auto-approved even if its prefix
-  is listed.
-- **⚠️ Warning**: Prefixes should be **full command stems**, not bare binary
-  names. The metacharacter guard cannot stop an allowed binary from executing
-  arbitrary code via its own **arguments**. Entries like `git`, `find`, `xargs`,
-  `tar`, and `npm` effectively grant arbitrary code execution
-  (`git -c core.pager='...' log`, `find . -exec ...`, `tar --checkpoint-action=exec=...`,
-  `npm run <arbitrary-script>`). Prefer specific stems such as `git status`,
-  `git log`, or `npm ci` over `git` or `npm`.
+```bash
+make            # web UI + llamington
+make webui      # frontend only
+make test       # go test ./...
+make fmt-check  # gofmt check
+make lint       # golangci-lint
+make install    # install llamington to GOPATH/bin
+make clean      # remove build artifacts
+```
 
-## RAG System
+For a fast local rebuild after the frontend has been built:
 
-- **Fragments**: Loaded from `LLAMINGTON.md` (delimited by `##` headers).
-- **Embeddings**: Generated via Ollama using the `nomic-embed-text` model by default.
-- **Boosting**: Project fragments receive a 1.20x boost over built-in fragments.
-- **Similarity threshold**: Minimum similarity threshold is 0.4.
+```bash
+go build -o llamington ./cmd/llamington
+```
 
-### RAG Commands
+The engine runs in-process. The two MCP helper roles are re-executed from the
+same binary, so there is no separate ACP server or set of companion binaries to
+install.
 
-- `/rag`: Display RAG system information.
-- `/rag reload`: Reload RAG fragments.
-- `/rag search <query>`: Search RAG fragments for debugging.
+## Troubleshooting
 
-## Development
-
-### Project Structure
-
-- `cmd/llamington/` — the single binary's entry point; also dispatches the
-  `mcp-tools` and `ccperm` helper roles.
-- `cmd/ollama-acp-tools/`, `cmd/ccperm/` — deprecated buildable wrappers
-  around the same helper packages; `make` no longer builds them.
-- `internal/acp/` — ACP protocol / message handling.
-- `internal/agent/` — agent loop, subagent depth tracking, vision proxy.
-- `internal/authz/` — server-side bash authorization pipeline.
-- `internal/bridge/` — tool surface construction, subagent runner, vision proxy wiring.
-- `internal/config/` — server configuration management.
-- `internal/llamington/` — TUI frontend code.
-- `internal/memory/` — persistent cross-session memory store.
-- `internal/notify/` — desktop notifications.
-- `internal/rag/`, `internal/embedstore/` — RAG retrieval and embedding storage.
-- `internal/webui/` — web UI server and embedded frontend (Vite/TS in `frontend/`).
-- `internal/mcpserver/` — MCP server mode.
-- `internal/acptools/` — standalone/bridge MCP tool-server implementation
-  behind `llamington mcp-tools`.
-- `internal/selfcmd/` — resolves self-exec helper commands.
-- `internal/session/`, `internal/transcript/` — session state and JSONL transcripts.
-- `internal/transport/`, `pkg/jsonrpc/` — transport / JSON-RPC plumbing.
-- `internal/vterm/`, `internal/symbolextractor/`, `internal/planner/` — supporting tooling.
-- `LLAMINGTON.md` — RAG knowledge fragments.
-
-### Adding Knowledge Fragments
-
-To add knowledge fragments for the RAG system, edit `LLAMINGTON.md` in the
-project root or `~/.llamington/knowledge/default.md`. Use `##` headers to
-delimit fragments.
-
-### Debugging RAG
-
-Use these commands within the TUI to debug the RAG system:
-
-- `/rag`: Display RAG system information.
-- `/rag reload`: Reload RAG fragments.
-- `/rag search <query>`: Search RAG fragments.
-
-## License
-
-This project is licensed under the MIT License. See the LICENSE file for details.
+- **No models appear**: run `llamington -detect`, or `/detect save` in the TUI.
+- **Images are blank or blocky**: force `LLAMINGTON_IMAGES=kitty` on a
+  Kitty-compatible terminal, or `LLAMINGTON_IMAGES=blocks` to use text previews.
+  In tmux, enable `allow-passthrough` for graphics queries.
+- **The banner is text**: `LLAMINGTON_BANNER=ascii` was set, or the terminal did
+  not report Kitty graphics support. Use `LLAMINGTON_BANNER=kitty` to force it.
+- **Debug logging**: set `LLAMINGTON_DEBUG_LOG=/tmp/llamington.log` before
+  starting the TUI.
+- **Provider connection errors**: verify the provider URL and API key, and that
+  the daemon (for example Ollama) is running.
 
 ## Support
 
-For support, please open an issue on the project's GitHub repository or contact the maintainers directly.
+Open an issue on the [GitHub repository](https://github.com/undefinedopcode/llamington)
+for bugs, questions, or feature requests.
